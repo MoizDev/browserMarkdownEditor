@@ -46,7 +46,7 @@ type Doc = { key: PdfDocKey; source: 'outer' | 'original'; blob: Blob; password?
     info?: DocInfo; signature?: string; opening?: Promise<DocInfo>; geometry: Map<number, Readonly<PageGeometry>>;
     pending: Set<Promise<unknown>>; leases: Set<Lease>; closing: boolean; fonts: Set<PdfFontId>; regions: Map<number, Promise<void>>;
     regionRequests: Map<number, { client: WorkerClient; request: Promise<unknown>; priority: Priority }>; regionsReady: Set<number>;
-    rasterFailures: Set<number>; rasterEpoch: number };
+    rasterFailures: Set<number>; rasterEpoch: number; drawn: boolean };
 type Slot = { id: number; client: WorkerClient; generation: number; opens: Map<string, Promise<DocInfo>>;
     openRequests: Map<string, { request: Promise<unknown>; priority: Priority }>;
     pages: Set<string>; inFlight: number; heapBytes: number; retiring: boolean; draining: boolean; idleAt: number; warmUntil: number;
@@ -220,6 +220,7 @@ class Pool implements PdfPool {
     private readonly pageDeaths = new Map<string, number>();
     private readonly quarantined = new Set<string>();
     private readonly failedDocs = new Set<string>();
+    private readonly blamed = new WeakSet<Error>();
     private readonly credits = new TileCredits(() => this.pump());
     private readonly unsubscribeArrivals = subscribePdfTileArrivals(() => this.pump());
     private readonly writers = new Set<WorkerClient>();
@@ -342,7 +343,7 @@ class Pool implements PdfPool {
             bytesGeneration: options.token.bytesGeneration, source: options.source });
         let doc = this.docs.get(key);
         if (doc && (doc.blob.size !== options.blob.size || doc.password !== options.password || doc.closing)) throw new PdfEngineError('EngineBroken', 'Conflicting PDF source identity');
-        if (!doc) { doc = { key, source: options.source, blob: options.blob, password: options.password, refs: 0, controller: new AbortController(), geometry: new Map(), pending: new Set(), leases: new Set(), closing: false, fonts: new Set(), regions: new Map(), regionRequests: new Map(), regionsReady: new Set(), rasterFailures: new Set(), rasterEpoch: 0 }; this.docs.set(key, doc); }
+        if (!doc) { doc = { key, source: options.source, blob: options.blob, password: options.password, refs: 0, controller: new AbortController(), geometry: new Map(), pending: new Set(), leases: new Set(), closing: false, fonts: new Set(), regions: new Map(), regionRequests: new Map(), regionsReady: new Set(), rasterFailures: new Set(), rasterEpoch: 0, drawn: false }; this.docs.set(key, doc); }
         doc.refs++;
         const lease = new Lease(this, doc, options.token); doc.leases.add(lease);
         try {
@@ -597,13 +598,16 @@ class Pool implements PdfPool {
                 if (job.op === 'page.tile') this.credits.release(value as PageTileResult);
                 if (attempt.preempted && !job.settled && !job.signal.aborted) requeue = true;
                 else if (!job.settled) this.finish(job, abortError());
-            } else this.finish(job, undefined, value);
+            } else {
+                if (job.op === 'page.tile') job.doc.drawn = true;
+                this.finish(job, undefined, value);
+            }
         }, error => {
             if (!attempt.preempted && !job.settled && !job.signal.aborted && rasterFailurePage !== undefined && job.rasterEpoch === job.doc.rasterEpoch) {
                 job.doc.rasterFailures.add(rasterFailurePage);
             }
             if (attempt.preempted && !job.settled && !job.signal.aborted) requeue = true;
-            else if (!job.settled && this.workerFailure(error) && this.recordDeath(job, error) && (bystander(error) || job.attempts++ < 1)) {
+            else if (!job.settled && this.workerFailure(error) && (this.blameless(error) || (this.recordDeath(job, error) && job.attempts++ < 1))) {
                 requeue = true; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear();
                 if (slot.client.state === 'failed') slot.client.reset();
             } else this.finish(job, error);
@@ -691,14 +695,23 @@ class Pool implements PdfPool {
         }
     }
     private workerFailure(error: unknown): boolean { return error instanceof Error && ['WorkerCrashed', 'WorkerDied', 'WorkerFailed', 'Deadline'].includes(error.name); }
+    // One death is blamed once, and a page's deaths are its own. Every waiter on a shared request (a document's open, a
+    // page's image regions, a font) gets that request's one error, and a page's other jobs were already in flight when it
+    // was quarantined: counted each time, one page too heavy to load cost 4 deaths in 4 s, and a second one three pages on
+    // failed the whole document (measured, 12-page book: every page after the second "could not be drawn"). A page's
+    // deaths quarantine that page; the document fails on deaths of its own work, or on three pages dying before any drew.
+    private blameless(error: unknown): boolean { return bystander(error) || (error instanceof Error && this.blamed.has(error)); }
     private recordDeath(job: Job, error: unknown): boolean {
-        if (bystander(error)) return true;
-        const now = Date.now(), failures = (this.deaths.get(job.doc.key) ?? []).filter(t => now - t < 60_000); failures.push(now); this.deaths.set(job.doc.key, failures);
+        if (error instanceof Error) this.blamed.add(error);
         const page = job.args.page;
         if (Number.isSafeInteger(page)) {
-            const key = pageKey(job.doc.key, page as number), count = (this.pageDeaths.get(key) ?? 0) + 1;
+            const key = pageKey(job.doc.key, page as number);
+            if (this.quarantined.has(key)) return false;
+            const count = (this.pageDeaths.get(key) ?? 0) + 1;
             this.pageDeaths.set(key, count); if (count >= 2) { this.quarantined.add(key); failPdfPage(job.doc.key, page as number, 'quarantined', 'This page could not be drawn. Retry to try it once more.'); return false; }
+            if (job.doc.drawn) return true;
         }
+        const now = Date.now(), failures = (this.deaths.get(job.doc.key) ?? []).filter(t => now - t < 60_000); failures.push(now); this.deaths.set(job.doc.key, failures);
         if (failures.length >= 3) { this.failedDocs.add(job.doc.key); return false; }
         return true;
     }

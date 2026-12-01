@@ -57,6 +57,10 @@ const runtimeExports = ['__wasm_call_ctors', 'setThrew', '_emscripten_stack_rest
     '_emscripten_stack_alloc', 'emscripten_stack_get_current', 'memory', '__indirect_function_table'];
 const expectedWasm = new Set([...nativeNames, ...exportMap.allocatorExports, ...runtimeExports]);
 const broken = (message: string) => new PdfEngineError('EngineBroken', message);
+// An abort (ABORTING_MALLOC: the render role's 1 GiB cap is an abort) or a trap leaves the instance dead for good. It
+// is WorkerDied, never EngineBroken: the worker client replaces a worker that replies so, where an EngineBroken reply
+// left the app-wide pool routing every open, tile and Retry to the dead engine until a reload.
+const died = () => new PdfEngineError('WorkerDied', 'The PDF engine stopped');
 
 /** Instantiate the host-verified module in its opaque worker, never in the app's realm. */
 export async function loadPdfiumModule(options: PdfiumLoadOptions): Promise<PdfiumRuntime> {
@@ -105,7 +109,10 @@ export async function loadPdfiumModule(options: PdfiumLoadOptions): Promise<Pdfi
     for (const name of [...nativeNames, ...exportMap.allocatorExports]) {
         if (typeof module[`_${name}`] !== 'function') throw broken(`PDFium glue is missing ${name}`);
     }
-    const ensure = () => { if (failed || closed) throw broken('PDFium instance is no longer usable'); };
+    const ensure = () => {
+        if (failed) throw died();
+        if (closed) throw broken('PDFium instance is closed');
+    };
     const invoke = (name: string, args: number[]): number => {
         ensure();
         try {
@@ -113,7 +120,7 @@ export async function loadPdfiumModule(options: PdfiumLoadOptions): Promise<Pdfi
             return typeof result === 'number' ? result : 0;
         } catch {
             failed = true;
-            throw broken('PDFium native operation failed');
+            throw died();
         }
     };
     return {
@@ -139,7 +146,7 @@ export async function loadPdfiumModule(options: PdfiumLoadOptions): Promise<Pdfi
                 if (!Number.isSafeInteger(pointer) || pointer <= 0) throw broken('Invalid PDFium callback pointer');
                 callbacks.add(pointer);
                 return pointer;
-            } catch (error) { if (error instanceof PdfEngineError) throw error; failed = true; throw broken('PDFium callback registration failed'); }
+            } catch (error) { if (error instanceof PdfEngineError) throw error; failed = true; throw died(); }
         },
         removeFunction(pointer) {
             if (!callbacks.delete(pointer) || failed || closed) return;

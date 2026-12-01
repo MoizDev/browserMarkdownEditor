@@ -8,6 +8,7 @@ export interface PdfWriterRuntime {
     readonly info: BackendInfo;
     readonly handlers: Record<keyof WriterOperations, PdfWriterHandler>;
     heapBytes(): number;
+    aborted(): boolean;
     close(): void | Promise<void>;
 }
 export type CreatePdfWriterRuntime = (options: PdfiumLoadOptions) => Promise<PdfWriterRuntime>;

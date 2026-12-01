@@ -131,7 +131,8 @@ class PdfiumDocument implements BackendDoc {
     }
 
     private ensure(): void {
-        if (this.closed || this.runtime.aborted) throw new PdfEngineError('EngineBroken', 'PDF document is closed');
+        if (this.runtime.aborted) throw new PdfEngineError('WorkerDied', 'The PDF engine stopped');
+        if (this.closed) throw new PdfEngineError('EngineBroken', 'PDF document is closed');
         this.checkAccess();
     }
     private checkAccess(): void {
@@ -469,6 +470,7 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
             return wrap(scoped(() => openDocument(source, openOptions.password, false), doc => doc?.close()));
         },
         heapBytes() { return closed ? 0 : runtime.HEAPU8.byteLength; },
+        aborted: () => runtime.aborted,
         close() {
             if (closed) return;
             for (const doc of documents) { try { doc.close(); } catch { /* continue teardown */ } }

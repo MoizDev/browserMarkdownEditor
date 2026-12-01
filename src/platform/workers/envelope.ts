@@ -1,5 +1,6 @@
 export type Priority = 0 | 1 | 2 | 3;
-export type WorkerErrorName = 'Cancelled' | 'Deadline' | 'WorkerCrashed' | 'WorkerFailed' | 'Protocol';
+// WorkerDied: the worker replied that its engine is dead (it lives, but can serve nothing); the client crashes it.
+export type WorkerErrorName = 'Cancelled' | 'Deadline' | 'WorkerCrashed' | 'WorkerDied' | 'WorkerFailed' | 'Protocol';
 
 export type MainMessage =
     | { v: 1; id: number; op: string; args: unknown; priority: Priority; deadlineMs?: number }

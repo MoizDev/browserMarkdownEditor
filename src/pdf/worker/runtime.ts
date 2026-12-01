@@ -60,6 +60,9 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 if (closed || context.cancelled) throw new DOMException('Cancelled', 'AbortError');
                 try { return await fn(value, context); }
                 catch (error) {
+                    // Once the instance is dead, whatever surfaced (a heap view, a tile check, a font teardown, an
+                    // abort) is that death: the reply must say so, or the client keeps this worker and its dead engine.
+                    if (backend?.aborted() || writer?.aborted()) throw new PdfEngineError('WorkerDied', 'The PDF engine stopped');
                     if (!(error instanceof PdfFontPendingError)) throw error;
                     const args = record(value), key = args.docKey;
                     if (typeof key !== 'string') throw new PdfEngineError('NotSupported', 'A font needed by this PDF is unavailable');

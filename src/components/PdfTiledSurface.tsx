@@ -6,6 +6,7 @@ import type { PdfTiledPresentation, PdfTiledSource } from '../pdf/session/hostTy
 import PdfTiledView from './PdfTiledView';
 import PdfPasswordCoordinator from './PdfPasswordCoordinator';
 import { loadChunk } from '../platform/chunkLoad';
+import { pdfOpenFailure } from '../utils/pdfClassicHealth';
 
 interface Props {
     reading: PdfReadingBinding;
@@ -62,7 +63,10 @@ export default function PdfTiledSurface(props: Props) {
                 value.session.token.documentId === reading.identity.documentId && value.session.token.session === identity?.serial &&
                 value.session.token.bytesGeneration === identity.bytesGeneration) { setLoaded({ key, source: value }); setError(null); }
         }, failure => {
-            if (!controller.signal.aborted) setError({ key, message: failure instanceof Error ? failure.message.replace(/^.*\bEngineBroken: /, '') : 'PDF could not be opened.' });
+            // An EngineBroken message is the engine's own sentence; a crashed worker or a dead engine carried the worker
+            // host's internals ("bme-worker-host-v1: Worker engine stopped") onto the pane, so those are said plainly.
+            if (!controller.signal.aborted) setError({ key, message: failure instanceof Error && failure.name === 'EngineBroken'
+                ? failure.message.replace(/^.*\bEngineBroken: /, '') : pdfOpenFailure(failure).message });
         });
         return () => controller.abort();
     }, [reading, identity, key, retry]);

@@ -44,6 +44,10 @@ come back to either.
 - Pool/native replies are privileged input: geometry and affines, text schema, links/outline, attachments and writer
   replies are validated fresh (`pool/validation*.ts`). Events are hints. Only definitive raster failures poison
   raster; cancellation, worker death and `FontPending` do not.
+- A dead native instance (abort, e.g. the render role's 1 GiB cap, or a trap) is `WorkerDied`, never `EngineBroken`:
+  the worker client crashes and respawns a worker that replies so, blaming only the culprit request (bystanders carry
+  it as `cause` and are requeued unblamed). A busy render slot past `DRAIN_HEAP_BYTES` (`pool/routing.ts`) takes no new
+  work and is retired once idle: wasm memory never shrinks and a whole-book find never idles its slot.
 - Share opens, font and region work across waiters; keep priority-zero close and bounded page windows. Recovery is
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus

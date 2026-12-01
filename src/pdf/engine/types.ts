@@ -143,6 +143,8 @@ export interface PdfBackend {
     init(env: BackendEnv): BackendInfo;
     open(source: ByteSource, options: { password?: string }): BackendDoc;
     heapBytes(): number;
+    /** The native instance aborted or trapped: nothing it holds can be used again. */
+    aborted(): boolean;
     close?(): void;
 }
 

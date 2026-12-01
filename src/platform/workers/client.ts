@@ -391,6 +391,10 @@ class Client implements WorkerClient {
             this.crash(connection, 'Unknown or duplicate worker reply');
             return;
         }
+        // The worker says its engine is dead (an aborted wasm heap): it can serve nothing more, though its process
+        // lives on. Crash it while the job is still posted, so this job and the rest in flight settle as a crash and
+        // the usual respawn, backoff and poison take over; a plain error reply left every later request on it.
+        if (!data.ok && data.error.name === 'WorkerDied') { this.crash(connection, 'Worker engine stopped', job); return; }
         job.replyProcessing = true;
         connection.sent.delete(data.id);
         try {
@@ -485,17 +489,22 @@ class Client implements WorkerClient {
         }
     };
 
-    private crash(connection: Connection, reason: string): void {
+    private crash(connection: Connection, reason: string, culprit?: Job): void {
         if (this.connection !== connection) return;
         const keyed = new Set<string>();
-        for (const job of connection.sent.values()) if (job.options.key !== undefined) keyed.add(`${job.op}\0${job.options.key}`);
+        // A known culprit takes the whole blame: the requests merely in flight beside it did nothing wrong.
+        for (const job of culprit ? [culprit] : connection.sent.values()) if (job.options.key !== undefined) keyed.add(`${job.op}\0${job.options.key}`);
         for (const key of keyed) this.poison.set(key, (this.poison.get(key) ?? 0) + 1);
         const posted = [...connection.sent.values()];
         this.state = 'recycling';
         this.disconnect();
+        const poisoned = (job: Job) => job.options.key !== undefined && (this.poison.get(`${job.op}\0${job.options.key}`) ?? 0) >= 2;
+        const died = culprit && new WorkerHostError('WorkerDied', `${marker}: ${reason}`, true, poisoned(culprit));
         for (const job of posted) {
-            const poisoned = job.options.key !== undefined && (this.poison.get(`${job.op}\0${job.options.key}`) ?? 0) >= 2;
-            this.settle(job, this.error('WorkerCrashed', reason, poisoned));
+            if (!died) this.settle(job, this.error('WorkerCrashed', reason, poisoned(job)));
+            else if (job === culprit) this.settle(job, died);
+            // Caused by the culprit, so a caller that counts crashes against a request can tell this one is innocent.
+            else this.settle(job, new WorkerHostError('WorkerCrashed', `${marker}: ${reason}`, true, false, { cause: died }));
         }
         this.retainQueued();
         const time = now();

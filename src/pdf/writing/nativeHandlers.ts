@@ -144,6 +144,7 @@ export const createPdfWriterRuntime: CreatePdfWriterRuntime = async options => {
         info: { engine: 'pdfium', version: '6688c576fd851f4159c6fae39396da50939de110', artifactSha256: runtime.artifactSha256, buildId: runtime.buildId, features: ['attachments', 'write'] },
         handlers,
         heapBytes: () => closed ? 0 : runtime.HEAPU8.byteLength,
+        aborted: () => runtime.aborted,
         async close() { if (closed) return; closed = true; await queue; try { await writer.dispose(); } finally { runtime.dispose(); } },
     };
 };

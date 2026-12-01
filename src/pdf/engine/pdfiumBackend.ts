@@ -267,9 +267,15 @@ class PdfiumDocument implements BackendDoc {
         if (!text) { this.checkAccess(); throw new PdfEngineError('PageError', 'PDF text page is unavailable'); }
         try {
             const result = extractPdfiumText(this.runtime, page.handle, text, page.geometry, this.limits).raw;
-            const structure = pdfiumStructure(this.runtime, page.handle, page.geometry, this.documentInfo.tagged, this.limits);
-            if (structure.struct) result.struct = structure.struct;
-            if (structure.partial) result.truncated = true;
+            // An emphasis clone's text is only compared glyph by glyph with the plain document's (worker verifyClone),
+            // never its structure, and PDFium parses a tagged book's whole structure tree into the document at the first
+            // page asked: 380 MiB of the render role's 1 GiB on the 820-page biology book (1.6 s, 67 MB read), which the
+            // clone paid a second time (measured: 32 → 412 MiB, then 495 → 879 MiB for the second copy).
+            if (!this.clone) {
+                const structure = pdfiumStructure(this.runtime, page.handle, page.geometry, this.documentInfo.tagged, this.limits);
+                if (structure.struct) result.struct = structure.struct;
+                if (structure.partial) result.truncated = true;
+            }
             this.checkAccess();
             return result;
         } finally { if (!this.runtime.aborted) this.runtime.call('FPDFText_ClosePage', text); }

@@ -43,17 +43,38 @@ async function resolveSource(recipe: PdfRecoveryRecipe, signal: AbortSignal, sou
     const current = sources && await sources.current(signal);
     if (!sources || !current) throw missing();
     if (signal.aborted) { current.release(); signal.throwIfAborted(); }
-    const { acquirePdfInkSource } = await import('../../pdf/session/inkAcquisition');
-    const token = Object.freeze({ vaultEpoch: recipe.source.token.vaultEpoch, documentId: `pdf-recovery-${crypto.randomUUID()}`,
+    const [{ acquirePdfInkSource }, { inkReadOnlyText }] = await Promise.all([
+        import('../../pdf/session/inkAcquisition'), import('../../pdf/session/inkReadOnlyText'),
+    ]);
+    const token = () => Object.freeze({ vaultEpoch: recipe.source.token.vaultEpoch, documentId: `pdf-recovery-${crypto.randomUUID()}`,
         bytesGeneration: 0, session: 0 });
     // The acquisition owns `current` from here, and releases it with its documents.
     const acquired = await acquirePdfInkSource({ outer: current.blob, outerCopy: current, outerSha256: current.sha256,
-        stableCopy: sources.stableCopy, token, isCurrent: () => !signal.aborted, signal });
+        stableCopy: sources.stableCopy, token: token(), isCurrent: () => !signal.aborted, signal });
     if (acquired.kind === 'read-only') {
         await acquired.release();
-        throw new Error(`The annotations cannot be saved as a copy: ${acquired.reason.replace(/[.\s]+$/, '')}.`);
+        if (acquired.reason === inkReadOnlyText('source-changed')) throw new Error('The PDF these annotations were drawn on changed while the copy was being made. Try again.');
+        // A book whose Classic annotations were converted but not yet saved is still Classic on disk, and Annotate's
+        // inspection calls those annotations damaged ("incomplete or damaged"), which they are not: the copy needs
+        // them converted first, after which the book's original is the one these annotations were drawn on.
+        let classic = false;
+        try {
+            const again = await sources.current(signal);
+            if (again) {
+                const { acquireLegacyPdfInkCandidate } = await import('../../pdf/session/legacyInkAcquisition');
+                const legacy = await acquireLegacyPdfInkCandidate({ outer: again.blob, outerCopy: again, outerSha256: again.sha256,
+                    stableCopy: sources.stableCopy, token: token(), isCurrent: () => !signal.aborted, signal });
+                await legacy.release();
+                classic = legacy.kind === 'conversion-required';
+            }
+        } catch { signal.throwIfAborted(); }
+        if (classic) throw new Error('The PDF these annotations were drawn on still holds its Classic annotations. Open it, convert them in Annotate, then save these as a copy again.');
+        throw new Error(`These annotations cannot be saved as a copy, because the PDF they were drawn on cannot be opened for annotating now. ${acquired.reason}`);
     }
-    if (acquired.source.pristineFingerprint !== recipe.source.pristineFingerprint) { await acquired.release(); throw missing(); }
+    if (acquired.source.pristineFingerprint !== recipe.source.pristineFingerprint || acquired.source.pristine.size !== recipe.source.pristineSize) {
+        await acquired.release();
+        throw missing();
+    }
     return { source: acquired.source, openWriter: writerSignal => acquired.openWriter(writerSignal), release: () => acquired.release() };
 }
 

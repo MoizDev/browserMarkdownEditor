@@ -31,9 +31,9 @@ export async function prepareLegacyPdfInkSession(options: PreparePdfInkSessionOp
         && getSessionIdentity(documentId)?.serial === identity.session;
     signal.throwIfAborted();
     if (!current()) throw stale();
-    const outer = await host.acquireBytes(identity, signal);
-    signal.throwIfAborted();
-    if (!current()) throw stale();
+    const outerCopy = await host.acquirePdfSource(identity, signal);
+    if (signal.aborted || !current()) { outerCopy.release(); signal.throwIfAborted(); throw stale(); }
+    const outer = outerCopy.blob;
     const token = { documentId, session: identity.session, vaultEpoch: identity.vaultActivation, bytesGeneration: identity.bytesGeneration };
     const internal = new AbortController(), forwardAbort = () => internal.abort(signal.reason);
     signal.addEventListener('abort', forwardAbort, { once: true });
@@ -42,7 +42,8 @@ export async function prepareLegacyPdfInkSession(options: PreparePdfInkSessionOp
     let transferred = false, candidate: Awaited<ReturnType<typeof acquireLegacyPdfInkCandidate>> | undefined;
     let preview: LegacyBoardAcquisition | undefined, final: LegacyBoardAcquisition | undefined;
     try {
-        candidate = await acquireLegacyPdfInkCandidate({ outer, token, isCurrent: current, signal: internal.signal });
+        candidate = await acquireLegacyPdfInkCandidate({ outer, outerCopy, stableCopy: (source, copySignal, sha256) => host.stableCopy(source, copySignal, sha256),
+            token, isCurrent: current, signal: internal.signal });
         signal.throwIfAborted();
         if (!current()) throw stale();
         if (candidate.kind !== 'conversion-required') throw candidate.kind === 'read-only' ? inkRefusal(candidate.reason) : new Error('This PDF is not a legacy annotated PDF');

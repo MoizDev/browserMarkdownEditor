@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { ContentChangeOptions, FileSystemContextValue, OpenTab } from '../types';
 import type { NativeCanvasHost, NativeCanvasIdentity } from '../types/nativeCanvas';
 import type { CanvasSessionBridge } from '../utils/canvasSessionBridge';
+import type { ReadOnlyFileSnapshot } from '../types/reading';
 import { awaitSessionDisposals } from '../utils/sessionIdentity';
 
 import { sourceIsNewer, type ContentSource, type DeferredSource, type DocumentBufferStore } from '../utils/documentBuffers';
@@ -38,6 +39,7 @@ export interface UseNativeCanvasHostDeps {
   recoveryEvent: RecoveryEvent;
   recoveryJournal: RecoveryJournal;
   readFileSnapshot: FileSystemContextValue['readFileSnapshot'];
+  stableCopy: FileSystemContextValue['stableCopy'];
   readBoardAsset: FileSystemContextValue['readBoardAsset'];
   readLegacyBoardAsset: FileSystemContextValue['readLegacyBoardAsset'];
   putBoardAsset: FileSystemContextValue['putBoardAsset'];
@@ -49,7 +51,7 @@ export function useNativeCanvasHost(deps: UseNativeCanvasHostDeps) {
   const {
     getVaultActivation, tabsRef, documentSessions, documentBuffers, nativePoliciesRef, diskStateRef,
     rootHandleRef, currentVaultIdRef, flushingRef, saveTimersRef, nativeTransitionRef, sessionReportRef,
-    dialogRef, ask, recoveryEvent, recoveryJournal, readFileSnapshot, readBoardAsset, readLegacyBoardAsset,
+    dialogRef, ask, recoveryEvent, recoveryJournal, readFileSnapshot, stableCopy, readBoardAsset, readLegacyBoardAsset,
     putBoardAsset, keepConversionBackup, editableCopyRef,
   } = deps;
 
@@ -100,6 +102,35 @@ export function useNativeCanvasHost(deps: UseNativeCanvasHostDeps) {
       return { root, parent: tab.file.parentHandle, owner: tab.file.handle as FileSystemFileHandle,
         hash: media.hash, preferredName: media.preferredName, signal, isCurrent: () => !!current(identity) && (!write || writable(identity)) };
     };
+    // Reads the document's bytes as they are on disk, checked against its baseline. `make` builds what is handed out (a
+    // memory Blob for a board, a disk-backed copy for a PDF) BEFORE the check; a value whose bytes fail it is released.
+    async function verifiedDisk<T>(identity: NativeCanvasIdentity, signal: AbortSignal,
+      make: (snapshot: ReadOnlyFileSnapshot) => Promise<{ value: T; release?(): void }>): Promise<T> {
+      await awaitSessionDisposals(identity.documentId);
+      const bridge = documentSessions.get(identity.documentId)?.adapter;
+      if (bridge && 'settled' in bridge && typeof bridge.settled === 'function') await (bridge as CanvasSessionBridge).settled();
+      signal.throwIfAborted();
+      const tab = current(identity);
+      if (!tab?.file.handle) throw new DOMException('Canvas session ended', 'AbortError');
+      const baseline = getBaseline(tab.id);
+      const snapshot = await readFileSnapshot(tab.file.handle as FileSystemFileHandle, signal);
+      let made: { value: T; release?(): void } | undefined;
+      try {
+        made = await make(snapshot);
+        const version = await snapshot.fingerprint(signal);
+        signal.throwIfAborted();
+        const latest = current(identity), currentBaseline = getBaseline(identity.documentId);
+        if (!latest || latest.file.handle !== tab.file.handle) throw new DOMException('Canvas session ended', 'AbortError');
+        if ((baseline && baseline.hash !== version.hash) || (currentBaseline && currentBaseline.hash !== version.hash)) throw new Error('The canvas changed on disk. Reload it before editing.');
+        if (isNativeDrawingFile(latest.file.name) && !currentBaseline) setBaseline(identity.documentId, version);
+        const { value } = made;
+        made = undefined;
+        return value;
+      } finally {
+        made?.release?.();
+        snapshot.dispose();
+      }
+    }
     return {
       clipboard: nativeClipboard,
       embeds: nativeEmbeds,
@@ -135,26 +166,27 @@ export function useNativeCanvasHost(deps: UseNativeCanvasHostDeps) {
         const adapter = documentSessions.get(id)?.adapter;
         return adapter && 'peek' in adapter ? (adapter as CanvasSessionBridge).peek() : undefined;
       },
-      async acquireBytes(identity, signal) {
-        await awaitSessionDisposals(identity.documentId);
-        const bridge = documentSessions.get(identity.documentId)?.adapter;
-        if (bridge && 'settled' in bridge && typeof bridge.settled === 'function') await (bridge as CanvasSessionBridge).settled();
-        signal.throwIfAborted();
-        const tab = current(identity);
-        if (!tab?.file.handle) throw new DOMException('Canvas session ended', 'AbortError');
-        const baseline = getBaseline(tab.id);
-        const snapshot = await readFileSnapshot(tab.file.handle as FileSystemFileHandle, signal);
-        try {
-          const bytes = await withinFileDeadline(new Response(snapshot.blob.stream()).blob(), identity.name, byteReadMs(snapshot.blob.size));
-          const version = await snapshot.fingerprint(signal);
-          signal.throwIfAborted();
-          const latest = current(identity), currentBaseline = getBaseline(identity.documentId);
-          if (!latest || latest.file.handle !== tab.file.handle) throw new DOMException('Canvas session ended', 'AbortError');
-          if ((baseline && baseline.hash !== version.hash) || (currentBaseline && currentBaseline.hash !== version.hash)) throw new Error('The canvas changed on disk. Reload it before editing.');
-          if (isNativeDrawingFile(latest.file.name) && !currentBaseline) setBaseline(identity.documentId, version);
-          return bytes;
-        } finally { snapshot.dispose(); }
+      acquireBytes(identity, signal) {
+        if (identity.kind === 'pdfInk') return Promise.reject(new TypeError('A PDF is acquired as a stable copy'));
+        return verifiedDisk(identity, signal, async snapshot =>
+          ({ value: await withinFileDeadline(new Response(snapshot.blob.stream()).blob(), identity.name, byteReadMs(snapshot.blob.size)) }));
       },
+      acquirePdfSource(identity, signal) {
+        if (identity.kind !== 'pdfInk') return Promise.reject(new TypeError('Only a PDF is acquired as a stable copy'));
+        // A disk-backed copy, never a memory Blob: render workers read an annotated PDF's outer in 64 KiB slices for as
+        // long as Annotate is open, and every slice of a memory Blob counts against Chrome's Blob memory cap (measured,
+        // 425 MB book: 406 MiB held in memory from Annotate on, 818 MiB once its first save had run).
+        return verifiedDisk(identity, signal, async snapshot => {
+          // Shared with Original's copy of the same version: both open the same pool document (see sharedStableCopy).
+          const making = snapshot.stableCopy(signal, { durable: true });
+          let copy;
+          try { copy = await withinFileDeadline(making, identity.name, byteReadMs(snapshot.blob.size)); }
+          catch (error) { void making.then(late => late.release(), () => {}); throw error; }
+          return { value: copy, release: () => copy.release() };
+        });
+      },
+      stableCopy: (source, signal, sha256) => stableCopy(source, 'application/pdf', signal, sha256),
+      assertDisk: (identity, signal) => verifiedDisk(identity, signal, async () => ({ value: undefined })),
       pinBoardSource(identity) {
         const tab = current(identity), buffer = documentBuffers.get(identity.documentId);
         if (!tab || identity.kind === 'pdfInk' || !buffer) throw new DOMException('Canvas source is unavailable', 'AbortError');
@@ -163,7 +195,8 @@ export function useNativeCanvasHost(deps: UseNativeCanvasHostDeps) {
         const dirty = buffer.revision > buffer.savedRevision, prior = buffer.source, revision = buffer.revision;
         const baselineAtPin = getBaseline(identity.documentId);
         if (dirty && !baselineAtPin) { captured.release(); throw new Error('The unsaved canvas has no verified disk baseline.'); }
-        const acquireDisk = (signal: AbortSignal) => this.acquireBytes(identity, signal);
+        const acquireDisk = (signal: AbortSignal) => verifiedDisk(identity, signal, async snapshot =>
+          ({ value: await withinFileDeadline(new Response(snapshot.blob.stream()).blob(), identity.name, byteReadMs(snapshot.blob.size)) }));
         let released = false, observedDiskHash: string | undefined;
         const isCurrent = () => {
           const latest = documentBuffers.get(identity.documentId);
@@ -342,7 +375,7 @@ export function useNativeCanvasHost(deps: UseNativeCanvasHostDeps) {
         return name;
       },
     };
-  }, [nativeClipboard, nativeEmbeds, documentBuffers, documentSessions, getVaultActivation, readFileSnapshot, readBoardAsset, readLegacyBoardAsset, putBoardAsset, keepConversionBackup, recoveryEvent, recoveryJournal, ask, currentVaultIdRef, dialogRef, editableCopyRef, diskStateRef, flushingRef, nativePoliciesRef, nativeTransitionRef, rootHandleRef, saveTimersRef, sessionReportRef, tabsRef]);
+  }, [nativeClipboard, nativeEmbeds, documentBuffers, documentSessions, getVaultActivation, readFileSnapshot, stableCopy, readBoardAsset, readLegacyBoardAsset, putBoardAsset, keepConversionBackup, recoveryEvent, recoveryJournal, ask, currentVaultIdRef, dialogRef, editableCopyRef, diskStateRef, flushingRef, nativePoliciesRef, nativeTransitionRef, rootHandleRef, saveTimersRef, sessionReportRef, tabsRef]);
 
   return { nativeCanvasHost };
 }

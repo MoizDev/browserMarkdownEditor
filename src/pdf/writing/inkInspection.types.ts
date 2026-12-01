@@ -9,7 +9,9 @@ export interface PdfInkMediaDescriptor { name: string; size: null; sha256: strin
 export type PdfInkInspection =
     | { kind: 'plain'; id: string; outerFingerprint: string; pristine: Blob; pristineFingerprint: string; board: null;
         media: []; formatId: 'board'; writeSafety: { kind: 'safe' } }
-    | { kind: 'native'; id: string; outerFingerprint: string; pristine: Blob; pristineFingerprint: string; board: Blob;
+    // `pristine` crosses from the worker as transferred bytes when the whole inspection is too large to cache (see
+    // runtime.ts): a Blob of it would be memory the worker holds until it next collects garbage.
+    | { kind: 'native'; id: string; outerFingerprint: string; pristine: Blob | ArrayBuffer; pristineFingerprint: string; board: Blob;
         writeId: string; media: PdfInkMediaDescriptor[]; formatId: 'board'; writeSafety: { kind: 'safe' } }
     | { kind: 'read-only'; reason: PdfInkInspectionFailure }
     | { kind: 'read-only'; reason: 'inspection-failed'; phase: PdfInkInspectionPhase; errorClass: PdfInkInspectionErrorClass }

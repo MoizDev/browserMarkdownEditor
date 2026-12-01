@@ -2,20 +2,20 @@ import { legacyConversionRefusalText } from './inkReadOnlyText';
 import { Sha256 } from '../../utils/sha256';
 import { tiledPdfCapabilities } from '../../utils/pdfCapabilities';
 import { NATIVE_FORMAT_ID } from '../../whiteboard/format/identity';
-import type { PageGeometry } from '../../platform/types';
 import type { PdfPoolDocument } from '../pool/types';
 import { pdfDocKey } from '../worker/protocol';
 import type { WriterSource } from '../writing/protocol';
 import { typedPdfWriter } from '../writing/writerClient';
 import { getSharedPdfPool } from './startup';
 import { createPdfInkBackdrop } from './inkBackdrop';
+import { provedPageGeometries } from './inkPageGeometry';
 import { createPdfInkPreviewHost } from './inkPreviewHost';
 import type { PdfLegacyInkAcquisition, PdfLegacyInkAcquisitionOptions, PdfLegacyConversionReady, PdfLegacyPrepareOptions } from './legacyInkAcquisition.types';
 
 const prepared = new WeakSet<PdfLegacyConversionReady>();
 export function isPreparedPdfLegacyConversion(value: PdfLegacyConversionReady): boolean { return prepared.has(value); }
 const stale = () => new DOMException('PDF legacy source is no longer current', 'AbortError');
-const memoryBlob = (value: unknown): value is Blob => value instanceof Blob &&
+const ownedBlob = (value: unknown): value is Blob => value instanceof Blob &&
     !(typeof File !== 'undefined' && value instanceof File) && value.size > 0 && value.size < 0x80000000;
 async function hash(blob: Blob, guard: () => void): Promise<string> {
     const digest = new Sha256();
@@ -30,13 +30,11 @@ function policy(doc: PdfPoolDocument): string | null {
     if (cap.signed !== false) return legacyConversionRefusalText('signed');
     return cap.render === true && cap.copy === true && cap.capture === true && cap.write === true ? null : legacyConversionRefusalText('permissions');
 }
-function samePage(a: Readonly<PageGeometry>, b: Readonly<PageGeometry>): boolean {
-    return a.index === b.index && a.width === b.width && a.height === b.height && a.rotate === b.rotate && a.userUnit === b.userUnit &&
-        a.toUserSpace.length === 6 && b.toUserSpace.length === 6 && a.toUserSpace.every((n, i) => n === b.toUserSpace[i]);
-}
-
 export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisitionOptions): Promise<PdfLegacyInkAcquisition> {
-    if (!memoryBlob(options.outer)) throw new RangeError('PDF conversion requires a nonempty memory-backed Blob below 2 GiB');
+    // Released only once both documents are closed, as in acquirePdfInkSource.
+    const copies: { release(): void }[] = options.outerCopy ? [options.outerCopy] : [];
+    const releaseCopies = () => { for (const copy of copies.splice(0)) { try { copy.release(); } catch { /* Swept with the page's copies. */ } } };
+    if (!ownedBlob(options.outer)) { releaseCopies(); throw new RangeError('PDF conversion requires a nonempty Blob below 2 GiB'); }
     const token = Object.freeze({ ...options.token }), controller = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, ...(options.signal ? [options.signal] : [])]);
     let outer: PdfPoolDocument | undefined, original: PdfPoolDocument | undefined, released = false, releasePromise: Promise<void> | undefined;
@@ -46,7 +44,7 @@ export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisit
     const release = (): Promise<void> => {
         if (releasePromise) return releasePromise;
         released = true; controller.abort(); options.signal?.removeEventListener('abort', onAbort);
-        releasePromise = Promise.allSettled([original?.close(), outer?.close()]).then(() => {}); return releasePromise;
+        releasePromise = Promise.allSettled([original?.close(), outer?.close()]).then(releaseCopies); return releasePromise;
     };
     const onAbort = () => { void release(); };
     options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -60,16 +58,26 @@ export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisit
         if (released) { await openedOuter.close(); throw stale(); }
         outer = openedOuter; guard();
         if (outer.source !== 'outer' || outer.docKey !== pdfDocKey({ ...token, source: 'outer' })) throw new Error('Invalid outer PDF lease');
+        // As in acquirePdfInkSource: the shared document must not go on reading a snapshot our save will replace.
+        if (options.outerCopy) void outer.adoptSource(options.outer).catch(() => {});
         const inspected = await outer.request('doc.inspectLegacyInk', {}, { priority: 0, signal: lifetime }); guard();
         if (inspected.kind === 'not-legacy') { await release(); if (!callerCurrent()) throw stale(); return { kind: 'not-legacy', release }; }
         if (inspected.kind === 'read-only') return await refused(legacyConversionRefusalText(inspected.reason));
-        if (inspected.writeSafety?.kind !== 'safe' || !memoryBlob(inspected.pristine) || !memoryBlob(inspected.snapshot) || inspected.snapshot.size > 32 * 1024 * 1024 ||
+        if (inspected.writeSafety?.kind !== 'safe' || !ownedBlob(inspected.pristine) || !ownedBlob(inspected.snapshot) || inspected.snapshot.size > 32 * 1024 * 1024 ||
             !/^[0-9a-f]{64}$/.test(inspected.outerFingerprint) || !/^[0-9a-f]{64}$/.test(inspected.pristineFingerprint) ||
             inspected.writeMark.kind === 'verified' && inspected.writeMark.writeId !== undefined) return await refused(legacyConversionRefusalText('unreadable'));
-        const outerHash = await hash(options.outer, guard), pristineHash = await hash(inspected.pristine, guard);
+        // The pristine is the worker's memory Blob of the whole original; moved to disk before any worker reads it.
+        let pristine = inspected.pristine;
+        if (options.stableCopy) {
+            const copy = await options.stableCopy(inspected.pristine, lifetime, inspected.pristineFingerprint);
+            if (released) { copy.release(); throw stale(); }
+            copies.push(copy); guard();
+            pristine = copy.blob;
+        }
+        const outerHash = await hash(options.outer, guard), pristineHash = await hash(pristine, guard);
         if (outerHash !== inspected.outerFingerprint || pristineHash !== inspected.pristineFingerprint) return await refused(legacyConversionRefusalText('source-changed'));
         const outerPolicy = policy(outer); if (outerPolicy) return await refused(outerPolicy);
-        const openedOriginal = await pool.open({ token, source: 'original', blob: inspected.pristine, priority: 0, signal: lifetime });
+        const openedOriginal = await pool.open({ token, source: 'original', blob: pristine, priority: 0, signal: lifetime });
         openedOriginal.setVisible(false);
         if (released) { await openedOriginal.close(); throw stale(); }
         original = openedOriginal; guard();
@@ -81,15 +89,12 @@ export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisit
         }
         const originalPolicy = policy(original); if (originalPolicy) return await refused(originalPolicy);
         if (outer.info.pageCount !== original.info.pageCount) return await refused(legacyConversionRefusalText('mismatch'));
-        const pages: Readonly<PageGeometry>[] = [];
-        for (let page = 0; page < original.info.pageCount; page++) {
-            const visible = await outer.resolveGeometry(page, { priority: 0, signal: lifetime }); guard();
-            const pristine = await original.resolveGeometry(page, { priority: 0, signal: lifetime }); guard();
-            if (!samePage(visible, pristine)) return await refused(legacyConversionRefusalText('mismatch'));
-            pages.push(Object.freeze({ ...pristine, toUserSpace: Object.freeze([...pristine.toUserSpace]) as PageGeometry['toUserSpace'] }));
-        }
-        const geometryEngine = pool.geometryEngine; guard();
-        const source: WriterSource = Object.freeze({ token, docKey: original.docKey, pristine: inspected.pristine, pristineFingerprint: pristineHash,
+        // Read while a worker holds both documents (see acquirePdfInkSource).
+        const geometryEngine = pool.geometryEngine;
+        const pages = await provedPageGeometries(outer, original, lifetime, guard);
+        if (!pages) return await refused(legacyConversionRefusalText('mismatch'));
+        guard();
+        const source: WriterSource = Object.freeze({ token, docKey: original.docKey, pristine, pristineFingerprint: pristineHash,
             outer: options.outer, outerFingerprint: outerHash, formatId: NATIVE_FORMAT_ID, geometryEngine });
         const frozenPages = Object.freeze(pages), mark = Object.freeze({ ...inspected.writeMark }), writeSafety = Object.freeze({ ...inspected.writeSafety });
         let preparation: Promise<PdfLegacyConversionReady> | undefined;

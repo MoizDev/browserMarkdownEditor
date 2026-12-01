@@ -47,11 +47,11 @@ export async function preparePdfInkSession(options: PreparePdfInkSessionOptions)
     const current = () => identity.kind === 'pdfInk' && host.isCurrent(identity) &&
         getSessionIdentity(documentId)?.serial === identity.session;
     if (!current()) throw stale();
-    const outer = await host.acquireBytes(identity, signal);
-    signal.throwIfAborted();
-    if (!current()) throw stale();
+    const outer = await host.acquirePdfSource(identity, signal);
+    if (signal.aborted || !current()) { outer.release(); signal.throwIfAborted(); throw stale(); }
     const token = { documentId, session: identity.session, vaultEpoch: identity.vaultActivation, bytesGeneration: identity.bytesGeneration };
-    const acquisition = await options.prepareOwned({ outer, token, isCurrent: current }, signal);
+    const acquisition = await options.prepareOwned({ outer: outer.blob, outerCopy: outer, stableCopy: (source, copySignal, sha256) => host.stableCopy(source, copySignal, sha256),
+        token, isCurrent: current }, signal);
     if (acquisition.kind === 'read-only') {
         if (signal.aborted || !current()) { await acquisition.dispose(); throw stale(); }
         return { kind: 'read-only' as const, reason: acquisition.reason,

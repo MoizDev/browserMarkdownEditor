@@ -12,10 +12,12 @@ function touch(): void {
     if (idle) clearTimeout(idle);
     idle = setTimeout(() => { cache.clear(); size = 0; idle = undefined; }, IDLE_MS);
 }
-export async function artifactHash(bytes: Uint8Array): Promise<string> {
+/** `beat` tells a worker's watchdog the hash is still going: yielding alone says nothing to it. */
+export async function artifactHash(bytes: Uint8Array, beat?: () => void): Promise<string> {
     const hash = new Sha256();
     for (let at = 0; at < bytes.length; at += 1024 * 1024) {
         hash.update(bytes.subarray(at, at + 1024 * 1024));
+        beat?.();
         if (at + 1024 * 1024 < bytes.length) await new Promise<void>(resolve => {
             const channel = new MessageChannel();
             channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };

@@ -125,12 +125,12 @@ export async function ensureNativeAgentRuntime(deps: Pick<AgentCanvasDeps,
 
 export async function acquireClosedAgentCanvas(deps: Pick<AgentCanvasDeps,
   'rootHandleRef' | 'bufferPathIdsRef' | 'tabsRef' | 'documentSessions' | 'getVaultActivation' | 'handleIO' |
-  'readFileSnapshot' | 'statFile' | 'verifyVaultFileIdentity' | 'closedCanvasVersions' |
+  'readFileSnapshot' | 'stableCopy' | 'statFile' | 'verifyVaultFileIdentity' | 'closedCanvasVersions' |
   'closedCanvasReads'
 >, ...[path, handle, kind, guard]: Parameters<NonNullable<AgentHostDeps['acquireClosedCanvasSource']>>): ReturnType<NonNullable<AgentHostDeps['acquireClosedCanvasSource']>> {
   const {
     rootHandleRef, bufferPathIdsRef, tabsRef, documentSessions, getVaultActivation, handleIO,
-    readFileSnapshot, statFile, verifyVaultFileIdentity, closedCanvasVersions, closedCanvasReads,
+    readFileSnapshot, stableCopy, statFile, verifyVaultFileIdentity, closedCanvasVersions, closedCanvasReads,
   } = deps;
   const root = rootHandleRef.current, activation = getVaultActivation();
   if (!root) throw new DOMException('Vault is closed', 'AbortError');
@@ -143,7 +143,7 @@ export async function acquireClosedAgentCanvas(deps: Pick<AgentCanvasDeps,
   try {
     const { acquireClosedCanvasSource } = await loadChunk(() => import('../utils/closedCanvasSource'));
     const lease = await acquireClosedCanvasSource({ root, activation, path, handle, kind, signal, documentId: newTabId(),
-      sessions: documentSessions, versions: closedCanvasVersions, io: { handleIO, readFileSnapshot, statFile, verifyVaultFileIdentity }, isCurrent });
+      sessions: documentSessions, versions: closedCanvasVersions, io: { handleIO, readFileSnapshot, stableCopy, statFile, verifyVaultFileIdentity }, isCurrent });
     return { ...lease, async release() { try { await lease.release(); } finally { closedCanvasReads.current.delete(read); } } };
   } catch (error) { closedCanvasReads.current.delete(read); throw error; }
 }

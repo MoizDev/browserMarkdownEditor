@@ -317,10 +317,12 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
               };
               if (!stillCurrent()) throw new SaveSuperseded('The conversion source changed');
               const signal = new AbortController().signal;
-              const original = await nativeCanvasHost.acquireBytes(conversionIdentity, signal);
-              if (!stillCurrent()) throw new SaveSuperseded('The conversion source changed');
-              await nativeCanvasHost.keepConversionBackup(conversionIdentity, original, conversionDigest, signal);
-              if (!stillCurrent()) throw new SaveSuperseded('The conversion source changed');
+              const original = await nativeCanvasHost.acquirePdfSource(conversionIdentity, signal);
+              try {
+                if (!stillCurrent()) throw new SaveSuperseded('The conversion source changed');
+                await nativeCanvasHost.keepConversionBackup(conversionIdentity, original.blob, conversionDigest, signal);
+                if (!stillCurrent()) throw new SaveSuperseded('The conversion source changed');
+              } finally { original.release(); }
             } finally { if (!trashOwned) trashInFlightRef.current = false; }
           }
         }

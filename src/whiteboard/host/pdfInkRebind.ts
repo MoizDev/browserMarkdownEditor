@@ -75,10 +75,13 @@ export function createPdfInkRebind(options: PdfInkRebindOptions) {
             const controller = new AbortController(); pending = controller;
             let acquired: PdfInkAcquisition | undefined;
             try {
-                const outer = await host.acquireBytes(target, controller.signal);
-                if (!current()) return;
-                acquired = await options.rebind({ outer, token: tokenOf(target), signal: controller.signal,
-                    isCurrent: liveOwner }, { pristineFingerprint: context.source.pristineFingerprint, writeId: context.writeId });
+                const outer = await host.acquirePdfSource(target, controller.signal);
+                let live = false;
+                try { live = current(); } finally { if (!live) outer.release(); }
+                if (!live) return;
+                acquired = await options.rebind({ outer: outer.blob, outerCopy: outer, stableCopy: (source, signal, sha256) => host.stableCopy(source, signal, sha256),
+                    token: tokenOf(target), signal: controller.signal, isCurrent: liveOwner },
+                { pristineFingerprint: context.source.pristineFingerprint, writeId: context.writeId });
                 if (!current()) return;
                 if (acquired.kind === 'read-only') {
                     const reason = acquired.reason;

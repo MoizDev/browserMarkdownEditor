@@ -20,6 +20,10 @@ import { PAGE_TURN, verifyPageTurn } from './rotationVerify';
 import type { ObjectBody, PdfRotationPage, RotationTurns } from './rotationUpdate';
 import { newPdfWriteId, WRITE_MARK_ATTACHMENT } from './writeIdentity';
 
+async function pristineBytes(pristine: Blob | ArrayBuffer): Promise<Uint8Array> {
+    return new Uint8Array(pristine instanceof Blob ? await pristine.arrayBuffer() : pristine);
+}
+
 export const INK_ROTATION_MARK = '%local-vault-pdf/v1;ink-rotation;base=';
 const NAMES = ['original.pdf', 'board.json', WRITE_MARK_ATTACHMENT] as const;
 type Engine = WriterSource['geometryEngine'];
@@ -148,11 +152,11 @@ async function basis(bytes: Uint8Array, slice: () => Promise<void>): Promise<Bas
     const base = own ? own.base : bytes.length, prefix = bytes.subarray(0, base);
     const inspector = new PdfInkInspector();
     try {
-        const inspection = await inspector.inspect(new Blob([prefix as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), slice);
+        const inspection = await inspector.inspect(new Blob([prefix as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), slice, { pristineBytes: true });
         if (inspection.kind !== 'native') throw new Refused(inspectionRefusal(inspection));
         const reader = await PdfObjectReader.open(prefix);
         const tree = await readPageTree(reader, slice), streams = await attachmentStreams(reader);
-        return { base, prefix, tree, streams, pristine: new Uint8Array(await inspection.pristine.arrayBuffer()),
+        return { base, prefix, tree, streams, pristine: await pristineBytes(inspection.pristine),
             pristineFingerprint: inspection.pristineFingerprint, board: await inspection.board.text(), writeId: inspection.writeId,
             current: tree.map(page => own?.pages.get(page.num) ?? page.rotate) };
     } finally { inspector.dispose(); }
@@ -279,9 +283,9 @@ export async function verifyInkRotation(runtime: PdfiumRuntime, input: Uint8Arra
     if (output.length === base) return;
     const inspector = new PdfInkInspector();
     try {
-        const inspection = await inspector.inspect(new Blob([output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), slice);
+        const inspection = await inspector.inspect(new Blob([output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), slice, { pristineBytes: true });
         if (inspection.kind !== 'native' || inspection.writeId === b.writeId) throw fail('the result does not open as annotated');
-        const pristine = new Uint8Array(await inspection.pristine.arrayBuffer());
+        const pristine = await pristineBytes(inspection.pristine);
         const expected = await turnFromBasis(runtime, b, [...rotations], engineOf(runtime), inspection.writeId, slice);
         if (hash(pristine) !== hash(expected.pristine) || inspection.pristineFingerprint !== hash(expected.pristine)) throw fail('the embedded original is not the turned original');
         await verifyPageTurn(runtime, b.pristine, pristine, expected.pristineBase, rotations, context, PAGE_TURN);

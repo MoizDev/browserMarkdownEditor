@@ -179,11 +179,16 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
         if (cached) { inspections.delete(key); inspections.set(key, cached); return { result: cached.result, release() {} }; }
         inspector ??= new (await metadata.get(ctx)).PdfInkInspector();
         check();
-        const result = await inspector.inspect(item.sourceBlob, () => ctx.slice());
+        // Too large to cache, an inspection is sent once, so its pristine goes as transferred bytes: a Blob of a 406 MiB
+        // original made here stayed in Chrome's Blob memory until this worker collected garbage, which an idle worker
+        // may not do for minutes. A cached one is resent, so it keeps a Blob, as small as the cache.
+        const uncached = item.sourceBlob.size * 2 > 64 * 1024 * 1024;
+        const result = await inspector.inspect(item.sourceBlob, () => ctx.slice(), { pristineBytes: uncached });
         try { check(); } catch (error) { if (result.kind !== 'read-only') inspector.release(result.id); throw error; }
         if (result.kind === 'read-only') return { result, release() {} };
-        const bytes = item.sourceBlob.size * 2 + result.pristine.size + (result.board?.size ?? 0);
-        if (bytes > 64 * 1024 * 1024) return { result, release: () => inspector?.release(result.id) };
+        const pristineSize = result.pristine instanceof Blob ? result.pristine.size : result.pristine.byteLength;
+        const bytes = item.sourceBlob.size * 2 + pristineSize + (result.board?.size ?? 0);
+        if (uncached || bytes > 64 * 1024 * 1024) return { result, release: () => inspector?.release(result.id) };
         while (inspections.size >= 8 || inspectionBytes + bytes > 64 * 1024 * 1024) dropInspection(inspections.keys().next().value!);
         inspections.set(key, { result, bytes }); inspectionBytes += bytes;
         return { result, release() {} };
@@ -340,7 +345,12 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             }),
             'doc.inspectInk': serial(async (value, ctx) => {
                 const { key, item } = lookup(value), inspection = await ensureInspection(key, item, ctx);
-                try { if (ctx.cancelled || docs.get(key) !== item) throw new DOMException('PDF inspection cancelled', 'AbortError'); return inspection.result; }
+                try {
+                    if (ctx.cancelled || docs.get(key) !== item) throw new DOMException('PDF inspection cancelled', 'AbortError');
+                    const { result } = inspection;
+                    if (result.kind !== 'read-only' && result.pristine instanceof ArrayBuffer) ctx.transfer(result.pristine);
+                    return result;
+                }
                 finally { inspection.release(); }
             }),
             'doc.inkMedia': serial(async (value, ctx) => {

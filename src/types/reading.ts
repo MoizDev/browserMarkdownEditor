@@ -9,7 +9,7 @@ export interface ReaderIdentity extends ReaderToken { path:string; diskRev:numbe
 /** The snapshot's bytes, kept readable after the file changes or goes. `durable: false` is the snapshot itself (no copy
  * could be stored): it stops reading once the file changes. `release` frees the copy once nothing reads it. */
 export interface StableSnapshotCopy { blob:Blob; durable:boolean; release():void }
-export interface ReadOnlyFileSnapshot { snapshotId:string; blob:Blob; stat:DiskStat; fingerprint(signal?:AbortSignal):Promise<DiskVersion>; stableCopy(signal:AbortSignal):Promise<StableSnapshotCopy>; dispose():void }
+export interface ReadOnlyFileSnapshot { snapshotId:string; blob:Blob; stat:DiskStat; fingerprint(signal?:AbortSignal):Promise<DiskVersion>; stableCopy(signal:AbortSignal,options?:{durable?:boolean}):Promise<StableSnapshotCopy>; dispose():void }
 export type Affinity='before'|'after';
 export interface Utf16Range {from:number;to:number}
 export interface TextContext {quote:string;before:string;after:string}

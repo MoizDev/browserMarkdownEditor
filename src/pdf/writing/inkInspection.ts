@@ -100,7 +100,8 @@ export class PdfInkInspector {
     private readonly retained = new Map<string, Retained>();
     private pending = 0;
     private closed = false;
-    async inspect(outer: Blob, cooperate: () => Promise<void>): Promise<PdfInkInspection> {
+    /** `pristineBytes`: hand a native PDF's original over as bytes to transfer, never as a Blob made here. */
+    async inspect(outer: Blob, cooperate: () => Promise<void>, options?: { pristineBytes?: boolean }): Promise<PdfInkInspection> {
         if (this.closed) throw new Error('PDF inspection is closed');
         if (!(outer instanceof Blob) || (typeof File !== 'undefined' && outer instanceof File) || outer.size < 1 || outer.size > LIMIT) return { kind: 'read-only', reason: 'invalid-source' };
         if (this.retained.size + this.pending >= MAX_INSPECTIONS) return { kind: 'read-only', reason: 'resource-limit' };
@@ -130,7 +131,7 @@ export class PdfInkInspector {
                 await step();
                 return { kind: 'read-only', reason: 'notebook-source', outerFingerprint, notebookSource };
             }
-            let pristine = outer, pristineFingerprint = outerFingerprint, board: Blob | null = null, writeId: string | undefined;
+            let pristine: Blob | ArrayBuffer = outer, pristineFingerprint = outerFingerprint, board: Blob | null = null, writeId: string | undefined;
             const media = new Map<string, AttachmentEntry>(), descriptors: PdfInkMediaDescriptor[] = [];
             if (owned.length) {
                 const roles = new Map<string, 'pristine' | 'editable' | 'fence' | 'write-mark'>([
@@ -148,7 +149,8 @@ export class PdfInkInspector {
                 if (!originalBytes.length) return refuse('unreadable');
                 await step();
                 pristineFingerprint = await hash(originalBytes, step);
-                pristine = new Blob([new Uint8Array(originalBytes)], { type: 'application/pdf' });
+                const own = new Uint8Array(originalBytes);
+                pristine = options?.pristineBytes ? own.buffer : new Blob([own], { type: 'application/pdf' });
                 let nested: PDFDocument;
                 try { nested = await PDFDocument.load(originalBytes, { parseSpeed: Infinity, updateMetadata: false, throwOnInvalidObject: true }); }
                 catch { return refuse('unreadable'); }
@@ -178,7 +180,7 @@ export class PdfInkInspector {
             phase = 'inspection-id';
             const id = newPdfWorkerId();
             this.retained.set(id, { document, bytes, media });
-            if (!board) return { kind: 'plain', id, outerFingerprint, pristine, pristineFingerprint, board: null, media: [], formatId: NATIVE_FORMAT_ID, writeSafety };
+            if (!board) return { kind: 'plain', id, outerFingerprint, pristine: outer, pristineFingerprint, board: null, media: [], formatId: NATIVE_FORMAT_ID, writeSafety };
             return { kind: 'native', id, outerFingerprint, pristine, pristineFingerprint, board, writeId: writeId!, media: descriptors, formatId: NATIVE_FORMAT_ID, writeSafety };
         } catch (error) {
             if (error instanceof Interrupted) throw error.cause;

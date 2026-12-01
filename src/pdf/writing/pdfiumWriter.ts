@@ -14,7 +14,7 @@ const FIXED = ['original.pdf', 'board.json', 'tldraw-snapshot.json', '.vault-wri
 type Prepare = WriterOperations['writer.prepareSource'];
 type Stage = WriterOperations['writer.stageAnnotated'];
 type Finish = WriterOperations['writer.finishAnnotated'];
-type Coop = { slice(): Promise<void>; readonly cancelled: boolean };
+type Coop = { slice(): Promise<void>; heartbeat(): void; readonly cancelled: boolean };
 type Preserved = Array<{ originalName: string; name: string; sha256: string }>;
 type Session = { source: WriterSource; path: 'native' | 'legacy'; pageCount: number };
 class NativeStage {
@@ -121,7 +121,7 @@ export class PdfiumWriter {
             }
             await cooperate();
             addNativeWriteMark(native.doc, native.source.formatId, args.writeId);
-            const output = await saveNativeMarkedPdf(native.doc, args.writeId, () => !current());
+            const output = await saveNativeMarkedPdf(native.doc, args.writeId, () => !current(), () => context.heartbeat());
             native.close();
             await cooperate();
             const check = WriterNativeDocument.openBytes(this.runtime, output);

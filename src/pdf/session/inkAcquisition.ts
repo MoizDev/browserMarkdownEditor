@@ -2,7 +2,6 @@ import { inkReadOnlyText } from './inkReadOnlyText';
 import { Sha256 } from '../../utils/sha256';
 import { tiledPdfCapabilities } from '../../utils/pdfCapabilities';
 import { NATIVE_FORMAT_ID } from '../../whiteboard/format/identity';
-import type { PageGeometry } from '../../platform/types';
 import type { PdfPoolDocument } from '../pool/types';
 import { pdfDocKey } from '../worker/protocol';
 import { validateBoardWriteIdentity } from '../writing/boardIdentity';
@@ -11,12 +10,13 @@ import type { WriterSource } from '../writing/protocol';
 import { typedPdfWriter } from '../writing/writerClient';
 import { getSharedPdfPool } from './startup';
 import { createPdfInkBackdrop } from './inkBackdrop';
+import { provedPageGeometries } from './inkPageGeometry';
 import type { PdfInkAcquisition, PdfInkAcquisitionOptions, PdfReadOnlyInkSource } from './inkAcquisition.types';
 
 const HASH = /^[0-9a-f]{64}$/;
 const MEDIA = /^board-media\/([0-9a-f]{64})\.[a-zA-Z0-9]{1,16}$/;
 const stale = () => new DOMException('PDF ink source is no longer current', 'AbortError');
-const memoryBlob = (value: unknown): value is Blob => value instanceof Blob &&
+const ownedBlob = (value: unknown): value is Blob => value instanceof Blob &&
     !(typeof File !== 'undefined' && value instanceof File) && value.size > 0 && value.size < 0x80000000;
 
 async function chunkedBlobSha256(blob: Blob, guard: () => void): Promise<string> {
@@ -31,12 +31,6 @@ async function chunkedBlobSha256(blob: Blob, guard: () => void): Promise<string>
     return hash.digest();
 }
 
-function matchingGeometry(a: Readonly<PageGeometry>, b: Readonly<PageGeometry>): boolean {
-    return a.index === b.index && a.width === b.width && a.height === b.height && a.rotate === b.rotate &&
-        a.userUnit === b.userUnit && a.toUserSpace.length === 6 && b.toUserSpace.length === 6 &&
-        a.toUserSpace.every((value, index) => value === b.toUserSpace[index]);
-}
-
 function policyReason(doc: PdfPoolDocument): string | null {
     const policy = tiledPdfCapabilities(doc.info);
     if (policy.encrypted !== false) return inkReadOnlyText('encrypted');
@@ -46,7 +40,11 @@ function policyReason(doc: PdfPoolDocument): string | null {
 }
 
 export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Promise<PdfInkAcquisition> {
-    if (!memoryBlob(options.outer)) throw new RangeError('PDF ink requires a nonempty memory-backed Blob below 2 GiB');
+    // Every copy the acquisition reads from is released only after its documents are closed: a worker may read a
+    // document's bytes until its close is processed.
+    const copies: { release(): void }[] = options.outerCopy ? [options.outerCopy] : [];
+    const releaseCopies = () => { for (const copy of copies.splice(0)) { try { copy.release(); } catch { /* Swept with the page's copies. */ } } };
+    if (!ownedBlob(options.outer)) { releaseCopies(); throw new RangeError('PDF ink requires a nonempty Blob below 2 GiB'); }
     const token = Object.freeze({ ...options.token }), controller = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, ...(options.signal ? [options.signal] : [])]);
     let outer: PdfPoolDocument | undefined, original: PdfPoolDocument | undefined;
@@ -62,7 +60,7 @@ export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Pr
         released = true;
         controller.abort();
         options.signal?.removeEventListener('abort', onAbort);
-        releasePromise = Promise.allSettled([original?.close(), outer?.close()]).then(() => {});
+        releasePromise = Promise.allSettled([original?.close(), outer?.close()]).then(releaseCopies);
         return releasePromise;
     };
     const onAbort = () => { void release(); };
@@ -84,6 +82,9 @@ export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Pr
         outer = openedOuter;
         guard();
         if (outer.source !== 'outer' || outer.docKey !== pdfDocKey({ ...token, source: 'outer' })) throw new Error('Invalid outer PDF lease');
+        // The pool shares this document with Original, which may still read it through a slice of its disk snapshot
+        // (adopting its copy later): that slice fails once our own save replaces the file. The copy outlives it.
+        if (options.outerCopy) void outer.adoptSource(options.outer).catch(() => {});
         const inspection: PdfInkInspection = await outer.request('doc.inspectInk', {}, { priority: 0, signal: lifetime });
         guard();
         if (inspection.kind === 'read-only') {
@@ -98,14 +99,31 @@ export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Pr
             return await readOnly('This PDF was exported from a notebook.', { notebookSource: Object.freeze({ ...inspection.notebookSource }), outerFingerprint }, 'notebook-source');
         }
         if ((inspection.kind !== 'plain' && inspection.kind !== 'native') || inspection.formatId !== NATIVE_FORMAT_ID || inspection.writeSafety?.kind !== 'safe' ||
-            !memoryBlob(inspection.pristine) || !HASH.test(inspection.outerFingerprint) || !HASH.test(inspection.pristineFingerprint) ||
+            !(ownedBlob(inspection.pristine) || inspection.kind === 'native' && inspection.pristine instanceof ArrayBuffer && inspection.pristine.byteLength > 0) ||
+            !HASH.test(inspection.outerFingerprint) || !HASH.test(inspection.pristineFingerprint) ||
             (inspection.kind === 'plain' && (inspection.board !== null || inspection.media.length !== 0)) ||
-            (inspection.kind === 'native' && (!memoryBlob(inspection.board) || !/^[0-9a-f]{32}$/.test(inspection.writeId)))) {
+            (inspection.kind === 'native' && (!ownedBlob(inspection.board) || !/^[0-9a-f]{32}$/.test(inspection.writeId)))) {
             return await readOnly(inkReadOnlyText('unreadable'));
         }
+        // A plain PDF is its own pristine: the outer this acquisition owns, hashed once. The worker's pristine is a clone
+        // of whatever Blob the shared pool document read (Original's copy, released with Original's session), and
+        // hashing it again cost 3.9 s on a 190 MB textbook. The original inside an annotated PDF arrives as bytes (or,
+        // small, a memory Blob) and is moved to disk at once: as a memory Blob the original's render workers read it
+        // in slices for as long as Annotate is open (406 MiB for the 425 MB book). The hash below proves the copy.
+        const extracted = inspection.pristine;
+        let pristine: Blob;
+        if (inspection.kind === 'plain') pristine = options.outer;
+        else if (options.stableCopy) {
+            const copy = await options.stableCopy(extracted instanceof ArrayBuffer ? new Uint8Array(extracted) : extracted, lifetime,
+                inspection.pristineFingerprint);
+            if (released) { copy.release(); throw stale(); }
+            copies.push(copy);
+            guard();
+            pristine = copy.blob;
+        } else pristine = extracted instanceof ArrayBuffer ? new Blob([extracted], { type: 'application/pdf' }) : extracted;
         const outerHash = await chunkedBlobSha256(options.outer, guard);
         guard();
-        const pristineHash = await chunkedBlobSha256(inspection.pristine, guard);
+        const pristineHash = pristine === options.outer ? outerHash : await chunkedBlobSha256(pristine, guard);
         guard();
         if (outerHash !== inspection.outerFingerprint || pristineHash !== inspection.pristineFingerprint ||
             (inspection.kind === 'plain' && outerHash !== pristineHash)) {
@@ -126,7 +144,7 @@ export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Pr
         }
         const outerReason = policyReason(outer);
         if (outerReason) return await readOnly(outerReason);
-        const openedOriginal = await pool.open({ token, source: 'original', blob: inspection.pristine, priority: 0, signal: lifetime });
+        const openedOriginal = await pool.open({ token, source: 'original', blob: pristine, priority: 0, signal: lifetime });
         openedOriginal.setVisible(false);
         if (released) { await openedOriginal.close(); throw stale(); }
         original = openedOriginal;
@@ -147,18 +165,14 @@ export async function acquirePdfInkSource(options: PdfInkAcquisitionOptions): Pr
         const originalReason = policyReason(original);
         if (originalReason) return await readOnly(originalReason);
         if (outer.info.pageCount !== original.info.pageCount) return await readOnly(inkReadOnlyText('mismatch'));
-        const pages: Readonly<PageGeometry>[] = [];
-        for (let page = 0; page < original.info.pageCount; page++) {
-            const visible = await outer.resolveGeometry(page, { priority: 0, signal: lifetime });
-            guard();
-            const pristine = await original.resolveGeometry(page, { priority: 0, signal: lifetime });
-            guard();
-            if (!matchingGeometry(visible, pristine)) return await readOnly(inkReadOnlyText('mismatch'));
-            pages.push(Object.freeze({ ...pristine, toUserSpace: Object.freeze([...pristine.toUserSpace]) as PageGeometry['toUserSpace'] }));
-        }
+        // Read while a worker holds both documents: the pool names the engine from a live worker, and the geometry
+        // requests below run in parallel and end together, so every worker could be idle-retired by the time they
+        // resolved (measured, 12-page PDF: no worker left, "could not be safely acquired" 4 runs in 4).
         const geometryEngine = pool.geometryEngine;
+        const pages = await provedPageGeometries(outer, original, lifetime, guard);
+        if (!pages) return await readOnly(inkReadOnlyText('mismatch'));
         guard();
-        const source: WriterSource = Object.freeze({ token, docKey: original.docKey, pristine: inspection.pristine,
+        const source: WriterSource = Object.freeze({ token, docKey: original.docKey, pristine,
             pristineFingerprint: pristineHash, outer: options.outer, outerFingerprint: outerHash,
             formatId: NATIVE_FORMAT_ID, geometryEngine });
         const retainedOuter = outer;

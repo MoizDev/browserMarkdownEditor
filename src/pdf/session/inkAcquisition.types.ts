@@ -1,4 +1,5 @@
 import type { PageGeometry } from '../../platform/types';
+import type { StableSnapshotCopy } from '../../types/reading';
 import type { RenderToken } from '../../platform/render/types';
 import type { PdfPool } from '../pool/types';
 import type { WriterSource } from '../writing/protocol';
@@ -8,6 +9,12 @@ import type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types'
 
 export interface PdfInkAcquisitionOptions {
     outer: Blob;
+    /** The outer's disk-backed copy (`NativeCanvasHost.acquirePdfSource`): owned by the acquisition from the call, and
+     * released with it, or at once when it refuses or fails. */
+    outerCopy?: { release(): void };
+    /** Makes a disk-backed copy of a pristine the worker extracted from an annotated PDF; without it the pristine stays
+     * the worker's memory Blob. */
+    stableCopy?(source: Blob | Uint8Array<ArrayBuffer>, signal: AbortSignal, sha256?: string): Promise<StableSnapshotCopy>;
     token: RenderToken;
     isCurrent(): boolean;
     signal?: AbortSignal;

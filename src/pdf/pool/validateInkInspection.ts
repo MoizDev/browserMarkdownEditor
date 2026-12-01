@@ -13,6 +13,10 @@ function blob(value: unknown, max: number, empty: boolean): Blob {
     if (!(value instanceof Blob) || typeof File !== 'undefined' && value instanceof File || value.size > max || !empty && value.size < 1) invalidPdfReply();
     return value.slice(0, value.size, value.type);
 }
+function bytes(value: ArrayBuffer): ArrayBuffer {
+    if (value.byteLength < 1 || value.byteLength > LIMIT) invalidPdfReply();
+    return value;
+}
 export function validatePdfInkInspection(value: unknown): PdfInkInspection {
     const top = record(value, ['kind', 'reason', 'id', 'outerFingerprint', 'pristine', 'pristineFingerprint', 'board', 'media', 'writeId', 'formatId', 'notebookSource', 'writeSafety', 'phase', 'errorClass']);
     if (top.kind === 'read-only') {
@@ -42,11 +46,13 @@ export function validatePdfInkInspection(value: unknown): PdfInkInspection {
     const writeSafety = { kind: 'safe' } as const;
     const id = text(top.id, 36);
     if (!ID.test(id) || top.formatId !== 'board' || !Array.isArray(top.media) || top.media.length > 10_000) invalidPdfReply();
-    const outerFingerprint = hash(top.outerFingerprint), pristineFingerprint = hash(top.pristineFingerprint), pristine = blob(top.pristine, LIMIT, false);
+    const outerFingerprint = hash(top.outerFingerprint), pristineFingerprint = hash(top.pristineFingerprint);
     if (top.kind === 'plain') {
+        const pristine = blob(top.pristine, LIMIT, false);
         if (top.board !== null || top.media.length || outerFingerprint !== pristineFingerprint) invalidPdfReply();
         return { kind: 'plain', id, outerFingerprint, pristine, pristineFingerprint, board: null, media: [], formatId: 'board', writeSafety };
     }
+    const pristine = top.pristine instanceof ArrayBuffer ? bytes(top.pristine) : blob(top.pristine, LIMIT, false);
     const board = blob(top.board, BOARD_LIMIT, false), writeId = text(top.writeId, 32);
     if (!/^[0-9a-f]{32}$/.test(writeId)) invalidPdfReply();
     const seen = new Set<string>();

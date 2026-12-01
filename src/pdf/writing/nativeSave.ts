@@ -38,7 +38,9 @@ export function addNativeWriteMark(document: WriterNativeDocument, format: strin
     addNativeBytes(document, mark.name, mark.payload, mark.marker, mark.value);
 }
 
-export function saveNativePdf(document: WriterNativeDocument, cancelled: () => boolean): Uint8Array {
+/** `beat` runs between output chunks: PDFium's save is one synchronous call, which for a 190 MB textbook with its
+ * original attached outran the writer's 20 s silence watchdog, so every save of it was cancelled. */
+export function saveNativePdf(document: WriterNativeDocument, cancelled: () => boolean, beat?: () => void): Uint8Array {
     const runtime = document.runtime, arena = new WriterArena(runtime), chunks: Uint8Array[] = [];
     let size = 0, callback = 0, failure: Error | undefined;
     try {
@@ -46,6 +48,7 @@ export function saveNativePdf(document: WriterNativeDocument, cancelled: () => b
         callback = runtime.addFunction((_self, rawData, rawSize) => {
             try {
                 if (cancelled()) throw new PdfEngineError('AbortError', 'PDF save cancelled');
+                beat?.();
                 const offset = rawData >>> 0, length = rawSize >>> 0, heap = runtime.HEAPU8;
                 if (offset > heap.length || length > heap.length - offset || size + length > MAX_OUTPUT) throw new PdfEngineError('ResourceLimit', 'PDF output exceeds the supported size');
                 chunks.push(heap.slice(offset, offset + length));
@@ -72,9 +75,10 @@ export function saveNativePdf(document: WriterNativeDocument, cancelled: () => b
     }
 }
 
-export async function saveNativeMarkedPdf(document: WriterNativeDocument, writeId: string, cancelled: () => boolean): Promise<Uint8Array> {
-    const bytes = await sealPdfWriteMark(saveNativePdf(document, cancelled));
-    const check = await checkPdfWriteMarkForBoard(bytes, writeId);
+export async function saveNativeMarkedPdf(document: WriterNativeDocument, writeId: string, cancelled: () => boolean,
+    beat?: () => void): Promise<Uint8Array> {
+    const bytes = await sealPdfWriteMark(saveNativePdf(document, cancelled, beat), beat);
+    const check = await checkPdfWriteMarkForBoard(bytes, writeId, beat);
     if (cancelled()) throw new PdfEngineError("AbortError", "PDF save cancelled");
     if (check.kind !== "verified") throw new PdfEngineError("FileError", "PDF write identity could not be verified");
     return bytes;

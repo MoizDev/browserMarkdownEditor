@@ -34,6 +34,7 @@ export interface UseAgentCanvasAccessDeps {
   getVaultActivation: FileSystemContextValue['getVaultActivation'];
   handleIO: FileSystemContextValue['handleIO'];
   readFileSnapshot: FileSystemContextValue['readFileSnapshot'];
+  stableCopy: FileSystemContextValue['stableCopy'];
   statFile: FileSystemContextValue['statFile'];
   verifyVaultFileIdentity: FileSystemContextValue['verifyVaultFileIdentity'];
   readBoardAsset: FileSystemContextValue['readBoardAsset'];
@@ -44,7 +45,7 @@ export function useAgentCanvasAccess(deps: UseAgentCanvasAccessDeps) {
   const {
     rootHandle, rootHandleRef, currentVaultIdRef, readerEpochRef, bufferPathIdsRef, tabs, tabsRef,
     documentBuffers, documentSessions, nativePoliciesRef, nativeCanvasHost, attachNativeCanvasSession,
-    onNativeCanvasReady, ensureCanvasBridge, announce, getVaultActivation, handleIO, readFileSnapshot,
+    onNativeCanvasReady, ensureCanvasBridge, announce, getVaultActivation, handleIO, readFileSnapshot, stableCopy,
     statFile, verifyVaultFileIdentity, readBoardAsset, resolveVaultFile,
   } = deps;
 
@@ -100,9 +101,9 @@ export function useAgentCanvasAccess(deps: UseAgentCanvasAccessDeps) {
   const acquireClosedAgentCanvas = useCallback<NonNullable<AgentHostDeps['acquireClosedCanvasSource']>>(async (path, handle, kind, guard) =>
     (await loadChunk(() => import('./agentCanvas'))).acquireClosedAgentCanvas({
       rootHandleRef, bufferPathIdsRef, tabsRef, documentSessions, getVaultActivation, handleIO,
-      readFileSnapshot, statFile, verifyVaultFileIdentity, closedCanvasVersions, closedCanvasReads,
+      readFileSnapshot, stableCopy, statFile, verifyVaultFileIdentity, closedCanvasVersions, closedCanvasReads,
     }, path, handle, kind, guard), [
-      closedCanvasVersions, documentSessions, getVaultActivation, handleIO, readFileSnapshot, statFile,
+      closedCanvasVersions, documentSessions, getVaultActivation, handleIO, readFileSnapshot, stableCopy, statFile,
       verifyVaultFileIdentity, bufferPathIdsRef, rootHandleRef, tabsRef,
     ]);
 

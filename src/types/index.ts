@@ -215,6 +215,9 @@ export interface FileSystemContextValue {
   forgetRecentVault: (id: string) => Promise<boolean>;
   pinRecentVault: (id: string, pinned: boolean) => Promise<boolean>;
   readFileSnapshot: (handle: FileSystemFileHandle, signal?: AbortSignal) => Promise<import('./reading').ReadOnlyFileSnapshot>;
+  /** Disk-backed bytes that outlive the file they came from (an annotated PDF's outer and pristine), never a large
+   * memory Blob; released by the caller once nothing reads them. */
+  stableCopy: (source: Blob | Uint8Array<ArrayBuffer>, type: string, signal: AbortSignal, sha256?: string) => Promise<import('./reading').StableSnapshotCopy>;
   readFile: (fileHandle: FileSystemFileHandle) => Promise<string>;
   writeFile: (fileHandle: FileSystemFileHandle, content: string) => Promise<void>;
   readFileBytes: (fileHandle: FileSystemFileHandle) => Promise<Uint8Array>;

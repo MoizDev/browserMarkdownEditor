@@ -19,7 +19,7 @@ export async function prepareOwnedPdfInk(
     const onPaneAbort = () => scope.abort(paneSignal.reason);
     paneSignal.addEventListener('abort', onPaneAbort, { once: true });
     const detach = () => paneSignal.removeEventListener('abort', onPaneAbort);
-    if (!current()) { detach(); scope.abort(); throw stale(); }
+    if (!current()) { detach(); scope.abort(); options.outerCopy?.release(); throw stale(); }
     let acquired: Awaited<ReturnType<typeof acquirePdfInkSource>>;
     try {
         acquired = await acquirePdfInkSource({ ...options, signal: scope.signal });

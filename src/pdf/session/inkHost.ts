@@ -142,7 +142,10 @@ export function pinPdfInkHostForSave(acq: SourceBasis, host: HostBlock): { host:
 
 export async function rebindPdfInkSource(options: PdfInkAcquisitionOptions,
     expected: { pristineFingerprint: string; writeId: string }): Promise<PdfInkAcquisition> {
-    if (!HASH.test(expected.pristineFingerprint) || !WRITE_ID.test(expected.writeId)) throw new Error('Invalid expected PDF ink identity');
+    if (!HASH.test(expected.pristineFingerprint) || !WRITE_ID.test(expected.writeId)) {
+        options.outerCopy?.release();
+        throw new Error('Invalid expected PDF ink identity');
+    }
     const result = await acquirePdfInkSource(options);
     let current = !options.signal?.aborted;
     try { current = current && options.isCurrent(); } catch { current = false; }

@@ -32,7 +32,7 @@ function lastMark(bytes: Uint8Array): number {
 }
 
 /** Exact-byte provenance only, never permission to skip a versioned write. */
-export async function checkPdfWriteMark(bytes: Uint8Array): Promise<PdfWriteMarkCheck> {
+export async function checkPdfWriteMark(bytes: Uint8Array, beat?: () => void): Promise<PdfWriteMarkCheck> {
     const mark = lastMark(bytes);
     if (mark < 0) return { kind: 'missing' };
     const version = matches(bytes, mark, header) ? 1 : matches(bytes, mark, headerV2) ? 2 : 0;
@@ -50,19 +50,19 @@ export async function checkPdfWriteMark(bytes: Uint8Array): Promise<PdfWriteMark
     }
     const zeroed = bytes.slice();
     zeroed.fill(0x30, start, end);
-    return await hashBytes(zeroed) === expected.toLowerCase()
+    return await hashBytes(zeroed, beat) === expected.toLowerCase()
         ? { kind: 'verified', ...(writeId ? { writeId } : {}) }
         : { kind: 'foreign', reason: 'mismatch' };
 }
 
-export async function checkPdfWriteMarkForBoard(bytes: Uint8Array, writeId: string): Promise<PdfWriteMarkCheck> {
+export async function checkPdfWriteMarkForBoard(bytes: Uint8Array, writeId: string, beat?: () => void): Promise<PdfWriteMarkCheck> {
     if (!/^[0-9a-f]{32}$/.test(writeId)) return { kind: 'foreign', reason: 'malformed' };
-    const check = await checkPdfWriteMark(bytes);
+    const check = await checkPdfWriteMark(bytes, beat);
     if (check.kind !== 'verified') return check.kind === 'missing' ? { kind: 'foreign', reason: 'unsupported' } : check;
     return check.writeId === writeId ? check : { kind: 'foreign', reason: 'mismatch' };
 }
 
-export async function sealPdfWriteMark(bytes: Uint8Array): Promise<Uint8Array> {
+export async function sealPdfWriteMark(bytes: Uint8Array, beat?: () => void): Promise<Uint8Array> {
     const mark = lastMark(bytes);
     const prefix = matches(bytes, mark, header) ? header : matches(bytes, mark, headerV2) ? headerV2 : null;
     const start = mark + (prefix?.length ?? 0);
@@ -70,8 +70,8 @@ export async function sealPdfWriteMark(bytes: Uint8Array): Promise<Uint8Array> {
         !matches(bytes, start, encoder.encode('0'.repeat(DIGEST_LENGTH)))) {
         throw new Error('The PDF write mark placeholder was not the last mark in the output. Nothing was saved.');
     }
-    bytes.set(encoder.encode(await hashBytes(bytes)), start);
-    if (lastMark(bytes) !== mark || (await checkPdfWriteMark(bytes)).kind !== 'verified') {
+    bytes.set(encoder.encode(await hashBytes(bytes, beat)), start);
+    if (lastMark(bytes) !== mark || (await checkPdfWriteMark(bytes, beat)).kind !== 'verified') {
         throw new Error('The PDF write mark could not be verified. Nothing was saved.');
     }
     return bytes;

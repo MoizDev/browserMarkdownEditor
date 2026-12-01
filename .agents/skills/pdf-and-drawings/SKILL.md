@@ -114,6 +114,16 @@ come back to either.
   when the session closes, removed at `pagehide`, swept from crashed pages); only when none can be written is it a memory copy (≤ 32 MiB) or,
   larger, the snapshot itself (`durable: false`: no DiskBar restore from it). A failed source read is `SourceUnreadable`,
   never PageError; the pool closes that worker's open and runs the job once more on a fresh open.
+- **Copies are shared, never one per reader.** The pool reads a document through its FIRST opener's Blob (Annotate's
+  outer IS Original's document), so a copy is refcounted per file version (`sharedStableCopy`: handle + lastModified +
+  size) and removed only when its last holder releases it, after closing its pool lease. Annotate's sources follow the
+  same rule (`NativeCanvasHost.acquirePdfSource`, durable: its own save replaces the file); `acquirePdfInkSource` owns
+  the outer copy and the pristine's, and releases them with itself. A plain PDF's pristine IS that outer. An annotated
+  PDF's original crosses from the worker as transferred bytes (too large to cache) and goes straight to a copy shared by
+  its hash (`stableCopy(…, sha256)`); `acquireBytes` refuses a PDF. A Blob made in a worker is memory until that worker
+  collects garbage, which an idle one may not do for minutes.
+- A long synchronous native step in a writer (PDFium's save, hashing the output) must `heartbeat()`: the pool kills a
+  job silent for 20 s, and a 190 MB textbook's save was cancelled every time.
 
 - The App-owned source/session outlives views. Hiding, graph trips and view aborts release view work, not source
   ownership (`pdf/session/ownedInkAcquisition.ts`). Retain actual bytes and full tokens.

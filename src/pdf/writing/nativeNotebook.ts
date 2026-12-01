@@ -63,7 +63,8 @@ export async function buildNativeNotebook(runtime: PdfiumRuntime, args: Build['a
         const mark = args.kind === 'pre-emitted' ? pdfiumWriteMark('notebook-source', args.writeId).value : undefined;
         await addNativeAttachment(doc, NOTEBOOK_SOURCE_ATTACHMENT, new Blob([pointer]), marker, mark);
         await context.slice();
-        output = args.kind === 'pre-emitted' ? await saveNativeMarkedPdf(doc, args.writeId, () => context.cancelled) : saveNativePdf(doc, () => context.cancelled);
+        output = args.kind === 'pre-emitted' ? await saveNativeMarkedPdf(doc, args.writeId, () => context.cancelled, () => context.heartbeat())
+            : saveNativePdf(doc, () => context.cancelled, () => context.heartbeat());
     } finally { doc.close(); }
     await context.slice();
     const check = WriterNativeDocument.openBytes(runtime, output);

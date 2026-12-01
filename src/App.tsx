@@ -151,6 +151,7 @@ export default function App() {
     renameFile,
     readFileVersioned,
     readFileSnapshot,
+    stableCopy,
     readBoardAsset,
     readLegacyBoardAsset,
     putBoardAsset,
@@ -288,7 +289,7 @@ export default function App() {
   } = useNativeCanvasHost({
     getVaultActivation, tabsRef, documentSessions, documentBuffers, nativePoliciesRef, diskStateRef,
     rootHandleRef, currentVaultIdRef, flushingRef, saveTimersRef, nativeTransitionRef, sessionReportRef,
-    dialogRef, ask, recoveryEvent, recoveryJournal, readFileSnapshot, readBoardAsset,
+    dialogRef, ask, recoveryEvent, recoveryJournal, readFileSnapshot, stableCopy, readBoardAsset,
     readLegacyBoardAsset, putBoardAsset, keepConversionBackup, editableCopyRef
   });
 
@@ -455,7 +456,7 @@ export default function App() {
   } = useAgentCanvasAccess({
     rootHandle, rootHandleRef, currentVaultIdRef, readerEpochRef, bufferPathIdsRef, tabs, tabsRef,
     documentBuffers, documentSessions, nativePoliciesRef, nativeCanvasHost, attachNativeCanvasSession,
-    onNativeCanvasReady, ensureCanvasBridge, announce, getVaultActivation, handleIO, readFileSnapshot,
+    onNativeCanvasReady, ensureCanvasBridge, announce, getVaultActivation, handleIO, readFileSnapshot, stableCopy,
     statFile, verifyVaultFileIdentity, readBoardAsset, resolveVaultFile
   });
 

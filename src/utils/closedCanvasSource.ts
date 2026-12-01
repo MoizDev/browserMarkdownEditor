@@ -5,9 +5,12 @@ import { hashBytes, sameStat, type DiskVersion } from './diskVersion';
 import type { ContentSource, SourceOwner } from './documentBuffers';
 import type { DocumentSessionStore, SessionAdapter } from './documentSessions';
 import type { createClosedCanvasVersions } from './closedCanvasVersions';
+import type { StableSnapshotCopy } from '../types/reading';
 
 export interface ClosedCanvasSourceLease {
     readonly bytes: Blob;
+    /** Disk-backed copies for bytes a worker extracts from this PDF (its pristine), released by whoever asked. */
+    stableCopy(source: Blob | Uint8Array<ArrayBuffer>, signal: AbortSignal, sha256?: string): Promise<StableSnapshotCopy>;
     readonly token: RenderToken;
     readonly diskRevision: number;
     readonly authority: JobAuthority;
@@ -27,7 +30,7 @@ export async function acquireClosedCanvasSource(options: {
     readonly documentId: string;
     readonly sessions: DocumentSessionStore;
     readonly versions: ReturnType<typeof createClosedCanvasVersions>;
-    readonly io: Pick<FileSystemContextValue, 'readFileSnapshot' | 'verifyVaultFileIdentity' | 'statFile' | 'handleIO'>;
+    readonly io: Pick<FileSystemContextValue, 'readFileSnapshot' | 'stableCopy' | 'verifyVaultFileIdentity' | 'statFile' | 'handleIO'>;
     isCurrent(): boolean;
 }): Promise<ClosedCanvasSourceLease> {
     const { root, activation, path, handle, signal, sessions, io } = options;
@@ -37,7 +40,7 @@ export async function acquireClosedCanvasSource(options: {
     };
     guard();
     const lock = await options.versions.acquire(root, activation, path, signal);
-    let transferred = false;
+    let transferred = false, copy: StableSnapshotCopy | undefined;
     try {
         guard();
         if (!await io.verifyVaultFileIdentity(root, path, handle)) throw new DOMException('Closed canvas entry changed', 'AbortError');
@@ -45,15 +48,28 @@ export async function acquireClosedCanvasSource(options: {
         const snapshot = await io.readFileSnapshot(handle, signal);
         let bytes: Blob, version: DiskVersion;
         try {
-            const data = await snapshot.blob.arrayBuffer();
-            guard();
-            const hash = await hashBytes(data);
-            guard();
-            const fingerprint = await snapshot.fingerprint(signal);
-            guard();
-            if (hash !== fingerprint.hash || data.byteLength !== fingerprint.size) throw new DOMException('Closed canvas bytes changed', 'AbortError');
-            version = fingerprint;
-            bytes = new Blob([data]);
+            if (options.kind === 'pdf-ink') {
+                // A PDF's bytes are read by render workers in slices: a disk-backed copy, never a memory Blob of the
+                // whole book. It was read from the snapshot, which refuses reads once the file changes, so the
+                // snapshot's fingerprint is the copy's.
+                const made = await io.stableCopy(snapshot.blob, 'application/pdf', signal);
+                copy = made;
+                guard();
+                version = await snapshot.fingerprint(signal);
+                guard();
+                if (made.blob.size !== version.size) throw new DOMException('Closed canvas bytes changed', 'AbortError');
+                bytes = made.blob;
+            } else {
+                const data = await snapshot.blob.arrayBuffer();
+                guard();
+                const hash = await hashBytes(data);
+                guard();
+                const fingerprint = await snapshot.fingerprint(signal);
+                guard();
+                if (hash !== fingerprint.hash || data.byteLength !== fingerprint.size) throw new DOMException('Closed canvas bytes changed', 'AbortError');
+                version = fingerprint;
+                bytes = new Blob([data]);
+            }
         } finally { snapshot.dispose(); }
         const assertBaseline = async (requestSignal: AbortSignal) => {
             requestSignal.throwIfAborted(); guard();
@@ -101,17 +117,20 @@ export async function acquireClosedCanvasSource(options: {
             && entry.bytesGeneration === token.bytesGeneration;
         let released: Promise<void> | undefined;
         return { bytes, token, diskRevision, authority: entry.adapter.authority, signal, isCurrent,
+            stableCopy: (source, copySignal, sha256) => io.stableCopy(source, 'application/pdf', copySignal, sha256),
             async assertBaseline(requestSignal) { if (!isCurrent()) throw new DOMException('Closed canvas owner changed', 'AbortError');
                 await assertBaseline(requestSignal); if (!isCurrent()) throw new DOMException('Closed canvas owner changed', 'AbortError'); },
             release() {
                 if (!released) released = (async () => {
-                    entry.adapter.revoke();
-                    await entry.adapter.authority.drain();
-                    if (sessions.get(entry.documentId) === entry) sessions.release(entry.documentId, 'kind-change');
-                    await sessions.settled(entry.documentId);
+                    try {
+                        entry.adapter.revoke();
+                        await entry.adapter.authority.drain();
+                        if (sessions.get(entry.documentId) === entry) sessions.release(entry.documentId, 'kind-change');
+                        await sessions.settled(entry.documentId);
+                    } finally { copy?.release(); }
                 })();
                 return released;
             },
         };
-    } finally { if (!transferred) lock.release(); }
+    } finally { if (!transferred) { lock.release(); copy?.release(); } }
 }

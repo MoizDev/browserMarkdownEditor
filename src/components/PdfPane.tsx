@@ -754,6 +754,12 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
                             })();
                         }}>Create unsigned copy</button>
                 </div>}
+            {/* Annotate that is read-only says why: without it the pane showed Original with no word (measured: a 190 MB
+                textbook whose write safety could not be established, Annotate pressed, nothing changed for 240 s). */}
+            {mode === 'edit' && roleNotice && !disk && <div className="pdf-signed-notice" role="status" onContextMenu={event => event.preventDefault()}>
+                <span>{roleNotice}</span>
+                <button type="button" className="pdf-pane-action" onClick={() => onToggleMode(file.path)}>Back to viewing</button>
+            </div>}
             {/* Always wrapped, bar or no bar: toggling the wrapper would remount
                 the viewer and lose the reading position. */}
             <div className="pdf-pane-body">

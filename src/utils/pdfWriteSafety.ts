@@ -78,13 +78,18 @@ export function inspectPdfDocumentWriteSafety(doc: PDFDocument): PdfWriteSafety 
     } catch { return unknown('The PDF write policy could not be established.'); }
 }
 
+/** The parse write safety is judged on: strict, so an object that cannot be read refuses instead of being skipped. */
+export function loadPdfForWriteSafety(bytes: Uint8Array): Promise<PDFDocument> {
+    return PDFDocument.load(bytes, { parseSpeed: Infinity, updateMetadata: false, throwOnInvalidObject: true });
+}
+export function pdfWriteSafetyLoadFailure(error: unknown): PdfWriteSafety {
+    return error instanceof Error && /encrypt/i.test(error.message)
+        ? { kind: 'encrypted', reason: 'The PDF is encrypted.' }
+        : unknown('The PDF write policy could not be established.');
+}
+
 export async function inspectPdfBytesWriteSafety(bytes: Uint8Array): Promise<PdfWriteSafety> {
-    try {
-        const doc = await PDFDocument.load(bytes, { parseSpeed: Infinity, updateMetadata: false, throwOnInvalidObject: true });
-        return inspectPdfDocumentWriteSafety(doc);
-    } catch (error) {
-        return error instanceof Error && /encrypt/i.test(error.message)
-            ? { kind: 'encrypted', reason: 'The PDF is encrypted.' }
-            : unknown('The PDF write policy could not be established.');
-    }
+    let doc: PDFDocument;
+    try { doc = await loadPdfForWriteSafety(bytes); } catch (error) { return pdfWriteSafetyLoadFailure(error); }
+    return inspectPdfDocumentWriteSafety(doc);
 }

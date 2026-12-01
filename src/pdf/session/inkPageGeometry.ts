@@ -11,12 +11,29 @@ function matchingGeometry(a: Readonly<PageGeometry>, b: Readonly<PageGeometry>):
         a.toUserSpace.every((value, index) => value === b.toUserSpace[index]);
 }
 
+/** Every page's geometry from one document. */
+export async function pageGeometries(doc: PdfPoolDocument, signal: AbortSignal, guard: () => void,
+    progress?: (done: number, count: number) => void): Promise<Readonly<PageGeometry>[]> {
+    const count = doc.info.pageCount, pages = new Array<Readonly<PageGeometry>>(count);
+    let next = 0, done = 0;
+    const lane = async () => {
+        while (next < count) {
+            const page = next++, geometry = await doc.resolveGeometry(page, { priority: 0, signal });
+            guard();
+            pages[page] = Object.freeze({ ...geometry, toUserSpace: Object.freeze([...geometry.toUserSpace]) as PageGeometry['toUserSpace'] });
+            progress?.(++done, count);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(WINDOW, count) }, lane));
+    return pages;
+}
+
 /** Every page's geometry from the pristine, each proved equal to the visible outer page's, or null at the first page
  * that differs. */
 export async function provedPageGeometries(outer: PdfPoolDocument, original: PdfPoolDocument, signal: AbortSignal,
-    guard: () => void): Promise<Readonly<PageGeometry>[] | null> {
+    guard: () => void, progress?: (done: number, count: number) => void): Promise<Readonly<PageGeometry>[] | null> {
     const count = original.info.pageCount, pages = new Array<Readonly<PageGeometry>>(count);
-    let next = 0, mismatch = false;
+    let next = 0, done = 0, mismatch = false;
     const lane = async () => {
         while (!mismatch && next < count) {
             const page = next++;
@@ -25,6 +42,7 @@ export async function provedPageGeometries(outer: PdfPoolDocument, original: Pdf
             guard();
             if (!matchingGeometry(visible, pristine)) { mismatch = true; return; }
             pages[page] = Object.freeze({ ...pristine, toUserSpace: Object.freeze([...pristine.toUserSpace]) as PageGeometry['toUserSpace'] });
+            progress?.(++done, count);
         }
     };
     await Promise.all(Array.from({ length: Math.min(WINDOW, count) }, lane));

@@ -6,15 +6,18 @@ import { BOARD_ATTACHMENT, NOTEBOOK_SOURCE_ATTACHMENT, ORIGINAL_ATTACHMENT, PDF_
 import { compatibleLegacySnapshot, PDF_EDITABLE_JSON_LIMIT, PDF_PRISTINE_LIMIT } from './pdfRole';
 import type { PdfRole, PdfRoleFailure, PdfWriteSafety, RawPdfRole } from './pdfRole';
 import { checkPdfWriteMark } from './pdfWriteMark';
-import { inspectPdfBytesWriteSafety } from './pdfWriteSafety';
+import { inspectPdfDocumentWriteSafety, loadPdfForWriteSafety, pdfWriteSafetyLoadFailure } from './pdfWriteSafety';
 
 type Entry = AttachmentEntry;
 const key = PDFName.of;
 
-async function inspectPdfRoleRaw(bytes: Uint8Array, generation: string): Promise<RawPdfRole> {
+type Parse = (bytes: Uint8Array) => Promise<PDFDocument>;
+const lenient: Parse = bytes => PDFDocument.load(bytes, { parseSpeed: Infinity, updateMetadata: false });
+
+async function inspectPdfRoleRaw(bytes: Uint8Array, generation: string, parse: Parse = lenient): Promise<RawPdfRole> {
     const unreadable = (attachment: string, reason: PdfRoleFailure, detail?: string, attachmentId?: string): RawPdfRole => ({ kind: 'unreadable', alreadyAnnotated: true, generation, attachment, attachmentId, reason, detail });
     try {
-        const doc = await PDFDocument.load(bytes, { parseSpeed: Infinity, updateMetadata: false });
+        const doc = await parse(bytes);
         if (doc.isEncrypted) return unreadable('PDF', 'encrypted');
         const all = inventoryAttachments(doc);
         const has = (entry: Entry, name: string) => entry.keys.length
@@ -84,7 +87,7 @@ async function inspectPdfRoleRaw(bytes: Uint8Array, generation: string): Promise
             if (!compatibleLegacySnapshot(JSON.parse(snapshot))) return unreadable(SNAPSHOT_ATTACHMENT, 'schema', undefined, snapshots[0].id);
         } catch { return unreadable(SNAPSHOT_ATTACHMENT, 'corrupt', undefined, snapshots[0].id); }
         try {
-            const pristine = await PDFDocument.load(original, { parseSpeed: Infinity, updateMetadata: false });
+            const pristine = await parse(original);
             if (!pristine.getPageCount()) return unreadable(ORIGINAL_ATTACHMENT, 'corrupt', undefined, originals[0].id);
             // A nested editable source is not pristine. Inspect just this one
             // level; recursively unwrapping would promote stamped pages.
@@ -102,8 +105,24 @@ async function inspectPdfRoleRaw(bytes: Uint8Array, generation: string): Promise
 }
 
 export async function inspectPdfRole(bytes: Uint8Array, generation: string): Promise<PdfRole & { writeSafety: PdfWriteSafety }> {
-    const outer = await inspectPdfBytesWriteSafety(bytes), role = await inspectPdfRoleRaw(bytes, generation);
-    const pristine = role.kind === 'annotated' ? await inspectPdfBytesWriteSafety(role.original) : outer;
+    // Each document is parsed once and read twice, for its write safety and for its role: parsed twice, a 190 MB
+    // textbook's role took 5.0 s before Annotate could start. A strict parse that succeeds is the document a lenient one
+    // reads (nothing was unreadable to skip), so only a document the strict parse refuses is parsed again, leniently.
+    const strict = new Map<Uint8Array, Promise<PDFDocument>>();
+    const load = (source: Uint8Array) => {
+        let loaded = strict.get(source);
+        if (!loaded) { strict.set(source, loaded = loadPdfForWriteSafety(source)); loaded.catch(() => {}); }
+        return loaded;
+    };
+    const safety = async (source: Uint8Array): Promise<PdfWriteSafety> => {
+        let doc: PDFDocument;
+        try { doc = await load(source); } catch (error) { return pdfWriteSafetyLoadFailure(error); }
+        return inspectPdfDocumentWriteSafety(doc);
+    };
+    const outer = await safety(bytes);
+    const role = await inspectPdfRoleRaw(bytes, generation, source => load(source).catch(() => lenient(source)));
+    const pristine = role.kind === 'annotated' ? await safety(role.original) : outer;
+    strict.clear();
     const writeSafety = outer.kind !== 'safe' ? outer : pristine;
     return { ...role, writeSafety };
 }

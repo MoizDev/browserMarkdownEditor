@@ -1,4 +1,5 @@
 import type { StableSnapshotCopy } from '../types/reading';
+import { fingerprintSnapshot } from '../utils/snapshotFingerprint';
 
 // A copy of a document's bytes that stays readable after its file changes or goes, kept in the origin's private file
 // system (never the vault) so it is DISK-backed. An in-memory copy broke large books: Chrome holds at most 500 MiB of
@@ -133,7 +134,7 @@ const shared = new WeakMap<object, Map<string, SharedCopy>>();
  * `owner` is the file's handle and `version` its (lastModified, size), the identity the vault index trusts as well. A
  * copy that cannot outlive the file is not shared with a caller that needs one that does. */
 export function sharedStableCopy(owner: object, version: string, source: StableSource, type: string, signal: AbortSignal,
-    options?: { durable?: boolean }): Promise<StableSnapshotCopy> {
+    options?: { durable?: boolean; prove?: (signal: AbortSignal) => Promise<void> }): Promise<StableSnapshotCopy> {
     signal.throwIfAborted();
     let versions = shared.get(owner);
     if (!versions) shared.set(owner, versions = new Map());
@@ -141,7 +142,8 @@ export function sharedStableCopy(owner: object, version: string, source: StableS
     let entry = table.get(key);
     if (!entry) {
         const controller = new AbortController();
-        const made = makeStableCopy(source, type, controller.signal, { durable: options?.durable });
+        const made = (options?.prove ? options.prove(controller.signal) : Promise.resolve())
+            .then(() => makeStableCopy(source, type, controller.signal, { durable: options?.durable }));
         const created: SharedCopy = { made, controller, refs: 0 };
         entry = created;
         table.set(key, created);
@@ -166,7 +168,8 @@ export function sharedStableCopy(owner: object, version: string, source: StableS
             if (options?.durable && !copy.durable) {
                 // The shared copy reads the file itself (no private storage): this caller gets bytes of its own.
                 drop();
-                makeStableCopy(source, type, signal, { durable: true }).then(resolve, reject);
+                (options.prove ? options.prove(signal) : Promise.resolve())
+                    .then(() => makeStableCopy(source, type, signal, { durable: true })).then(resolve, reject);
                 return;
             }
             let released = false;
@@ -181,9 +184,18 @@ export function sharedStableCopy(owner: object, version: string, source: StableS
 
 const byContent = {};
 
+const hex = (digest: ArrayBuffer) => Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+
 /** A durable copy of bytes a worker made (an annotated PDF's pristine), shared by everyone holding the same content:
  * two acquisitions of one generation open the same pool document, which reads the first one's copy. `sha256` is the
- * hash the bytes are claimed to have; each caller still proves the copy it gets against it. */
+ * hash the bytes are claimed to have, proved before the copy is made, so no copy under it holds anything else: here the
+ * bytes are in memory and the browser's own digest takes 0.1 s, where a caller proving the copy afterwards read it back
+ * through JavaScript's (3.6 s for the original inside an annotated 190 MB textbook, on every Annotate). */
 export function stableCopyOfContent(sha256: string, source: StableSource, type: string, signal: AbortSignal): Promise<StableSnapshotCopy> {
-    return sharedStableCopy(byContent, sha256, source, type, signal, { durable: true });
+    const prove = async (proofSignal: AbortSignal) => {
+        const actual = source instanceof Blob ? await fingerprintSnapshot(source, proofSignal) : hex(await crypto.subtle.digest('SHA-256', source));
+        proofSignal.throwIfAborted();
+        if (actual !== sha256) throw new Error('The copied bytes do not match their fingerprint.');
+    };
+    return sharedStableCopy(byContent, sha256, source, type, signal, { durable: true, prove });
 }

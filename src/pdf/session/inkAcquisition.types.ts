@@ -12,8 +12,11 @@ export interface PdfInkAcquisitionOptions {
     /** The outer's disk-backed copy (`NativeCanvasHost.acquirePdfSource`): owned by the acquisition from the call, and
      * released with it, or at once when it refuses or fails. */
     outerCopy?: { release(): void };
-    /** Makes a disk-backed copy of a pristine the worker extracted from an annotated PDF; without it the pristine stays
-     * the worker's memory Blob. */
+    /** The SHA-256 of `outer` as the caller read it (the fingerprint of the snapshot its copy was made from), spared
+     * from being hashed again here; the inspection still hashes what it reads and must agree. */
+    outerSha256?: string;
+    /** Makes a disk-backed copy of a pristine the worker extracted from an annotated PDF, resolving only once the
+     * bytes are proved to hash to `sha256`; without it the pristine stays the worker's memory Blob. */
     stableCopy?(source: Blob | Uint8Array<ArrayBuffer>, signal: AbortSignal, sha256?: string): Promise<StableSnapshotCopy>;
     token: RenderToken;
     isCurrent(): boolean;

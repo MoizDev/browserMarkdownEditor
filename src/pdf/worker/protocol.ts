@@ -111,6 +111,7 @@ export interface PdfEngineOps {
     'doc.inspectLegacyInk': { args: { docKey: PdfDocKey }; result: PdfLegacyInspection };
     'doc.inspectNotebook': { args: { docKey: PdfDocKey; expectedPath: string }; result: { path: string; pageCount: number } };
     'doc.inkMedia': { args: { docKey: PdfDocKey; name: string; outerFingerprint: string }; result: Blob };
+    'doc.fingerprint': { args: { docKey: PdfDocKey }; result: { sha256: string; size: number } };
     'font.provide': { args: { id: PdfFontId; bytes: ArrayBuffer }; result: { fontEpoch: number } };
     'worker.stats': { args: Record<string, never>; result: PdfWorkerStats };
 }

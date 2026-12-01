@@ -12,17 +12,28 @@ function touch(): void {
     if (idle) clearTimeout(idle);
     idle = setTimeout(() => { cache.clear(); size = 0; idle = undefined; }, IDLE_MS);
 }
-/** `beat` tells a worker's watchdog the hash is still going: yielding alone says nothing to it. */
-export async function artifactHash(bytes: Uint8Array, beat?: () => void): Promise<string> {
-    const hash = new Sha256();
-    for (let at = 0; at < bytes.length; at += 1024 * 1024) {
-        hash.update(bytes.subarray(at, at + 1024 * 1024));
-        beat?.();
-        if (at + 1024 * 1024 < bytes.length) await new Promise<void>(resolve => {
-            const channel = new MessageChannel();
-            channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
-            channel.port2.postMessage(null);
-        });
+/** `beat` tells a worker's watchdog the hash is still going: yielding alone says nothing to it. `fill` hashes the bytes
+ * as if `[start, end)` held `value`, without copying them: the write mark's check zeroed a copy of the whole file to
+ * hash it (265 MiB more for an annotated 190 MB textbook). */
+export async function artifactHash(bytes: Uint8Array, beat?: () => void, fill?: { start: number; end: number; value: number }): Promise<string> {
+    const hash = new Sha256(), step = 1024 * 1024;
+    const turn = () => new Promise<void>(resolve => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+        channel.port2.postMessage(null);
+    });
+    const feed = async (from: number, to: number) => {
+        for (let at = from; at < to; at += step) {
+            hash.update(bytes.subarray(at, Math.min(at + step, to)));
+            beat?.();
+            if (at + step < bytes.length) await turn();
+        }
+    };
+    if (!fill) await feed(0, bytes.length);
+    else {
+        await feed(0, fill.start);
+        hash.update(new Uint8Array(fill.end - fill.start).fill(fill.value));
+        await feed(fill.end, bytes.length);
     }
     return hash.digest();
 }

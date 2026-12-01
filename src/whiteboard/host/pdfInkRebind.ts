@@ -79,7 +79,7 @@ export function createPdfInkRebind(options: PdfInkRebindOptions) {
                 let live = false;
                 try { live = current(); } finally { if (!live) outer.release(); }
                 if (!live) return;
-                acquired = await options.rebind({ outer: outer.blob, outerCopy: outer, stableCopy: (source, signal, sha256) => host.stableCopy(source, signal, sha256),
+                acquired = await options.rebind({ outer: outer.blob, outerCopy: outer, outerSha256: outer.sha256, stableCopy: (source, signal, sha256) => host.stableCopy(source, signal, sha256),
                     token: tokenOf(target), signal: controller.signal, isCurrent: liveOwner },
                 { pristineFingerprint: context.source.pristineFingerprint, writeId: context.writeId });
                 if (!current()) return;

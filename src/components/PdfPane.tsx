@@ -634,7 +634,7 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
         } else if (mode === 'edit' && !source && !retainedNative && annotateReplaced) {
             body = <PartFailureBox error={annotateReplaced} retry={() => setRoleRetry(value => value + 1)} what={<>Annotate for <strong>{file.name}</strong></>} />;
         } else if (mode === 'edit' && !source && !retainedNative) {
-            body = <div className="pdf-pane-message is-waiting">Loading PDF…</div>;
+            body = <div className="pdf-pane-message is-waiting" role="status">Checking the PDF before annotating…</div>;
         } else if (mode === 'edit' && source?.kind === 'notebookExport' && !nativeCandidate) {
             body = (
                 <div className="pdf-pane-message">

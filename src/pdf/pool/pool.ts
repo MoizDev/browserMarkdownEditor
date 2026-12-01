@@ -759,6 +759,11 @@ class Pool implements PdfPool {
             case 'doc.inspectInk': return validatePdfInkInspection(value);
             case 'doc.inspectLegacyInk': return validatePdfLegacyInspection(value);
             case 'doc.inkMedia': return validatePdfInkMedia(value);
+            case 'doc.fingerprint': {
+                const data = record(value, ['sha256', 'size']);
+                if (typeof data.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(data.sha256)) invalidPdfReply();
+                return { sha256: data.sha256, size: integer(data.size, 1, 0x7fffffff) };
+            }
             case 'doc.attachment': return validators.attachmentBytes(value, job.args.maxBytes as number);
             case 'page.release': return record(value, []);
             case 'page.complexity': {

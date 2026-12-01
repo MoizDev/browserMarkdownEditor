@@ -56,10 +56,11 @@ export interface NativeCanvasHost {
     /** A board's bytes as on disk, checked against its baseline. Refuses a PDF: see `acquirePdfSource`. */
     acquireBytes(identity: NativeCanvasIdentity, signal: AbortSignal): Promise<Blob>;
     /** A PDF's bytes as on disk, checked against its baseline, as a disk-backed copy that outlives the file (Annotate's
-     * own save replaces it). The caller owns the copy and releases it once no worker reads it. */
-    acquirePdfSource(identity: NativeCanvasIdentity, signal: AbortSignal): Promise<StableSnapshotCopy>;
+     * own save replaces it), with the SHA-256 of the bytes it holds. The caller owns the copy and releases it once no worker
+     * reads it. */
+    acquirePdfSource(identity: NativeCanvasIdentity, signal: AbortSignal): Promise<StableSnapshotCopy & { readonly sha256: string }>;
     /** A disk-backed copy of bytes a worker made (an annotated PDF's pristine), released by the caller; shared with
-     * other holders of the same `sha256` (unproven: the caller checks the copy against it). */
+     * other holders of the same `sha256`, which the bytes are proved to hash to before any copy is made. */
     stableCopy(source: Blob | Uint8Array<ArrayBuffer>, signal: AbortSignal, sha256?: string): Promise<StableSnapshotCopy>;
     /** Throws unless the document on disk still matches its baseline; copies nothing. */
     assertDisk(identity: NativeCanvasIdentity, signal: AbortSignal): Promise<void>;

@@ -31,6 +31,11 @@ export async function inspectLegacyPdfInk(blob: Blob, cooperate: () => Promise<v
     const outerFingerprint = await fingerprint(bytes, cooperate);
     const pristineFingerprint = await fingerprint(role.original, cooperate);
     await cooperate();
-    return { kind: 'legacy', pristine: new Blob([new Uint8Array(role.original)], { type: 'application/pdf' }), pristineFingerprint,
+    // The original goes as bytes the reply transfers, never as a Blob made here: a worker's Blob of the whole original
+    // stays in Chrome's Blob memory (500 MiB to ~2 GiB, shared by every tab) until this worker collects garbage, after
+    // the app has already moved its copy to disk (the plain and native paths measured 406 MiB held for the 425 MB book).
+    const original = role.original.byteOffset === 0 && role.original.byteLength === role.original.buffer.byteLength
+        && role.original.buffer instanceof ArrayBuffer ? role.original.buffer : new Uint8Array(role.original).buffer;
+    return { kind: 'legacy', pristine: original, pristineFingerprint,
         outerFingerprint, snapshot: new Blob([snapshot], { type: 'application/json' }), writeMark: role.writeMark, writeSafety: { ...role.writeSafety } };
 }

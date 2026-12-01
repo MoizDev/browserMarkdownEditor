@@ -9,6 +9,8 @@ import type { StableSnapshotCopy } from '../types/reading';
 
 export interface ClosedCanvasSourceLease {
     readonly bytes: Blob;
+    /** The SHA-256 of `bytes`, read from the snapshot they were copied from. */
+    readonly sha256: string;
     /** Disk-backed copies for bytes a worker extracts from this PDF (its pristine), released by whoever asked. */
     stableCopy(source: Blob | Uint8Array<ArrayBuffer>, signal: AbortSignal, sha256?: string): Promise<StableSnapshotCopy>;
     readonly token: RenderToken;
@@ -116,7 +118,7 @@ export async function acquireClosedCanvasSource(options: {
         const isCurrent = () => !signal.aborted && options.isCurrent() && sessions.get(entry.documentId) === entry
             && entry.bytesGeneration === token.bytesGeneration;
         let released: Promise<void> | undefined;
-        return { bytes, token, diskRevision, authority: entry.adapter.authority, signal, isCurrent,
+        return { bytes, sha256: version.hash, token, diskRevision, authority: entry.adapter.authority, signal, isCurrent,
             stableCopy: (source, copySignal, sha256) => io.stableCopy(source, 'application/pdf', copySignal, sha256),
             async assertBaseline(requestSignal) { if (!isCurrent()) throw new DOMException('Closed canvas owner changed', 'AbortError');
                 await assertBaseline(requestSignal); if (!isCurrent()) throw new DOMException('Closed canvas owner changed', 'AbortError'); },

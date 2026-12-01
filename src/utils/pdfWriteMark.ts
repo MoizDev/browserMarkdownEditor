@@ -48,9 +48,7 @@ export async function checkPdfWriteMark(bytes: Uint8Array, beat?: () => void): P
         writeId = String.fromCharCode(...bytes.subarray(idStart, idEnd));
         if (!/^[0-9a-f]{32}$/.test(writeId) || (idEnd < bytes.length && ![0, 9, 10, 12, 13, 32, 41].includes(bytes[idEnd]))) return { kind: 'foreign', reason: 'malformed' };
     }
-    const zeroed = bytes.slice();
-    zeroed.fill(0x30, start, end);
-    return await hashBytes(zeroed, beat) === expected.toLowerCase()
+    return await hashBytes(bytes, beat, { start, end, value: 0x30 }) === expected.toLowerCase()
         ? { kind: 'verified', ...(writeId ? { writeId } : {}) }
         : { kind: 'foreign', reason: 'mismatch' };
 }

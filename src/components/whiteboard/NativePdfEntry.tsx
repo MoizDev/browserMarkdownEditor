@@ -2,6 +2,7 @@ import { inkRefusal, isInkRefusal } from '../../pdf/session/inkReadOnlyText';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPdfInkHost, pinPdfInkHostForSave, readPdfInkLegacyDigest, rebindPdfInkSource, validateLoadedPdfInkHost } from '../../pdf/session/inkHost';
 import { prepareOwnedPdfInk } from '../../pdf/session/ownedInkAcquisition';
+import { pdfInkStep, subscribePdfInkSteps } from '../../pdf/session/inkProgress';
 import { getPdfInkSourceState, preparePdfInkSession } from '../../whiteboard/host/preparePdfInkSession';
 import { prepareLegacyPdfInkSession } from '../../whiteboard/host/prepareLegacyPdfInkSession';
 import { legacyLoadPhase, showLegacyLoadTarget, subscribeLegacyLoadPhase } from '../../whiteboard/host/legacyLoadQueue';
@@ -73,13 +74,14 @@ export default function NativePdfEntry(props: NativePdfEntryProps) {
     const visible = props.isVisible;
     useEffect(() => visible ? showLegacyLoadTarget(documentId) : undefined, [documentId, visible]);
     const phase = useSyncExternalStore(subscribeLegacyLoadPhase, () => legacyLoadPhase(documentId), () => null);
+    const step = useSyncExternalStore(subscribePdfInkSteps, () => pdfInkStep(documentId), () => null);
     if (error || acquired && !source) {
         return <div className="pdf-pane-message" role="alert">
             <span>{error ?? 'The annotations could not be opened on this PDF. Switch to Original and back to Annotate to try again; the file has not been changed.'}</span>
             <button type="button" className="pdf-pane-action" onClick={props.onViewOriginal}>Show Original</button></div>;
     }
     if (!acquired || !source) return <div role="status">{phase === 'waiting' ? 'Opening PDF annotations: waiting for another document to finish opening…'
-        : 'Preparing PDF annotations…'}</div>;
+        : step ?? 'Preparing PDF annotations…'}</div>;
     return <NativePdfViewer adapter={acquired.adapter} board={acquired.adapter.board} identity={identity} host={nativeCanvasHost} sourceState={source}
         file={props.file} isVisible={props.isVisible} isFocused={props.isFocused} diskHeld={props.diskHeld} theme={props.theme}
         emphasisEnabled={props.emphasisEnabled} zoomLimits={props.zoomLimits} insets={props.insets}

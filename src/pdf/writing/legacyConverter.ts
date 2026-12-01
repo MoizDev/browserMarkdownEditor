@@ -18,6 +18,13 @@ export interface LegacyConversionResult {
 const key = PDFName.of;
 const LIMIT = 0x7fffffff;
 
+// A whole book hashed in one call is one long synchronous step the writer's watchdog cannot see past.
+async function hashOf(bytes: Uint8Array, cooperate: () => Promise<void>): Promise<string> {
+    const hash = new Sha256(), step = 8 * 1024 * 1024;
+    for (let at = 0; at < bytes.length; at += step) { hash.update(bytes.subarray(at, at + step)); await cooperate(); }
+    return hash.digest();
+}
+
 function bytesOf(spec: PDFDict): Uint8Array {
     const ef = spec.lookup(key('EF'));
     if (!(ef instanceof PDFDict)) throw new Error('An attachment has no readable file stream');
@@ -59,20 +66,22 @@ export async function convertLegacyAttachmentUnion(input: LegacyConversionInput,
     if (pristine.isEncrypted || outer.isEncrypted) throw new Error('Cannot safely convert encrypted PDF attachments');
     const sourceEntries = inventoryAttachments(pristine), outerEntries = inventoryAttachments(outer);
     const owned = new Set(outerEntries.filter(entry => ownedBoardEntry(entry, input.format)).map(entry => entry.id));
-    const pristineHash = new Sha256().update(pristineBytes).digest();
+    const pristineHash = await hashOf(pristineBytes, cooperate);
     for (const entry of outerEntries) {
         if (owned.has(entry.id) && entry.keys[0].decodeText() === 'original.pdf' &&
-            new Sha256().update(bytesOf(entry.spec)).digest() !== pristineHash) throw new Error('Pristine attachment does not match the source');
+            await hashOf(bytesOf(entry.spec), cooperate) !== pristineHash) throw new Error('Pristine attachment does not match the source');
     }
+    await cooperate();
     const legacy = await inspectPdfRole(outerBytes, 'legacy-conversion');
-    const validLegacy = legacy.kind === 'annotated' && new Sha256().update(legacy.original).digest() === pristineHash;
+    await cooperate();
+    const validLegacy = legacy.kind === 'annotated' && await hashOf(legacy.original, cooperate) === pristineHash;
     if (validLegacy) {
         for (const entry of outerEntries) {
             if (entry.keys.length === 1 && ['original.pdf', 'tldraw-snapshot.json'].includes(entry.keys[0].decodeText())) owned.add(entry.id);
         }
     }
     const boardNames = new Set(outerEntries.filter(entry => owned.has(entry.id) && ownedBoardEntry(entry, input.format)).map(entry => entry.keys[0].decodeText()));
-    if (new Sha256().update(outerBytes).digest() !== pristineHash && !validLegacy &&
+    if (await hashOf(outerBytes, cooperate) !== pristineHash && !validLegacy &&
         ['original.pdf', 'board.json', 'tldraw-snapshot.json'].some(name => !boardNames.has(name))) {
         throw new Error('Cannot establish the outer PDF source authority');
     }
@@ -84,7 +93,7 @@ export async function convertLegacyAttachmentUnion(input: LegacyConversionInput,
         for (const entry of entries) {
             await cooperate();
             if (fromOuter && owned.has(entry.id)) continue;
-            const data = bytesOf(entry.spec), sha256 = new Sha256().update(data).digest();
+            const data = bytesOf(entry.spec), sha256 = await hashOf(data, cooperate);
             if (fromOuter && entry.associated) throw new Error('Cannot safely relocate an outer PDF associated attachment');
             const raw = fromOuter ? copier.copy(entry.raw) : entry.raw;
             for (const sourceName of entry.keys) {

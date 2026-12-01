@@ -21,6 +21,7 @@ import type { PdfWriterRuntime } from '../writing/nativeHandlers.types';
 import type { WriterOperations } from '../writing/protocol';
 import type { PdfInkInspector } from '../writing/inkInspection';
 import type { PdfInkInspection } from '../writing/inkInspection.types';
+import { Sha256 } from '../../utils/sha256';
 
 type OpenDoc = { doc: BackendDoc; source: PdfBlobSource; sourceBlob: Blob; raw: Map<number, RawPageText>; clone?: BackendDoc;
     geometry: Map<number, string>; loaded: Map<number, number>; password?: string; needsReopen: boolean; structureRead?: boolean; cloneRead?: boolean };
@@ -341,6 +342,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 const { inspectLegacyPdfInk } = await metadata.get(ctx);
                 const result = await inspectLegacyPdfInk(item.sourceBlob, () => ctx.slice());
                 if (closed || ctx.cancelled || docs.get(key) !== item) throw new DOMException('PDF inspection cancelled', 'AbortError');
+                if (result.kind === 'legacy') ctx.transfer(result.pristine);
                 return result;
             }),
             'doc.inspectInk': serial(async (value, ctx) => {
@@ -353,6 +355,19 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 }
                 finally { inspection.release(); }
             }),
+            // The SHA-256 of the bytes this document reads, streamed: proof that a document opened on bytes already
+            // inspected reads those bytes, without inspecting them again (6.6 s on a 190 MB textbook, a whole parse and
+            // policy walk). It never touches the engine, so it does not hold up the pages being drawn.
+            'doc.fingerprint': async (value: unknown, ctx: WorkerContext) => {
+                const { key, item } = lookup(value), blob = item.sourceBlob, hash = new Sha256(), step = 4 * 1024 * 1024;
+                for (let at = 0; at < blob.size; at += step) {
+                    const part = new Uint8Array(await blob.slice(at, at + step).arrayBuffer());
+                    if (closed || ctx.cancelled || docs.get(key) !== item) throw new DOMException('PDF fingerprint cancelled', 'AbortError');
+                    hash.update(part);
+                    await ctx.slice();
+                }
+                return { sha256: hash.digest(), size: blob.size };
+            },
             'doc.inkMedia': serial(async (value, ctx) => {
                 const { args, key, item } = lookup(value);
                 if (typeof args.name !== 'string' || !/^board-media\/[0-9a-f]{64}\.[a-zA-Z0-9]{1,16}$/.test(args.name) ||

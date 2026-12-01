@@ -83,9 +83,15 @@ export class PdfiumWriter {
         let working = session.source.pristine, preserved: Preserved = [];
         if (session.path === 'legacy') {
             const { convertLegacyAttachmentUnion } = await import('./legacyConverter');
-            const converted = await convertLegacyAttachmentUnion({ pristine: session.source.pristine, outer: session.source.outer,
-                reservedNames: [...reserved], format: session.source.formatId }, () => context.slice());
-            working = converted.workingPdf; preserved = converted.preserved;
+            // The conversion parses the original and the file around it, each whole and each a synchronous step that
+            // yields only once it is done; a beat between steps keeps the watchdog from taking them for a hang
+            // (measured, a 272 MB Classic-annotated textbook's first save: "The PDF was not saved: … Worker hung").
+            const beat = setInterval(() => context.heartbeat(), 1000);
+            try {
+                const converted = await convertLegacyAttachmentUnion({ pristine: session.source.pristine, outer: session.source.outer,
+                    reservedNames: [...reserved], format: session.source.formatId }, () => context.slice());
+                working = converted.workingPdf; preserved = converted.preserved;
+            } finally { clearInterval(beat); }
         }
         await context.slice();
         const doc = await WriterNativeDocument.open(this.runtime, working);

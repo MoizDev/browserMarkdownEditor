@@ -119,9 +119,16 @@ come back to either.
   size) and removed only when its last holder releases it, after closing its pool lease. Annotate's sources follow the
   same rule (`NativeCanvasHost.acquirePdfSource`, durable: its own save replaces the file); `acquirePdfInkSource` owns
   the outer copy and the pristine's, and releases them with itself. A plain PDF's pristine IS that outer. An annotated
-  PDF's original crosses from the worker as transferred bytes (too large to cache) and goes straight to a copy shared by
-  its hash (`stableCopy(…, sha256)`); `acquireBytes` refuses a PDF. A Blob made in a worker is memory until that worker
+  PDF's original crosses from the worker as transferred bytes (too large to cache; an OLD annotated PDF's too, from
+  `doc.inspectLegacyInk`) and goes straight to a copy shared by its hash (`stableCopy(…, sha256)`, which proves the bytes
+  natively before the copy exists); `acquireBytes` refuses a PDF. A Blob made in a worker is memory until that worker
   collects garbage, which an idle one may not do for minutes.
+- **Annotate proves each fact about the bytes once.** The outer's SHA-256 is the fingerprint of the snapshot its copy
+  came from (`acquirePdfSource().sha256` → `outerSha256`), a content copy is proved as it is made, and the `original`
+  pool document proves it reads the inspected bytes with `doc.fingerprint` (streamed, off the engine chain), never a
+  second `doc.inspectInk`; a plain PDF's pages are measured once, on the outer. The worker's inspection still hashes
+  what it reads and must agree. Measured, 190 MB textbook: Annotate 34 s → 16 s (annotated, 56 s → 24 s), where seven whole-book hashes
+  had been 31 s on an annotated one. The pane names each step (`pdf/session/inkProgress.ts`).
 - A long synchronous native step in a writer (PDFium's save, hashing the output) must `heartbeat()`: the pool kills a
   job silent for 20 s, and a 190 MB textbook's save was cancelled every time.
 

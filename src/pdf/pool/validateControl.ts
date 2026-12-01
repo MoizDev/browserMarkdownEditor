@@ -48,7 +48,8 @@ export function validatePdfLegacyInspection(value: unknown): PdfResult<'doc.insp
     };
     const mark = record(o.writeMark, ['kind', 'reason']);
     let writeMark: PdfResult<'doc.inspectLegacyInk'> & { kind: 'legacy' };
-    const pristine = copy(o.pristine, 0x7fffffff), snapshot = copy(o.snapshot, 32 * 1024 * 1024);
+    if (!(o.pristine instanceof ArrayBuffer) || o.pristine.byteLength < 1 || o.pristine.byteLength > 0x7fffffff) invalidPdfReply();
+    const pristine = o.pristine as ArrayBuffer, snapshot = copy(o.snapshot, 32 * 1024 * 1024);
     const outerFingerprint = fingerprint(o.outerFingerprint), pristineFingerprint = fingerprint(o.pristineFingerprint);
     if (mark.kind === 'missing' || mark.kind === 'verified') {
         record(o.writeMark, ['kind']);

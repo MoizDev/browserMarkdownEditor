@@ -146,7 +146,7 @@ export async function readNativePdfPicture(options: {
     try {
         check();
         const { acquirePdfInkSource } = await loadChunk(() => import('../pdf/session/inkAcquisition'));
-        admitted = await acquirePdfInkSource({ outer: lease.bytes, stableCopy: lease.stableCopy, token: lease.token, signal: lease.signal,
+        admitted = await acquirePdfInkSource({ outer: lease.bytes, outerSha256: lease.sha256, stableCopy: lease.stableCopy, token: lease.token, signal: lease.signal,
             isCurrent: () => lease.isCurrent() && guard.isCurrent() });
         check();
         if (admitted.kind === 'plain') return null;

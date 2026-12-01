@@ -34,7 +34,10 @@ export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisit
     // Released only once both documents are closed, as in acquirePdfInkSource.
     const copies: { release(): void }[] = options.outerCopy ? [options.outerCopy] : [];
     const releaseCopies = () => { for (const copy of copies.splice(0)) { try { copy.release(); } catch { /* Swept with the page's copies. */ } } };
-    if (!ownedBlob(options.outer)) { releaseCopies(); throw new RangeError('PDF conversion requires a nonempty Blob below 2 GiB'); }
+    if (!ownedBlob(options.outer) || (options.outerSha256 !== undefined && !/^[0-9a-f]{64}$/.test(options.outerSha256))) {
+        releaseCopies();
+        throw new RangeError('PDF conversion requires a nonempty Blob below 2 GiB');
+    }
     const token = Object.freeze({ ...options.token }), controller = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, ...(options.signal ? [options.signal] : [])]);
     let outer: PdfPoolDocument | undefined, original: PdfPoolDocument | undefined, released = false, releasePromise: Promise<void> | undefined;
@@ -63,18 +66,22 @@ export async function acquireLegacyPdfInkCandidate(options: PdfLegacyInkAcquisit
         const inspected = await outer.request('doc.inspectLegacyInk', {}, { priority: 0, signal: lifetime }); guard();
         if (inspected.kind === 'not-legacy') { await release(); if (!callerCurrent()) throw stale(); return { kind: 'not-legacy', release }; }
         if (inspected.kind === 'read-only') return await refused(legacyConversionRefusalText(inspected.reason));
-        if (inspected.writeSafety?.kind !== 'safe' || !ownedBlob(inspected.pristine) || !ownedBlob(inspected.snapshot) || inspected.snapshot.size > 32 * 1024 * 1024 ||
+        if (inspected.writeSafety?.kind !== 'safe' || !(inspected.pristine instanceof ArrayBuffer) || inspected.pristine.byteLength < 1
+            || !ownedBlob(inspected.snapshot) || inspected.snapshot.size > 32 * 1024 * 1024 ||
             !/^[0-9a-f]{64}$/.test(inspected.outerFingerprint) || !/^[0-9a-f]{64}$/.test(inspected.pristineFingerprint) ||
             inspected.writeMark.kind === 'verified' && inspected.writeMark.writeId !== undefined) return await refused(legacyConversionRefusalText('unreadable'));
-        // The pristine is the worker's memory Blob of the whole original; moved to disk before any worker reads it.
-        let pristine = inspected.pristine;
+        // The original arrives as transferred bytes and is moved to disk before any worker reads it (see
+        // acquirePdfInkSource): `stableCopy` proves the copy, and without it the hash below does.
+        let pristine: Blob, pristineProved = false;
         if (options.stableCopy) {
-            const copy = await options.stableCopy(inspected.pristine, lifetime, inspected.pristineFingerprint);
+            const copy = await options.stableCopy(new Uint8Array(inspected.pristine), lifetime, inspected.pristineFingerprint);
             if (released) { copy.release(); throw stale(); }
             copies.push(copy); guard();
             pristine = copy.blob;
-        }
-        const outerHash = await hash(options.outer, guard), pristineHash = await hash(pristine, guard);
+            pristineProved = true;
+        } else pristine = new Blob([inspected.pristine], { type: 'application/pdf' });
+        const outerHash = options.outerSha256 ?? await hash(options.outer, guard);
+        const pristineHash = pristineProved ? inspected.pristineFingerprint : await hash(pristine, guard);
         if (outerHash !== inspected.outerFingerprint || pristineHash !== inspected.pristineFingerprint) return await refused(legacyConversionRefusalText('source-changed'));
         const outerPolicy = policy(outer); if (outerPolicy) return await refused(outerPolicy);
         const openedOriginal = await pool.open({ token, source: 'original', blob: pristine, priority: 0, signal: lifetime });

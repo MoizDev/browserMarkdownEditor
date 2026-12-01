@@ -42,7 +42,7 @@ export async function prepareLegacyPdfInkSession(options: PreparePdfInkSessionOp
     let transferred = false, candidate: Awaited<ReturnType<typeof acquireLegacyPdfInkCandidate>> | undefined;
     let preview: LegacyBoardAcquisition | undefined, final: LegacyBoardAcquisition | undefined;
     try {
-        candidate = await acquireLegacyPdfInkCandidate({ outer, outerCopy, stableCopy: (source, copySignal, sha256) => host.stableCopy(source, copySignal, sha256),
+        candidate = await acquireLegacyPdfInkCandidate({ outer, outerCopy, outerSha256: outerCopy.sha256, stableCopy: (source, copySignal, sha256) => host.stableCopy(source, copySignal, sha256),
             token, isCurrent: current, signal: internal.signal });
         signal.throwIfAborted();
         if (!current()) throw stale();

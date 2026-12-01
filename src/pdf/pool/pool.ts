@@ -310,9 +310,15 @@ class Pool implements PdfPool {
     // bound to it (RequestOptions.generation): a worker replaced since then never receives one. Assigned from the client's
     // generation after an open (and replayed queued requests), a page request reached the fresh worker before any open:
     // "PDF document is not open" after a death on scan.pdf, a Retry or a reopen.
+    // A changed generation also means the engine the slot's figures describe is gone. Kept, the dead engine's heap (past the
+    // drain line or the slot's share of the budget) retired the slot at its next idle moment, and with it the worker just
+    // started for it. Judged by the generation, never by an error's name: a request that expired while still queued in the
+    // client ('Deadline', nothing sent) leaves its engine running, and forgetting that engine's heap and drain made a
+    // draining worker near the cap look empty and take new work.
     private syncGeneration(slot: Slot): void {
         if (slot.client.servingGeneration !== slot.generation) {
             slot.generation = slot.client.servingGeneration; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.fonts.clear(); slot.needed.clear(); slot.fontEpoch = 0; slot.read.clear();
+            slot.heapBytes = 0; slot.baselineBytes = 0; slot.draining = false; workerExtraBytes.delete(slot.client);
         }
     }
     private promoteOpen(slot: Slot, key: string, priority: Priority): void {
@@ -669,7 +675,7 @@ class Pool implements PdfPool {
             if (!attempt.preempted && !job.settled && !job.signal.aborted && rasterFailurePage !== undefined && job.rasterEpoch === job.doc.rasterEpoch) {
                 job.doc.rasterFailures.add(rasterFailurePage);
             }
-            if (this.workerFailure(error) && !restarted(error)) this.forgetEngine(slot);
+            this.syncGeneration(slot);
             if (attempt.preempted && !job.settled && !job.signal.aborted) requeue = true;
             else if (!job.settled && this.workerFailure(error) && (this.blameless(error) || (this.recordDeath(job, error) && job.attempts++ < 1))) {
                 requeue = true;
@@ -772,14 +778,6 @@ class Pool implements PdfPool {
             }
             default: invalidPdfReply();
         }
-    }
-    // The engine these figures describe is gone, and the client is already starting a fresh one in this slot. Kept, the dead
-    // engine's heap (past the drain line or the slot's share of the budget) retired the slot at its next idle moment, and
-    // with it the worker just started for it; and its opens, kept after a death that failed its request (a quarantined
-    // page), sent the next page to the fresh worker unopened ("PDF document is not open", scan.pdf).
-    private forgetEngine(slot: Slot): void {
-        slot.heapBytes = 0; slot.baselineBytes = 0; slot.draining = false; workerExtraBytes.delete(slot.client);
-        slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.read.clear();
     }
     private workerFailure(error: unknown): boolean { return error instanceof Error && ['WorkerCrashed', 'WorkerDied', 'WorkerFailed', 'Deadline', 'WorkerRestarted'].includes(error.name); }
     // One death is blamed once, and a page's deaths are its own. Every waiter on a shared request (a document's open, a

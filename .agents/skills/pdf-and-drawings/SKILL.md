@@ -51,7 +51,7 @@ come back to either.
   emphasis clone), which any replacement pays again (`pool/routing.ts`): busy, it drains (no new work, retired once idle)
   at baseline + 256 MiB, never past 768; past 512 it serves only documents its worker reports paid (`settledDocs`); idle,
   it is retired only for what a fresh worker would not pay again; a worker is grown only if what the document's workers
-  hold fits the budget with room to grow. A dead engine's figures are forgotten (`forgetEngine`).
+  hold fits the budget with room to grow. A slot's engine figures (heap, baseline, drain) are forgotten only when its generation changes (`syncGeneration`), never on an error's name: a request that expired still queued leaves its engine running.
   A preempted job waits for its worker to rest before it goes back.
   A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
   (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and

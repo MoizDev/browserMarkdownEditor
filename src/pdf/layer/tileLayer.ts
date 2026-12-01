@@ -155,7 +155,7 @@ function budgetRefusal(error: unknown): boolean {
 export class PdfTileLayer implements Layer {
     declare readonly benchmarkRaster?: boolean;
     private readonly entries = new PdfTileCache<Entry>();
-    private readonly failed = new Set<string>();
+    private readonly failed = new Map<string, PdfTileRequest>();
     private readonly bridgeFailed = new Set<string>();
     private settledOrder: Entry[] | null = null;
     private readonly drawScratch: Entry[] = [];
@@ -383,7 +383,7 @@ export class PdfTileLayer implements Layer {
                     bitmap.close();
                     if (this.entries.get(key) === entry) this.remove(key, entry);
                     this.finishRetiring(entry);
-                    if (current) { this.failed.add(key); this.onError(new Error('PDF tile has unexpected dimensions'), request); this.host.invalidate('pdf-tile-invalid'); }
+                    if (current) { this.failed.set(key, request); this.onError(new Error('PDF tile has unexpected dimensions'), request); this.host.invalidate('pdf-tile-invalid'); }
                     return;
                 }
                 entry.bitmap = bitmap;
@@ -404,7 +404,7 @@ export class PdfTileLayer implements Layer {
                 if (current) this.remove(key, entry);
                 this.finishRetiring(entry);
                 if (!current) return;
-                if (!cancelled && this.isCurrent()) { this.failed.add(key); this.onError(error, request); }
+                if (!cancelled && this.isCurrent()) { this.failed.set(key, request); this.onError(error, request); }
                 this.host.invalidate('pdf-tile-finished');
             });
         }
@@ -481,9 +481,13 @@ export class PdfTileLayer implements Layer {
             const bottom = Math.min(box.y + box.height, input.viewport.y + input.viewport.height);
             if (right <= x || bottom <= y) continue;
             const area = { x, y, width: right - x, height: bottom - y };
-            if (!this.covered(page, area, device)) {
+            // A failed tile is settled: nothing more comes for it until Retry, so its blank paper is the page's picture.
+            // Counted as missing, a page that could not be drawn held every frame back: a scan whose 12 pages each abort
+            // PDFium never presented, leaving the pane with no paper at all and paper placeholders that did not scroll.
+            const failed = this.failedBoxes(page);
+            if (!this.covered(page, area, device, failed)) {
                 const fallback = bridge.filter(item => item.entry.key.pageOrRegion === String(page)).map(item => item.pixels.world);
-                if (!this.covered(page, area, device, fallback)) return { complete: false, sharp: false };
+                if (!this.covered(page, area, device, [...failed, ...fallback])) return { complete: false, sharp: false };
                 usedBridge = true;
             }
         }
@@ -492,6 +496,7 @@ export class PdfTileLayer implements Layer {
         if (!plan || plan.view !== view) return { complete: true, sharp: false };
         for (const key of plan.exactKeys) {
             const entry = this.entries.get(key);
+            if (this.failed.has(key)) continue;
             if (!entry || !drawableOn(entry, device) || (device && entry.texture?.device !== device)) return { complete: true, sharp: false };
         }
         return { complete: true, sharp: true };
@@ -984,7 +989,7 @@ export class PdfTileLayer implements Layer {
         const solid = entry.solid ?? null;
         const width = solid ? 1 : bitmap.width, height = solid ? 1 : bitmap.height, bytes = width * height * 4;
         if (width > TILE_EDGE || height > TILE_EDGE) {
-            this.failed.add(key);
+            this.failed.set(key, entry.request);
             this.onError(new RangeError('PDF tile is larger than a tile texture'), entry.request);
             return 'done';
         }
@@ -1005,7 +1010,7 @@ export class PdfTileLayer implements Layer {
             }
         } catch (error) {
             if (budgetRefusal(error)) { this.awaitGpuCapacity(bytes); return 'capacity'; }
-            this.failed.add(key); this.onError(error, entry.request); return 'done';
+            this.failed.set(key, entry.request); this.onError(error, entry.request); return 'done';
         }
         if (!texture) { this.awaitGpuCapacity(bytes); return 'capacity'; }
         if (this.entries.get(key) !== entry || !entry.bitmap) { texture.device.destroy(texture.handle); return 'done'; }
@@ -1018,7 +1023,7 @@ export class PdfTileLayer implements Layer {
         } catch (error) {
             texture.device.destroy(texture.handle);
             if (budgetRefusal(error)) { this.awaitGpuCapacity(bytes); return 'capacity'; }
-            this.failed.add(key); this.onError(error, entry.request); return 'done';
+            this.failed.set(key, entry.request); this.onError(error, entry.request); return 'done';
         }
         entry.texture = texture;
         this.drawVersion++;
@@ -1225,6 +1230,24 @@ export class PdfTileLayer implements Layer {
         additional: readonly Readonly<Rect>[] = []): boolean {
         const own = this.coverBoxes(device).get(page) ?? NO_BOXES;
         return covers(area, additional.length ? [...additional, ...own] : own);
+    }
+
+    // Only tiles the current plan still asks for: a tile that failed at another scale says nothing about the page as drawn
+    // now (a page too heavy at 299% may draw at 100%).
+    private failedBoxes(page: number): readonly Readonly<Rect>[] {
+        if (!this.failed.size) return NO_BOXES;
+        let boxes: Readonly<Rect>[] | null = null;
+        for (const [key, request] of this.failed) if (request.page === page && this.desired.has(key)) (boxes ??= []).push(rect(request));
+        return boxes ?? NO_BOXES;
+    }
+
+    /** Pages on screen with a tile that could not be drawn, in page order. */
+    failedPagesOnScreen(): readonly number[] {
+        const demand = this.latestDemand;
+        if (!this.failed.size || !demand || this.disposed) return [];
+        const pages = new Set<number>();
+        for (const [key, request] of this.failed) if (this.desired.has(key) && intersects(rect(request), demand.viewport)) pages.add(request.page);
+        return [...pages].sort((a, b) => a - b);
     }
 
     private drawablePlanBoxes(device: GfxDevice | null): Map<number, Readonly<Rect>[]> {

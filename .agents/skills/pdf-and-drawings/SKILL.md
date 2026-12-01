@@ -71,7 +71,12 @@ come back to either.
 - A tile rejected by a cancellation (`isCancellation`: the pool's `'Cancelled'`, e.g. a recycled worker, or an
   `AbortError`) is removed unmarked and asked for again, never failed with "could not be rendered".
 - The pane's notice bar offers **Retry** (reloads the document) only for a failed page or an error notice; memory and
-  mode notices get Dismiss only, and the post-retry note clears on the next sharp frame (`PASSING_NOTICES`).
+  mode notices get Dismiss only, and the post-retry note clears on the next sharp frame (`PASSING_NOTICES`). Failed pages
+  are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
+  progress for 2 s, `pageStatus.ts`) passes by itself and has no button.
+- A failed tile the current plan still asks for is settled coverage (`failedBoxes`): counted as missing, a page that
+  could not be drawn held back every present (a scan of 12 OOM pages never showed paper). Links and mirror text load in
+  the background and never raise a dialog; only text a person focused may.
 - Zoom deliberately holds rasters during the gesture (`ZOOM_GESTURE_HOLD_MAX_MS`, 48 ms): rastering through it cost
   about 10x the PDFium CPU.
 - Tiles mirror into the session (`tileMirror.ts`): pixels belong to the document session, not the layer. After a

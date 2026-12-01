@@ -64,7 +64,7 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
             mirror.setWindow(pages);
             for (const page of wanted) {
                 if (pages.has(page) || tasks.has(page) || failed.has(page)) continue;
-                const task = new AbortController(), epoch = getPdfFontEpoch(pdf.poolDocument.docKey);
+                const task = new AbortController(), epoch = getPdfFontEpoch(pdf.poolDocument.docKey), asked = page === priorityPage;
                 const request = pdf.poolDocument.text(page, 'select', { priority: page === priorityPage ? 0 : 2, signal: task.signal });
                 tasks.set(page, { controller: task, request });
                 void request.then(reply => {
@@ -79,11 +79,13 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
                 }).catch(error => {
                     if (!alive || task.signal.aborted) return;
                     failed.add(page);
-                    // A page the renderer could not load already says so in the pane ("This page could not be drawn").
-                    // A dialog for its text as well stopped reading at each such page scrolled past (measured: two in one
-                    // 12-page book), though the person had asked for nothing.
+                    // Only text a person asked for (moving focus to its page) may report a failure. Scrolling loads the pages
+                    // around the view in the background, and a dialog for one of those stopped reading though nothing was
+                    // asked: a page whose request met a replaced renderer ("PDF document is not open") failed before its
+                    // status said "could not be drawn", so the scan raised one on its first scroll. A page the renderer
+                    // could not load already says so in the pane's notice.
                     const state = getPdfPageStatus(pdf.poolDocument.docKey, page).state;
-                    if (state !== 'failed' && state !== 'quarantined') latest.current.onError(error);
+                    if (asked && state !== 'failed' && state !== 'quarantined') latest.current.onError(error);
                 }).finally(() => { if (tasks.get(page)?.controller === task) tasks.delete(page); });
             }
             if (priorityPage !== undefined) {

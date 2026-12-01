@@ -95,6 +95,13 @@ interface Props {
 const MEMORY_NOTICES = { 'memory-pressure': 'PDF rendering quality was reduced to fit memory.', 'cpu-floor-denied': 'PDF rendering is limited by available memory.' } as const;
 const RETRY_REQUESTED = 'Retry requested. Pages may remain unavailable until rendering completes.';
 const PASSING_NOTICES = new Set<string>([MEMORY_NOTICES['memory-pressure'], RETRY_REQUESTED]);
+const NO_PAGES: readonly number[] = [];
+
+function failedPagesNotice(pages: readonly number[]): string {
+    const names = pages.map(index => String(index + 1));
+    return names.length === 1 ? `Page ${names[0]} could not be drawn.`
+        : `Pages ${names.slice(0, -1).join(', ')} and ${names.at(-1)} could not be drawn.`;
+}
 
 export default function PdfTiledView({ reading, session, document: pdf, filePath, isVisible, isFocused,
     mirror, transition, bridge, capturer, findMemory, selectionState, sourceHash, onPresentation, onSearchVault, onRotate, onOpenTextView, onNotice, onCapabilities }: Props) {
@@ -122,6 +129,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const [thumbs, setThumbs] = useState(readThumbnailsOpen);
     const [paper, setPaper] = useState<readonly { left: number; top: number; width: number; height: number }[] | null>(null);
     const paperShown = useRef(false);
+    // Failed pages are what is on screen now, not a record of having failed once: a session notice raised by the first
+    // failed tile stayed up after the page was scrolled away, and a failure on a visible page other than the current one
+    // had no notice of its own.
+    const [failedOnScreen, setFailedOnScreen] = useState<readonly number[]>(NO_PAGES);
     const [noticeState, setNoticeState] = useState<{ session: PdfTiledDocumentSession; notice: RenderNotice | undefined }>(() =>
         ({ session, notice: sessionNotices.get(session) }));
     const [retryBusy, setRetryBusy] = useState<PdfTiledDocumentSession | null>(null);
@@ -163,6 +174,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             await retryDocument.call(pdf.poolDocument);
             if (!mounted.current || liveSession.current !== session || !session.isCurrent()) return;
             setRetryGeneration(value => value + 1);
+            setFailedOnScreen(NO_PAGES);
             sessionNotices.delete(session);
             reportRenderNotice(RETRY_REQUESTED);
         } catch {
@@ -587,7 +599,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         producer: { render: (request, signal) => { assertPdfRenderAllowed(capabilities); return pdf.producer.render(request, signal); } },
         isCurrent: () => session.isCurrent() && active.current.isVisible,
         mirror: { store: mirror, view: mirrorView }, bridge,
-        onError: () => reportRenderNotice('A PDF page could not be rendered. Retry the document.', true),
+        onError: (_error, request) => { if (!request) reportRenderNotice('A PDF page could not be rendered. Retry the document.', true); },
         demand: (view: ViewState) => ({ token: session.token, source: session.source, variant: profile.current.enabled ? 'emphasis' : 'plain', stack,
             pageVariant: index => pdf.emphasis.variant(index).variant, fontEpoch: profile.current.fontEpoch, geometryDigest,
             viewport: { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
@@ -674,6 +686,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 if (pages.length) presentationPort.current.onPresentation?.({ token: { ...presented.token }, resultHash: hash,
                     frameId: presented.frameId, viewEpoch: presented.viewEpoch, pages, complete: true, sharp: true, staleVersion: false });
             }
+            const failed = pageLayer.current()?.failedPagesOnScreen() ?? NO_PAGES;
+            setFailedOnScreen(previous => previous.length === failed.length && previous.every((index, at) => index === failed[at])
+                ? previous : failed.length ? failed : NO_PAGES);
             links.current?.setView(frame.view, stack.rects);
             updateTextMirrorView(frame.view);
             onFindView(frame.view);
@@ -692,7 +707,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                     if (controller.signal.aborted || !mounted.current || liveSession.current !== session ||
                         !session.isCurrent() || pdf.poolDocument.closed || !active.current.isVisible ||
                         isCancellation(error)) return;
-                    onNotice(error instanceof Error && error.message.trim() ? error.message : 'PDF links are unavailable.');
+                    // Links load in the background for every page shown, so a failure leaves the page without links until it
+                    // is shown again, never a dialog: one stopped a scan whose pages abort PDFium at the first page shown
+                    // ("This page could not be drawn", which the notice already says), and a request that met a replaced
+                    // renderer fails before the page's status could say so.
+                    links.current?.setPage(index, []); loadedLinks.current.add(index);
                 })
                     .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
             }
@@ -713,7 +732,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         onNotice: (message, cause) => reportRenderNotice(message === 'memory-pressure' || message === 'cpu-floor-denied' ? MEMORY_NOTICES[message]
             : message === 'cpu-pinned' ? 'PDF rendering is using a compatible mode.' : gpuUnavailableText(cause)),
         onNoticeCleared: (message, cause) => clearRenderNotice(message === 'gpu-unavailable' ? gpuUnavailableText(cause) : MEMORY_NOTICES[message]),
-    }), [lease, mirror, capturer, mirrorView, onNotice, pageLayer, pdf, session, stack, updateTextMirrorView, onFindView, filePath, persist, correctReveal, clamp, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice]);
+    }), [lease, mirror, capturer, mirrorView, pageLayer, pdf, session, stack, updateTextMirrorView, onFindView, filePath, persist, correctReveal, clamp, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice]);
     const platformPane = usePlatformPane<PdfMirrorPixels>({ host, isVisible, isFocused, vaultEpoch: session.token.vaultEpoch,
         documentId: session.token.documentId, layers, services });
     paneRef.current = platformPane;
@@ -925,14 +944,13 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         updateCamera({ z, x: old.x + x / old.z - x / z, y: old.y + y / old.z - y / z });
     };
 
-    const pageNotice = pageQuality.state === 'degraded' ? pageQuality.reason ?? 'This page may contain missing image content.'
-        : pageStatus.state === 'slow' ? `Still drawing page ${page + 1}…`
-            : pageStatus.state === 'failed' || pageStatus.state === 'quarantined' ? pageStatus.reason ?? 'This page could not be drawn.' : undefined;
-    const visibleNotice = pageNotice ?? notice?.message;
     // Retry reloads the document, so only a failure offers it: a page still drawing passes by itself (Retry only restarted
     // its work) and a quality note is how the page is.
-    const pageFailed = pageStatus.state === 'failed' || pageStatus.state === 'quarantined';
-    const offerRetry = pageFailed || (!pageNotice && !!notice?.error);
+    const failureNotice = failedOnScreen.length ? failedPagesNotice(failedOnScreen) : undefined;
+    const pageNotice = failureNotice ?? (pageQuality.state === 'degraded' ? pageQuality.reason ?? 'This page may contain missing image content.'
+        : pageStatus.state === 'slow' ? `Still drawing page ${page + 1}…` : undefined);
+    const visibleNotice = pageNotice ?? notice?.message;
+    const offerRetry = !!failureNotice || (!pageNotice && !!notice?.error);
     return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}`}>
         {find.bar}
         {outline.panel}

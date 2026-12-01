@@ -2785,8 +2785,9 @@ body.is-resizing-panes * {
 }
 
 .pdf-tiled-paper { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.pdf-tiled-paper > div { position: absolute; background: #fff; }
-.pdf-tiled-paper.is-inverted > div { background: #000; }
+/* The 1px edge the page layer draws (#bebebe, inverted with the page): without it white paper vanished on the light theme. */
+.pdf-tiled-paper > div { position: absolute; background: #fff; box-shadow: 0 0 0 1px #bebebe; }
+.pdf-tiled-paper.is-inverted > div { background: #000; box-shadow: 0 0 0 1px #414141; }
 
 .pdf-pane-action {
   padding: 6px 12px;

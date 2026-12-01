@@ -63,20 +63,22 @@ export function canRebuildAnnotatedPdf(original: Uint8Array): boolean {
     return writableSources.has(original);
 }
 
+// Shown above a read-only Annotate (PdfPane), so in plain words: each says why the pen stays off and that the file is
+// unchanged. The bar beside it offers only "Back to viewing", so none of them points at a button that is not there.
 export function pdfRoleNotice(role: PdfRole): string | undefined {
     if (role.kind === 'plain' || role.kind === 'annotated') {
-        if (role.writeSafety?.kind === 'signed') return 'This PDF or its embedded pristine source contains signature or certification data. Annotate is read-only; the signed original has not been changed. Save an explicitly unsigned copy to a different file where supported.';
-        if (role.writeSafety?.kind === 'encrypted') return 'This PDF or its embedded pristine source is encrypted. Annotate is read-only; it has not been changed.';
-        if (role.writeSafety?.kind !== 'safe') return 'The write safety of this PDF or its embedded pristine source could not be established. Annotate is read-only; it has not been changed.';
+        if (role.writeSafety?.kind === 'signed') return 'This PDF is signed or certified, and writing on it would break its signature, so it cannot be annotated. The file has not been changed.';
+        if (role.writeSafety?.kind === 'encrypted') return 'This PDF is encrypted, so it cannot be annotated. The file has not been changed.';
+        if (role.writeSafety?.kind !== 'safe') return 'This PDF cannot be annotated: some of its contents could not be checked to make sure writing on it would not harm them. The file has not been changed.';
     }
-    if (role.kind === 'unreadable' && role.reason === 'policy') return 'The write safety of this PDF could not be established. Annotate is read-only; it has not been changed.';
-    if (role.kind === 'ambiguous') return 'This PDF contains conflicting embedded originals or annotations. It is read-only for Annotate; it has not been changed. Use recovery to choose the correct annotations.';
-    if (role.kind === 'newer' || role.kind === 'unreadable' && role.reason === 'schema') return 'This PDF contains annotations written by a newer or unsupported version. It is read-only for Annotate; you can still read the PDF. Use a compatible version or recover the annotations before editing.';
+    if (role.kind === 'unreadable' && role.reason === 'policy') return 'This PDF cannot be annotated: some of its contents could not be checked to make sure writing on it would not harm them. The file has not been changed.';
+    if (role.kind === 'ambiguous') return 'This PDF holds more than one set of annotations or original pages, and they disagree, so it cannot be annotated. The file has not been changed.';
+    if (role.kind === 'newer' || role.kind === 'unreadable' && role.reason === 'schema') return 'The annotations in this PDF were made by a newer version of the app, so they cannot be changed here. You can still read the PDF; the file has not been changed.';
     if (role.kind !== 'unreadable') return;
-    if (role.reason === 'missing' && role.attachment !== 'original.pdf') return 'This PDF contains an original.pdf attachment but no supported editable annotations. It is open read-only for Annotate so its pages are not replaced. You can still read the PDF. Use a compatible version or recover the annotations before editing.';
-    if (role.reason === 'limit') return `The embedded ${role.attachment} exceeds the supported bound (${role.detail}). This PDF is read-only for Annotate; it has not been changed.`;
-    if (role.reason === 'encrypted') return 'This PDF is encrypted. It is read-only for Annotate; it has not been changed.';
-    return 'The embedded original or annotations could not be read. This PDF is read-only for Annotate; it has not been changed. Retry or use recovery.';
+    if (role.reason === 'missing' && role.attachment !== 'original.pdf') return 'This PDF carries a copy of its original pages but no annotations this app can edit, so it cannot be annotated: that would replace its pages. The file has not been changed.';
+    if (role.reason === 'limit') return 'Part of what this PDF carries inside it is too large to check, so it cannot be annotated. The file has not been changed.';
+    if (role.reason === 'encrypted') return 'This PDF is encrypted, so it cannot be annotated. The file has not been changed.';
+    return 'The annotations or original pages stored inside this PDF could not be read, so it cannot be annotated. The file has not been changed.';
 }
 
 function object(value: unknown): value is Record<string, unknown> {

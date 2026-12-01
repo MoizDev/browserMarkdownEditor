@@ -508,8 +508,15 @@ class Pool implements PdfPool {
     // the pool was over it at the next idle moment and retired one (measured, 1 GiB with four workers on the biology book:
     // each settles at 412-432 MiB, so the third and fourth were spawned, retired and spawned again); expected at its
     // baseline alone, a worker scrolling a 220 MB physics book (page caches, not baseline) was shed and regrown 29 times.
+    // Only workers that have finished a page of the document count, and while none has, there is no room: what a worker
+    // holds just after the open says nothing of the costs its first page brings (the 820-page biology book's whole structure
+    // tree, read at the first page drawn). Weighed from the open, a 256 MiB pool on 4 cores started all 4 workers for that
+    // book at once, each going on to 412 MiB (1.6 GiB, measured), and shed 3 of them a few seconds later.
     private roomFor(doc: Doc): boolean {
-        const serving = this.slots.filter(slot => slot.opens.has(doc.key));
+        const prefix = doc.key + '\0';
+        const opened = this.slots.filter(slot => slot.opens.has(doc.key));
+        const serving = opened.filter(slot => [...slot.pages].some(key => key.startsWith(prefix)));
+        if (opened.length && !serving.length) return false;
         const held = serving.length ? serving.reduce((sum, slot) => sum + slot.heapBytes, 0) / serving.length : 0;
         const expected = Math.max(held, ...serving.map(slot => slot.baselineBytes));
         return this.slots.length < this.maxWorkers && this.totalHeap() + expected + RECLAIM_MIN_BYTES <= this.budget;

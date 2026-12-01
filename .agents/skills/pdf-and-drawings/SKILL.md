@@ -111,7 +111,7 @@ come back to either.
 - **A document's bytes are never a large in-memory Blob read by workers.** Chrome caps Blob memory per profile (measured
   500 MiB to ~2 GiB, varying with time and machine) and every worker `slice()` of a memory-backed Blob copies into that
   cap: past it, reads fail with NotReadableError. The stable copy is an origin-private file (OPFS, per page load, released
-  when the session closes, swept from dead pages); only when none can be written is it a memory copy (≤ 32 MiB) or,
+  when the session closes, removed at `pagehide`, swept from crashed pages); only when none can be written is it a memory copy (≤ 32 MiB) or,
   larger, the snapshot itself (`durable: false`: no DiskBar restore from it). A failed source read is `SourceUnreadable`,
   never PageError; the pool closes that worker's open and runs the job once more on a fresh open.
 

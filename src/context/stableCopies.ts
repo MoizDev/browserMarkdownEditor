@@ -29,7 +29,12 @@ function ownFolder(): Promise<{ dir: FileSystemDirectoryHandle }> {
         });
         const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(COPIES_DIR, { create: true });
         void sweepFolders(root, id).catch(() => {});
-        return { dir: await root.getDirectoryHandle(id, { create: true }) };
+        const dir = await root.getDirectoryHandle(id, { create: true });
+        // Closing the tab is how most pages end, and the sweep runs only when the app starts again: a closed tab left its
+        // copies on disk until then (measured: the 820-page textbook's 181 MiB), for good if the app was not opened again.
+        // The removal is started as the page goes; a crash still leaves its folder to the sweep.
+        addEventListener('pagehide', event => { if (!event.persisted) void root.removeEntry(id, { recursive: true }).catch(() => {}); });
+        return { dir };
     })();
     const pending = own;
     void pending.catch(() => { if (own === pending) own = null; });

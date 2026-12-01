@@ -50,11 +50,11 @@ type Doc = { key: PdfDocKey; source: 'outer' | 'original'; blob: Blob; password?
 type Slot = { id: number; client: WorkerClient; generation: number; opens: Map<string, Promise<DocInfo>>;
     openRequests: Map<string, { request: Promise<unknown>; priority: Priority }>;
     pages: Set<string>; inFlight: number; heapBytes: number; baselineBytes: number; retiring: boolean; draining: boolean; idleAt: number; warmUntil: number;
-    fonts: Map<PdfFontId, Promise<void>>; needed: Map<PdfDocKey, PdfFontId[]>; fontEpoch: number; read: Set<PdfDocKey> };
+    fonts: Map<PdfFontId, Promise<void>>; needed: Map<PdfDocKey, PdfFontId[]>; fontEpoch: number; read: Set<PdfDocKey>; wantedAt: number };
 type Job = { doc: Doc; lease?: Lease; op: PdfEngineOp; args: Record<string, unknown>; priority: Priority; signal: AbortSignal;
     asked: number; timeoutMs?: number; deadline?: number; controller: AbortController; resolve: (value: unknown) => void; reject: (error: unknown) => void;
     abort: () => void; timer?: ReturnType<typeof setTimeout>; posted?: Promise<unknown>; slot?: Slot;
-    attempt?: { controller: AbortController; preempted: boolean }; attempts: number; sourceRetries: number; settled: boolean; rasterEpoch: number; progress?: { finish(): void } };
+    attempt?: { controller: AbortController; preempted: boolean }; attempts: number; sourceRetries: number; preemptions: number; settled: boolean; rasterEpoch: number; progress?: { finish(): void } };
 const abortError = () => new DOMException('PDF request cancelled', 'AbortError');
 const deadlineError = () => new DOMException('PDF request deadline expired', 'TimeoutError');
 const pageKey = (key: string, page: number) => `${key}\0${page}`;
@@ -66,6 +66,11 @@ function sameGeometry(a: Readonly<PageGeometry>, b: Readonly<PageGeometry>): boo
 }
 let poolSerial = 0;
 const WARM_HOLD_MS = 5 * 60_000;
+// A preempted job waits for its worker to have had no wanted work (priority 0 or 1) for this long, doubling with each
+// preemption up to 16x. Redispatched at once, it took the worker's free moment between two pages of a whole-book find and
+// was preempted by the next ~70 ms later (820-page biology book: page 5's emphasis probe sent 62 times in one find; with
+// one worker, 808 cancels and 568 tile requests where 47 do).
+const PREEMPTED_QUIET_MS = 250;
 
 type BootstrapPort = ContainedPort & { readonly engine: EngineInitArgs; compiled(): Promise<void> };
 
@@ -230,6 +235,8 @@ class Pool implements PdfPool {
     private writerTail: Promise<void> = Promise.resolve();
     private timer?: ReturnType<typeof setInterval>;
     private growth?: ReturnType<typeof setTimeout>;
+    private quietTimer?: ReturnType<typeof setTimeout>;
+    private quietAt = 0;
     private disposed = false;
     private pumping = false;
     private repump = false;
@@ -251,7 +258,7 @@ class Pool implements PdfPool {
             slot.heapBytes = heap; slot.baselineBytes = baseline; slot.read = new Set(settled.filter(key => slot.opens.has(key)));
             this.drainOver(slot);
         });
-        const slot: Slot = { id, client, generation: 0, opens: new Map(), openRequests: new Map(), pages: new Set(), inFlight: 0, heapBytes: 0, baselineBytes: 0, retiring: false, draining: false, idleAt: Date.now(), warmUntil: 0, fonts: new Map(), needed: new Map(), fontEpoch: 0, read: new Set() };
+        const slot: Slot = { id, client, generation: 0, opens: new Map(), openRequests: new Map(), pages: new Set(), inFlight: 0, heapBytes: 0, baselineBytes: 0, retiring: false, draining: false, idleAt: Date.now(), warmUntil: 0, fonts: new Map(), needed: new Map(), fontEpoch: 0, read: new Set(), wantedAt: 0 };
         client.on('font.needed', value => {
             try {
                 const data = record(value, ['ids', 'docKey', 'page']);
@@ -373,7 +380,7 @@ class Pool implements PdfPool {
         }
         const asked = Date.now();
         const job: Job = { doc, lease, op, args, priority: options.priority, signal, asked, timeoutMs: options.deadlineMs, controller, resolve: value => resolve(value as T), reject,
-            abort: () => this.cancel(job, abortError()), attempts: 0, sourceRetries: 0, settled: false, rasterEpoch: doc.rasterEpoch };
+            abort: () => this.cancel(job, abortError()), attempts: 0, sourceRetries: 0, preemptions: 0, settled: false, rasterEpoch: doc.rasterEpoch };
         this.jobs.set(promise, job); this.queue.push(job); doc.pending.add(promise);
         const cleanup = () => { doc.pending.delete(promise); };
         void promise.then(cleanup, cleanup);
@@ -467,6 +474,7 @@ class Pool implements PdfPool {
                     else { this.preemptForWanted(job); this.grow(job); }
                     continue;
                 }
+                if (job.priority >= 2 && job.preemptions && !this.quiet(slot, job)) continue;
                 this.preemptLower(slot, job);
                 let release: (() => void) | null = null;
                 try { if (job.op === 'page.tile') { release = this.credits.reserve({ ...job.args, docKey: job.doc.key } as PageTileArgs); if (!release) continue; } }
@@ -504,6 +512,18 @@ class Pool implements PdfPool {
             : live.sort((a, b) => b.heapBytes - a.heapBytes)[0];
         if (slot) { slot.draining = true; this.maintain(); this.repump = true; }
     }
+    // Whether a preempted job may go back to this slot yet; when not, a pump is scheduled for when it may.
+    private quiet(slot: Slot, job: Job): boolean {
+        if (this.queue.some(item => item.slot === slot && item.attempt && !item.settled && item.priority <= 1)) return false;
+        const wait = slot.wantedAt + PREEMPTED_QUIET_MS * 2 ** Math.min(job.preemptions - 1, 4) - Date.now();
+        if (wait <= 0) return true;
+        if (!this.quietTimer || this.quietAt > Date.now() + wait) {
+            if (this.quietTimer) clearTimeout(this.quietTimer);
+            this.quietAt = Date.now() + wait;
+            this.quietTimer = setTimeout(() => { this.quietTimer = undefined; this.pump(); }, wait);
+        }
+        return false;
+    }
     private live(): Slot[] { return this.slots.filter(slot => !slot.retiring && !slot.draining); }
     // PDFium's per-document caches grow ~1.1 MB a page and wasm memory never shrinks: one worker searching the 820-page
     // biology book reached its 1 GiB cap and aborted (measured: 286 MB at page 250, 592 MB at 500, 926 MB at 820). Retiring
@@ -529,6 +549,7 @@ class Pool implements PdfPool {
         const signal = AbortSignal.any([job.signal, attempt.controller.signal]);
         let rasterFailurePage: number | undefined, usedOpen: Promise<DocInfo> | undefined;
         slot.inFlight++; job.slot = slot; job.attempt = attempt;
+        if (job.priority <= 1) slot.wantedAt = Date.now();
         const task = (async () => {
             const info = await this.openOn(slot, job.doc, () => job.priority, signal);
             usedOpen = slot.opens.get(job.doc.key);
@@ -653,13 +674,14 @@ class Pool implements PdfPool {
             } else this.finish(job, error);
         }).finally(() => {
             release?.(); slot.inFlight--; if (!slot.inFlight) slot.idleAt = Date.now();
+            if (job.priority <= 1) slot.wantedAt = Date.now();
             if (job.attempt === attempt) job.attempt = undefined;
             if (requeue && !job.settled && !job.signal.aborted) {
                 job.posted = undefined; job.slot = undefined;
                 // Preempted, it waits again, so its deadline starts again at its next dispatch. Kept, a page's emphasis
                 // probe preempted ~720 times by a whole-book find ran out of time, and that Deadline, counted as a worker
                 // death twice, quarantined the page ("This page could not be drawn") with nothing wrong with it.
-                if (attempt.preempted) { clearTimeout(job.timer); job.timer = undefined; job.deadline = undefined; }
+                if (attempt.preempted) { clearTimeout(job.timer); job.timer = undefined; job.deadline = undefined; job.preemptions++; }
             }
             this.maintain(); this.pump();
         });
@@ -982,7 +1004,7 @@ class Pool implements PdfPool {
         if (this.disposed) return;
         this.disposed = true;
         this.unsubscribeArrivals();
-        if (this.timer) clearInterval(this.timer); if (this.growth) clearTimeout(this.growth);
+        if (this.timer) clearInterval(this.timer); if (this.growth) clearTimeout(this.growth); if (this.quietTimer) clearTimeout(this.quietTimer);
         for (const job of [...this.queue]) this.finish(job, abortError());
         for (const doc of this.docs.values()) { for (const lease of doc.leases) lease.invalidate(); releasePdfFontProfile(doc.key); releasePdfPageQuality(doc.key); releasePdfPageStatus(doc.key); }
         for (const slot of this.slots) slot.client.dispose();

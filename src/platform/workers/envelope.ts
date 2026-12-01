@@ -1,6 +1,7 @@
 export type Priority = 0 | 1 | 2 | 3;
 // WorkerDied: the worker replied that its engine is dead (it lives, but can serve nothing); the client crashes it.
-export type WorkerErrorName = 'Cancelled' | 'Deadline' | 'WorkerCrashed' | 'WorkerDied' | 'WorkerFailed' | 'Protocol';
+// WorkerRestarted: a request bound to a worker generation that ended before it was sent; nothing ran, ask again.
+export type WorkerErrorName = 'Cancelled' | 'Deadline' | 'WorkerCrashed' | 'WorkerDied' | 'WorkerFailed' | 'WorkerRestarted' | 'Protocol';
 
 export type MainMessage =
     | { v: 1; id: number; op: string; args: unknown; priority: Priority; deadlineMs?: number }
@@ -41,6 +42,9 @@ export interface RequestOptions {
     transfer?: Transferable[];
     cpu?: 'governed' | 'light';
     key?: string;
+    // For a worker that holds state between requests (a PDF engine's open documents): the generation that state lives in,
+    // from `servingGeneration`. The request is sent to that generation or to none, settling with WorkerRestarted.
+    generation?: number;
 }
 
 export interface CpuPermit {
@@ -90,6 +94,8 @@ export interface WorkerClient {
     dispose(): void;
     readonly state: ClientState;
     readonly generation: number;
+    // The generation a request asked now is sent to: the current one while it starts or runs, else the next to spawn.
+    readonly servingGeneration: number;
     readonly inFlight: number;
     readonly failure: WorkerHostError | undefined;
 }

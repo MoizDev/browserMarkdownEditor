@@ -94,6 +94,7 @@ class Client implements WorkerClient {
     constructor(private spec: WorkerSpec) {}
 
     get inFlight(): number { return this.pending.size; }
+    get servingGeneration(): number { return this.state === 'starting' || this.state === 'ready' ? this.generation : this.generation + 1; }
 
     request = <T>(op: string, args: unknown, options: RequestOptions): Promise<T> => this.enqueue<T>(op, args, options);
 
@@ -103,6 +104,7 @@ class Client implements WorkerClient {
             && now() - this.failedAt >= failedRetryMs[Math.min(this.failures, failedRetryMs.length) - 1]) this.revive();
         if (this.state === 'failed') return Promise.reject(this.failure);
         if (bootstrap !== undefined && bootstrap !== this.generation) return Promise.reject(this.error('Cancelled', 'Stale worker initialisation'));
+        if (options.generation !== undefined && options.generation !== this.servingGeneration) return Promise.reject(this.restarted());
         if (!isPriority(options.priority) || (options.deadlineMs !== undefined && (!Number.isFinite(options.deadlineMs) || options.deadlineMs < 0))) {
             return Promise.reject(this.error('Protocol', 'Invalid priority or deadline'));
         }
@@ -172,6 +174,7 @@ class Client implements WorkerClient {
                 for (const job of this.pending.values()) {
                     if (job.phase !== 'queued' || (this.state !== 'ready' && job.bootstrap !== connection.generation)) continue;
                     if (this.expired(job)) continue;
+                    if (job.options.generation !== undefined && job.options.generation !== connection.generation) { this.settle(job, this.restarted()); continue; }
                     if (job.options.priority !== 0 && connection.sent.size >= 256) continue;
                     try {
                         if (!job.admitted && !job.permit) {
@@ -279,11 +282,14 @@ class Client implements WorkerClient {
     }
 
     // Never replay work a worker may already have performed. Unposted caller jobs belong to the
-    // client, not the dead generation; keep their deadline and args, but reacquire a CPU ticket.
+    // client, not the dead generation; keep their deadline and args, but reacquire a CPU ticket. A job bound to the dead
+    // generation is not replayed: delivered to the next, a PDF page request reached a worker that had not opened its
+    // document ("PDF document is not open": a request still waiting for its CPU permit when the engine died).
     private retainQueued(): void {
         for (const job of [...this.pending.values()]) {
             if (job.phase !== 'queued') continue;
             if (job.bootstrap !== undefined) this.cancel(job, 'Cancelled', 'Worker initialisation superseded');
+            else if (job.options.generation !== undefined && job.options.generation <= this.generation) this.settle(job, this.restarted());
             else {
                 this.release(job);
                 job.admitted = job.paused = false;
@@ -611,6 +617,7 @@ class Client implements WorkerClient {
         catch (error) { console.warn(`${marker}: result disposal failed`, error); }
     }
 
+    private restarted(): WorkerHostError { return this.error('WorkerRestarted', 'The worker restarted before this request was sent'); }
     private error(name: string, message: string, poisoned = false, cause?: ChunkLoadError): WorkerHostError {
         if (cause) return new WorkerHostError(name, cause.message, false, poisoned, { cause });
         return new WorkerHostError(name, `${marker}: ${message}`, name === 'WorkerCrashed', poisoned);

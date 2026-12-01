@@ -53,6 +53,9 @@ come back to either.
   it is retired only for what a fresh worker would not pay again; a worker is grown only if what the document's workers
   hold fits the budget with room to grow. A dead engine's figures are forgotten (`forgetEngine`).
   A preempted job waits for its worker to rest before it goes back.
+  A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
+  (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
+  is requeued through `openOn`.
 - Share opens, font and region work across waiters; keep priority-zero close and bounded page windows. Recovery is
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus

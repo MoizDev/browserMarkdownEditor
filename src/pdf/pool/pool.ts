@@ -1,5 +1,5 @@
 import { createWorkerClient } from '../../platform/workers/client';
-import { isCancellation, type ContainedPort, type Priority, type WorkerClient } from '../../platform/workers/envelope';
+import { isCancellation, WorkerHostError, type ContainedPort, type Priority, type WorkerClient } from '../../platform/workers/envelope';
 import { PdfEngineError } from '../engine/types';
 import type { DocInfo } from '../engine/types';
 import type { PageGeometry } from '../../platform/types';
@@ -204,6 +204,8 @@ function imageRegions(value: unknown): PdfiumJbig2Regions {
 function bystander(error: unknown): boolean {
     return error instanceof Error && error.name === 'WorkerCrashed' && error.cause instanceof Error && error.cause.name === 'WorkerDied';
 }
+// Nothing ran: the request was bound to a worker generation that ended before it was sent.
+function restarted(error: unknown): boolean { return error instanceof Error && error.name === 'WorkerRestarted'; }
 function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
     if (signal.aborted) return Promise.reject(abortError());
@@ -304,9 +306,13 @@ class Pool implements PdfPool {
         this.timer ??= setInterval(() => this.maintain(), 1000);
         return slot;
     }
+    // slot.generation is the worker generation its opens, fonts and pages live in, and every request that relies on them is
+    // bound to it (RequestOptions.generation): a worker replaced since then never receives one. Assigned from the client's
+    // generation after an open (and replayed queued requests), a page request reached the fresh worker before any open:
+    // "PDF document is not open" after a death on scan.pdf, a Retry or a reopen.
     private syncGeneration(slot: Slot): void {
-        if (slot.client.generation !== slot.generation || (slot.client.state === 'idle' && slot.generation !== 0)) {
-            slot.generation = slot.client.generation; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.fonts.clear(); slot.needed.clear(); slot.fontEpoch = 0; slot.read.clear();
+        if (slot.client.servingGeneration !== slot.generation) {
+            slot.generation = slot.client.servingGeneration; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.fonts.clear(); slot.needed.clear(); slot.fontEpoch = 0; slot.read.clear();
         }
     }
     private promoteOpen(slot: Slot, key: string, priority: Priority): void {
@@ -315,20 +321,21 @@ class Pool implements PdfPool {
         open.priority = priority;
         slot.client.reprioritise(open.request, priority);
     }
-    private async openOn(slot: Slot, doc: Doc, priority: () => Priority, signal: AbortSignal): Promise<DocInfo> {
+    // Resolves with the generation the document is open in, which the caller binds its requests to.
+    private async openOn(slot: Slot, doc: Doc, priority: () => Priority, signal: AbortSignal): Promise<{ info: DocInfo; generation: number }> {
         slot.warmUntil = 0;
         this.syncGeneration(slot);
         this.promoteOpen(slot, doc.key, priority());
         for (const id of doc.fonts) await this.provideFont(slot, id, signal);
         this.syncGeneration(slot);
+        const generation = slot.generation;
         let pending = slot.opens.get(doc.key);
         if (!pending) {
             const currentPriority = priority();
             const request = slot.client.request<unknown>('doc.open', { docKey: doc.key, source: doc.blob, size: doc.blob.size, ...(doc.password ? { password: doc.password } : {}) },
-                { priority: currentPriority, signal: doc.controller.signal, cpu: 'governed', key: doc.key, deadlineMs: 60_000, terminateOnDeadline: true });
+                { priority: currentPriority, signal: doc.controller.signal, cpu: 'governed', key: doc.key, deadlineMs: 60_000, terminateOnDeadline: true, generation });
             slot.openRequests.set(doc.key, { request, priority: currentPriority });
             pending = request.then(value => validators.document(value));
-            slot.generation = slot.client.generation;
             slot.opens.set(doc.key, pending);
             const promise = pending;
             void promise.then(info => {
@@ -336,7 +343,6 @@ class Pool implements PdfPool {
                 if (doc.signature && doc.signature !== JSON.stringify(info)) throw new PdfEngineError('EngineBroken', 'PDF workers disagree about this document');
                 doc.signature ??= JSON.stringify(info);
                 doc.info ??= info;
-                slot.generation = slot.client.generation;
             }).catch(() => {
                 if (slot.opens.get(doc.key) === promise) { slot.opens.delete(doc.key); slot.openRequests.delete(doc.key); }
             });
@@ -346,8 +352,7 @@ class Pool implements PdfPool {
         if (doc.signature && doc.signature !== JSON.stringify(info)) throw new PdfEngineError('EngineBroken', 'PDF workers disagree about this document');
         doc.signature ??= JSON.stringify(info);
         doc.info ??= info;
-        slot.generation = slot.client.generation;
-        return info;
+        return { info, generation };
     }
     async open(options: PdfOpenOptions): Promise<PdfPoolDocument> {
         if (this.disposed) throw new PdfEngineError('EngineBroken', 'PDF pool is closed');
@@ -551,7 +556,7 @@ class Pool implements PdfPool {
         slot.inFlight++; job.slot = slot; job.attempt = attempt;
         if (job.priority <= 1) slot.wantedAt = Date.now();
         const task = (async () => {
-            const info = await this.openOn(slot, job.doc, () => job.priority, signal);
+            const { info, generation } = await this.openOn(slot, job.doc, () => job.priority, signal);
             usedOpen = slot.opens.get(job.doc.key);
             if (job.op === 'doc.open') return info;
             if (signal.aborted || job.settled) throw abortError();
@@ -569,7 +574,7 @@ class Pool implements PdfPool {
                         let regions = job.doc.regions.get(page as number);
                         if (!regions) {
                             const request = slot.client.request<unknown>('page.imageRegions', { docKey: job.doc.key, page },
-                                { priority: job.priority, signal, cpu: 'governed', deadlineMs: remaining, terminateOnDeadline: true });
+                                { priority: job.priority, signal, cpu: 'governed', deadlineMs: remaining, terminateOnDeadline: true, generation });
                             job.posted = request;
                             job.doc.regionRequests.set(page as number, { client: slot.client, request, priority: job.priority });
                             regions = request.then(value => { setPdfPageRegions(job.doc.key, page as number, imageRegions(value)); job.doc.regionsReady.add(page as number); });
@@ -594,13 +599,13 @@ class Pool implements PdfPool {
                     if (Number.isSafeInteger(page) && !job.doc.geometry.has(page as number) &&
                         (job.op === 'page.links' || job.op === 'page.emphasisProbe' || (job.op === 'page.text' && job.args.detail !== 'text'))) {
                         const geometryRequest = slot.client.request<unknown>('page.geometry', { docKey: job.doc.key, page },
-                            { priority: job.priority, signal, cpu: 'governed', deadlineMs: remaining, terminateOnDeadline: true });
+                            { priority: job.priority, signal, cpu: 'governed', deadlineMs: remaining, terminateOnDeadline: true, generation });
                         job.posted = geometryRequest;
                         rememberGeometry(job.doc, await geometryRequest, page as number);
                     }
                     if (metadataOps.has(job.op)) metadataPermits.set(slot.client, slot.client.generation);
                     const posted = slot.client.request<unknown>(job.op, payload, { priority: job.priority, signal, deadlineMs: remaining,
-                        terminateOnDeadline: true, cpu: 'governed', key: Number.isSafeInteger(page) ? pageKey(job.doc.key, page as number) : job.doc.key });
+                        terminateOnDeadline: true, cpu: 'governed', generation, key: Number.isSafeInteger(page) ? pageKey(job.doc.key, page as number) : job.doc.key });
                     job.posted = posted;
                     try { result = await posted; }
                     catch (error) {
@@ -616,7 +621,7 @@ class Pool implements PdfPool {
                     if (!ids?.length || ids.some(id => installed.has(id))) throw new PdfEngineError('NotSupported', 'A font needed by this page is unavailable');
                     for (const id of ids) {
                         installed.add(id); job.doc.fonts.add(id);
-                        try { await this.provideFont(slot, id, signal); notePdfFontProvided(job.doc.key, id); }
+                        try { await this.provideFont(slot, id, signal, generation); notePdfFontProvided(job.doc.key, id); }
                         catch {
                             if (signal.aborted) throw abortError();
                             throw new PdfEngineError('NotSupported', 'A font needed by this page is unavailable');
@@ -664,7 +669,7 @@ class Pool implements PdfPool {
             if (!attempt.preempted && !job.settled && !job.signal.aborted && rasterFailurePage !== undefined && job.rasterEpoch === job.doc.rasterEpoch) {
                 job.doc.rasterFailures.add(rasterFailurePage);
             }
-            if (this.workerFailure(error)) this.forgetEngine(slot);
+            if (this.workerFailure(error) && !restarted(error)) this.forgetEngine(slot);
             if (attempt.preempted && !job.settled && !job.signal.aborted) requeue = true;
             else if (!job.settled && this.workerFailure(error) && (this.blameless(error) || (this.recordDeath(job, error) && job.attempts++ < 1))) {
                 requeue = true;
@@ -695,16 +700,17 @@ class Pool implements PdfPool {
         slot.opens.delete(doc.key); slot.openRequests.delete(doc.key); slot.needed.delete(doc.key); slot.read.delete(doc.key);
         for (const key of slot.pages) if (key.startsWith(doc.key + '\0')) slot.pages.delete(key);
         // Posted now, before the requeued job can post its open: requests reach the worker in order.
-        void slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000 }).catch(() => {});
+        void slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000, generation: slot.generation }).catch(() => {});
     }
-    private provideFont(slot: Slot, id: PdfFontId, signal: AbortSignal): Promise<void> {
+    private provideFont(slot: Slot, id: PdfFontId, signal: AbortSignal, generation = slot.generation): Promise<void> {
+        if (generation !== slot.generation) return Promise.reject(new WorkerHostError('WorkerRestarted', 'The PDF worker restarted'));
         let pending = slot.fonts.get(id);
         if (!pending) {
             pending = (async () => {
                 const blob = await pdfFontCache.load(id, signal);
                 const bytes = await blob.arrayBuffer(); signal.throwIfAborted();
                 const result = await slot.client.request('font.provide', { id, bytes },
-                    { priority: 0, signal, transfer: [bytes], cpu: 'light', deadlineMs: 60_000 });
+                    { priority: 0, signal, transfer: [bytes], cpu: 'light', deadlineMs: 60_000, generation });
                 const reply = record(result, ['fontEpoch']);
                 const epoch = integer(reply.fontEpoch, 1, 14);
                 if (epoch < slot.fontEpoch) invalidPdfReply();
@@ -718,7 +724,7 @@ class Pool implements PdfPool {
         return waitFor(shared, signal).catch(error => {
             if (!signal.aborted && isCancellation(error)) {
                 if (slot.fonts.get(id) === shared) slot.fonts.delete(id);
-                return this.provideFont(slot, id, signal);
+                return this.provideFont(slot, id, signal, generation);
             }
             throw error;
         });
@@ -775,13 +781,13 @@ class Pool implements PdfPool {
         slot.heapBytes = 0; slot.baselineBytes = 0; slot.draining = false; workerExtraBytes.delete(slot.client);
         slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.read.clear();
     }
-    private workerFailure(error: unknown): boolean { return error instanceof Error && ['WorkerCrashed', 'WorkerDied', 'WorkerFailed', 'Deadline'].includes(error.name); }
+    private workerFailure(error: unknown): boolean { return error instanceof Error && ['WorkerCrashed', 'WorkerDied', 'WorkerFailed', 'Deadline', 'WorkerRestarted'].includes(error.name); }
     // One death is blamed once, and a page's deaths are its own. Every waiter on a shared request (a document's open, a
     // page's image regions, a font) gets that request's one error, and a page's other jobs were already in flight when it
     // was quarantined: counted each time, one page too heavy to load cost 4 deaths in 4 s, and a second one three pages on
     // failed the whole document (measured, 12-page book: every page after the second "could not be drawn"). A page's
     // deaths quarantine that page; the document fails on deaths of its own work, or on three pages dying before any drew.
-    private blameless(error: unknown): boolean { return bystander(error) || (error instanceof Error && this.blamed.has(error)); }
+    private blameless(error: unknown): boolean { return bystander(error) || restarted(error) || (error instanceof Error && this.blamed.has(error)); }
     private recordDeath(job: Job, error: unknown): boolean {
         if (error instanceof Error) this.blamed.add(error);
         const page = job.args.page;
@@ -815,11 +821,11 @@ class Pool implements PdfPool {
         if (doc.closing || doc.blob === blob || this.disposed) return;
         doc.blob = blob;
         await Promise.allSettled(this.slots.filter(slot => slot.opens.has(doc.key)).map(async slot => {
-            const generation = slot.client.generation;
+            const generation = slot.generation;
             await slot.opens.get(doc.key);
-            if (slot.client.generation !== generation || !slot.opens.has(doc.key) || doc.closing) return;
+            if (slot.generation !== generation || !slot.opens.has(doc.key) || doc.closing) return;
             record(await slot.client.request<unknown>('doc.adoptSource', { docKey: doc.key, source: blob, size: blob.size },
-                { priority: 1, cpu: 'light', signal: doc.controller.signal, deadlineMs: 60_000 }), []);
+                { priority: 1, cpu: 'light', signal: doc.controller.signal, deadlineMs: 60_000, generation }), []);
         }));
     }
     async release(lease: Lease): Promise<void> {
@@ -837,14 +843,14 @@ class Pool implements PdfPool {
             slot.needed.delete(doc.key);
             slot.openRequests.delete(doc.key); slot.read.delete(doc.key);
             for (const key of slot.pages) if (key.startsWith(doc.key + '\0')) slot.pages.delete(key);
-            const opening = slot.opens.get(doc.key);
+            const opening = slot.opens.get(doc.key), generation = slot.generation;
             if (!opening) return;
             await opening.catch(() => undefined);
-            if (slot.opens.get(doc.key) !== opening) return;
+            if (slot.opens.get(doc.key) !== opening || slot.generation !== generation) return;
             slot.opens.delete(doc.key);
             slot.openRequests.delete(doc.key);
             slot.needed.delete(doc.key);
-            await slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000 });
+            await slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000, generation });
         }));
         if (this.docs.get(doc.key) === doc) {
             this.docs.delete(doc.key);

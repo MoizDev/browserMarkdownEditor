@@ -3,7 +3,7 @@ import { PdfEngineError, PdfFontPendingError } from './types';
 import type { BackendDoc, BackendEnv, BackendInfo, ByteSource, DocInfo, EngineLimits, PdfAttachmentInfo, PdfBackend, RenderJob, RenderRequest } from './types';
 import { pdfiumAttachmentInventory, readPdfiumAttachment } from './pdfium/attachments';
 import { pdfiumComplexity } from './pdfium/complexity';
-import { createPdfiumFileAccess } from './pdfium/fileAccess';
+import { createPdfiumFileAccess, sourceUnreadable } from './pdfium/fileAccess';
 import type { PdfiumFileAccess } from './pdfium/fileAccess';
 import { installPdfiumFontBridge } from './pdfium/fontBridge';
 import type { PdfiumFontBridge } from './pdfium/fontBridge.types';
@@ -85,7 +85,7 @@ function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boo
 }
 
 function openFailure(runtime: PdfiumRuntime, access: PdfiumFileAccess): PdfEngineError {
-    if (access.failed) return new PdfEngineError('FileError', 'PDF source read failed');
+    if (access.failed) return sourceUnreadable(access);
     const code = runtime.call('FPDF_GetLastError');
     if (code === 4) return new PdfEngineError('PasswordRequired', 'PDF password is required or incorrect');
     if (code === 5) return new PdfEngineError('UnsupportedSecurity', 'PDF security is unsupported');
@@ -136,7 +136,7 @@ class PdfiumDocument implements BackendDoc {
         this.checkAccess();
     }
     private checkAccess(): void {
-        if (this.access.failed) throw new PdfEngineError('FileError', 'PDF source read failed');
+        if (this.access.failed) throw sourceUnreadable(this.access);
     }
     private stopJobs(): void { for (const job of [...this.jobs]) job.abort(); }
     private account(page: LoadedPage, before: number): void {
@@ -202,6 +202,7 @@ class PdfiumDocument implements BackendDoc {
                 if (attached) this.runtime.call('FORM_OnBeforeClosePage', handle, this.forms.handle);
                 this.runtime.call('FPDF_ClosePage', handle);
             }
+            this.checkAccess();
             throw error;
         }
     }
@@ -448,14 +449,15 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
             document = withPdfiumPassword(runtime, password,
                 pointer => runtime.call('FPDF_LoadCustomDocument', access.pointer, pointer) >>> 0);
             if (!document) throw openFailure(runtime, access);
-            if (access.failed) throw new PdfEngineError('FileError', 'PDF source read failed');
+            if (access.failed) throw sourceUnreadable(access);
             secret = password === undefined ? undefined : new TextEncoder().encode(password);
             return new PdfiumDocument(runtime, document, access, environment.limits, source, secret, clone, openDocument, language);
         } catch (error) {
             secret?.fill(0);
             if (document && !runtime.aborted) { try { runtime.call('FPDF_CloseDocument', document); } catch { /* worker unusable */ } }
+            const failure = access.failed && !runtime.aborted ? sourceUnreadable(access) : error;
             access.dispose();
-            throw error;
+            throw failure;
         }
     };
     return {

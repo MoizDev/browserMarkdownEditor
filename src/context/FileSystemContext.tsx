@@ -15,7 +15,8 @@ import { joinVaultPath, parentVaultPath } from '../utils/paths';
 import { perfRoot, reportVault } from '../utils/perfHooks';
 import { sortTrashChildren, sortTrashRoot } from '../utils/trash';
 import { ENTRY_STYLE_FILE } from '../utils/entryStyle';
-import { Limiter } from '../utils/pool';
+import { Limiter, onIdle } from '../utils/pool';
+import { makeStableCopy, sweepStableCopies } from './stableCopies';
 import { beginStartup, finishStartup, startupStep, startupWalk, type WalkProgress } from '../utils/startupProgress';
 import { byteReadMs, withinFileDeadline } from '../utils/fileReadDeadline';
 import { isGitName, isHiddenEntryName } from '../utils/vaultEntries';
@@ -1939,9 +1940,15 @@ export function FileSystemProvider({ children }: { children: ReactNode }) {
                     return version = { ...stat, hash };
                 });
             },
+            stableCopy(requestSignal) {
+                return makeStableCopy(blob, blob.type, AbortSignal.any([requestSignal, lifetime.signal]));
+            },
             dispose() { lifetime.abort(); signal?.removeEventListener('abort', abort); },
         };
     }, []);
+
+    // Stable copies a crashed or killed page could not release (a 425 MB book leaves 425 MB on disk), swept at idle.
+    useEffect(() => onIdle(() => { void sweepStableCopies(); }, 30_000), []);
 
     const readBytesVersioned = useCallback(async (fileHandle: FileSystemFileHandle) => {
         const endRead = beginForegroundRead();

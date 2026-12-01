@@ -96,10 +96,16 @@ come back to either.
 ## Source, authority and lifetime
 
 - The first page is drawn from a nameless `slice()` of the disk snapshot File (the worker envelope refuses a `File`)
-  while `stablePdfBlob` copies it beside the open; every worker then adopts the copy (`doc.adoptSource`). A snapshot
-  read after the file changed fails rather than returning new bytes, so nothing is ever mixed. The version hashes the
-  COPY (one disk read); a copy that fails tells App (`onReaderSourceLost`), which rechecks the file and reloads or
-  raises the DiskBar. App also rechecks once when a PDF's late version first sets its baseline.
+  while the snapshot's `stableCopy` (`context/stableCopies.ts`) copies it beside the open; every worker then adopts the
+  copy (`doc.adoptSource`). A snapshot read after the file changed fails rather than returning new bytes, so nothing is
+  ever mixed. The version hashes the COPY (one disk read); a copy that fails tells App (`onReaderSourceLost`), which
+  rechecks the file and reloads or raises the DiskBar. App also rechecks once when a PDF's late version first sets its baseline.
+- **A document's bytes are never a large in-memory Blob read by workers.** Chrome caps Blob memory per profile (measured
+  500 MiB to ~2 GiB, varying with time and machine) and every worker `slice()` of a memory-backed Blob copies into that
+  cap: past it, reads fail with NotReadableError. The stable copy is an origin-private file (OPFS, per page load, released
+  when the session closes, swept from dead pages); only when none can be written is it a memory copy (≤ 32 MiB) or,
+  larger, the snapshot itself (`durable: false`: no DiskBar restore from it). A failed source read is `SourceUnreadable`,
+  never PageError; the pool closes that worker's open and runs the job once more on a fresh open.
 
 - The App-owned source/session outlives views. Hiding, graph trips and view aborts release view work, not source
   ownership (`pdf/session/ownedInkAcquisition.ts`). Retain actual bytes and full tokens.

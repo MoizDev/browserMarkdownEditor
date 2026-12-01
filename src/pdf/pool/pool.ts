@@ -54,7 +54,7 @@ type Slot = { id: number; client: WorkerClient; generation: number; opens: Map<s
 type Job = { doc: Doc; lease?: Lease; op: PdfEngineOp; args: Record<string, unknown>; priority: Priority; signal: AbortSignal;
     asked: number; timeoutMs?: number; deadline?: number; controller: AbortController; resolve: (value: unknown) => void; reject: (error: unknown) => void;
     abort: () => void; timer?: ReturnType<typeof setTimeout>; posted?: Promise<unknown>; slot?: Slot;
-    attempt?: { controller: AbortController; preempted: boolean }; attempts: number; settled: boolean; rasterEpoch: number; progress?: { finish(): void } };
+    attempt?: { controller: AbortController; preempted: boolean }; attempts: number; sourceRetries: number; settled: boolean; rasterEpoch: number; progress?: { finish(): void } };
 const abortError = () => new DOMException('PDF request cancelled', 'AbortError');
 const deadlineError = () => new DOMException('PDF request deadline expired', 'TimeoutError');
 const pageKey = (key: string, page: number) => `${key}\0${page}`;
@@ -367,7 +367,7 @@ class Pool implements PdfPool {
         }
         const asked = Date.now();
         const job: Job = { doc, lease, op, args, priority: options.priority, signal, asked, timeoutMs: options.deadlineMs, controller, resolve: value => resolve(value as T), reject,
-            abort: () => this.cancel(job, abortError()), attempts: 0, settled: false, rasterEpoch: doc.rasterEpoch };
+            abort: () => this.cancel(job, abortError()), attempts: 0, sourceRetries: 0, settled: false, rasterEpoch: doc.rasterEpoch };
         this.jobs.set(promise, job); this.queue.push(job); doc.pending.add(promise);
         const cleanup = () => { doc.pending.delete(promise); };
         void promise.then(cleanup, cleanup);
@@ -491,10 +491,11 @@ class Pool implements PdfPool {
         if (job.op === 'page.tile') auditCount('pdf-pool', `tile:p${job.priority}:w${this.slots.indexOf(slot)}`);
         const attempt = { controller: new AbortController(), preempted: false };
         const signal = AbortSignal.any([job.signal, attempt.controller.signal]);
-        let rasterFailurePage: number | undefined;
+        let rasterFailurePage: number | undefined, usedOpen: Promise<DocInfo> | undefined;
         slot.inFlight++; job.slot = slot; job.attempt = attempt;
         const task = (async () => {
             const info = await this.openOn(slot, job.doc, () => job.priority, signal);
+            usedOpen = slot.opens.get(job.doc.key);
             if (job.op === 'doc.open') return info;
             if (signal.aborted || job.settled) throw abortError();
             const payload = { ...job.args, docKey: job.doc.key };
@@ -610,6 +611,8 @@ class Pool implements PdfPool {
             else if (!job.settled && this.workerFailure(error) && (this.blameless(error) || (this.recordDeath(job, error) && job.attempts++ < 1))) {
                 requeue = true; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear();
                 if (slot.client.state === 'failed') slot.client.reset();
+            } else if (!job.settled && error instanceof Error && error.name === 'SourceUnreadable' && job.sourceRetries++ < 1) {
+                requeue = true; this.dropFailedOpen(slot, job.doc, usedOpen);
             } else this.finish(job, error);
         }).finally(() => {
             release?.(); slot.inFlight--; if (!slot.inFlight) slot.idleAt = Date.now();
@@ -623,6 +626,17 @@ class Pool implements PdfPool {
             }
             this.maintain(); this.pump();
         });
+    }
+    // A worker's source that failed a read stays failed (it cannot tell a refused read from bytes that changed), so that
+    // worker's open of the document is closed and the job runs once more on a fresh open of the document's current bytes:
+    // the stable copy once adopted. Failed for good, a helper worker's open made every page routed to it "could not be
+    // drawn" until Retry (measured, 425 MB book: 7 helper opens failed within 1 s, each failing the page it was opened for).
+    private dropFailedOpen(slot: Slot, doc: Doc, used: Promise<DocInfo> | undefined): void {
+        if (!used || slot.opens.get(doc.key) !== used) return;
+        slot.opens.delete(doc.key); slot.openRequests.delete(doc.key); slot.needed.delete(doc.key);
+        for (const key of slot.pages) if (key.startsWith(doc.key + '\0')) slot.pages.delete(key);
+        // Posted now, before the requeued job can post its open: requests reach the worker in order.
+        void slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000 }).catch(() => {});
     }
     private provideFont(slot: Slot, id: PdfFontId, signal: AbortSignal): Promise<void> {
         let pending = slot.fonts.get(id);

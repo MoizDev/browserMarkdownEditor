@@ -10,7 +10,7 @@ export class PdfBlobSource implements ByteSource {
     private readonly reader: SyncReader;
     private used = 0;
     private closed = false;
-    private failed = false;
+    private failure: string | undefined;
     constructor(private blob: Blob) {
         if (!(blob instanceof Blob) || blob instanceof File || !Number.isSafeInteger(blob.size) || blob.size < 1 || blob.size > 0x7fffffff) {
             throw new PdfEngineError('ResourceLimit', 'PDF source exceeds its supported size');
@@ -25,10 +25,11 @@ export class PdfBlobSource implements ByteSource {
      * failed: its snapshot was gone, and the copy made from it cannot be trusted to have finished first. */
     adopt(blob: Blob): void {
         if (!(blob instanceof Blob) || blob instanceof File || blob.size !== this.size) throw new PdfEngineError('RangeError', 'Invalid PDF source copy');
-        if (!this.closed && !this.failed) this.blob = blob;
+        if (!this.closed && this.failure === undefined) this.blob = blob;
     }
     read(offset: number, length: number): Uint8Array {
-        if (this.closed || this.failed) throw new PdfEngineError('FileError', 'PDF source is no longer readable');
+        if (this.closed) throw new PdfEngineError('SourceUnreadable', 'PDF source is closed');
+        if (this.failure !== undefined) throw new PdfEngineError('SourceUnreadable', this.failure);
         if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 ||
             length > 4 * 1024 * 1024 || offset + length > this.size) throw new PdfEngineError('FileError', 'Invalid PDF byte range');
         const result = new Uint8Array(length);
@@ -53,9 +54,9 @@ export class PdfBlobSource implements ByteSource {
                 result.set(block.subarray(local, local + take), copied); copied += take;
             }
             return result;
-        } catch {
-            this.failed = true; this.blocks.clear(); this.used = 0;
-            throw new PdfEngineError('FileError', 'PDF immutable source read failed');
+        } catch (error) {
+            this.failure = `${error instanceof Error ? error.name : 'Error'} at byte ${offset}`; this.blocks.clear(); this.used = 0;
+            throw new PdfEngineError('SourceUnreadable', this.failure);
         }
     }
     close(): void {

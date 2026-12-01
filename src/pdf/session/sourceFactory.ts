@@ -1,6 +1,6 @@
 import { pageStack } from '../../platform/render';
 import type { RenderToken } from '../../platform/render';
-import type { PdfReadingBinding } from '../../types/reading';
+import type { PdfReadingBinding, StableSnapshotCopy } from '../../types/reading';
 import { awaitSessionDisposals, getSessionIdentity } from '../../utils/sessionIdentity';
 import { fingerprintSnapshot } from '../../utils/snapshotFingerprint';
 import type { DiskVersion } from '../../utils/diskVersion';
@@ -19,7 +19,7 @@ interface Entry {
     readonly session: PdfTiledDocumentSession;
     binding: PdfReadingBinding;
     version?: Promise<DiskVersion>;
-    stable?: Promise<Blob>;
+    stable?: Promise<StableSnapshotCopy>;
     ready?: Promise<PdfTiledSource>;
 }
 
@@ -56,11 +56,11 @@ export function createPdfTiledSourceFactory(pool: TiledDocumentPool): PdfTiledSo
             if (!current(token)) throw new DOMException('PDF session replaced during source release', 'AbortError');
             let entry = identity.getSlot<Entry>(sourceSlot);
             if (!entry || !matches(entry.token, token)) {
-                const holder: { binding: PdfReadingBinding; version?: Promise<DiskVersion>; stable?: Promise<Blob> } = { binding: reading };
+                const holder: { binding: PdfReadingBinding; version?: Promise<DiskVersion>; stable?: Promise<StableSnapshotCopy> } = { binding: reading };
                 const session = new PdfTiledDocumentSession(token, 'outer', requestSignal =>
                     holder.binding.acquireSnapshot(holder.binding.identity, requestSignal), pool, current,
                 (stable, stat, requestSignal) => {
-                    const version = stable.then(blob => fingerprintSnapshot(blob, requestSignal)).then(hash => ({ ...stat, hash }));
+                    const version = stable.then(copy => fingerprintSnapshot(copy.blob, requestSignal)).then(hash => ({ ...stat, hash }));
                     holder.version = version;
                     holder.stable = stable;
                     // Unversioned, the App never compares this document with the disk: a write that landed during the open
@@ -122,7 +122,8 @@ export async function pdfReaderBytes(documentId: string): Promise<{ blob: Blob; 
     if (!identity || !entry?.stable || !entry.version || entry.token.session !== identity.serial
         || entry.token.bytesGeneration !== identity.bytesGeneration || !entry.session.isCurrent()) return undefined;
     try {
-        const [blob, version] = await Promise.all([entry.stable, entry.version]);
-        return entry.session.isCurrent() ? { blob, version } : undefined;
+        const [copy, version] = await Promise.all([entry.stable, entry.version]);
+        // Bytes that stop reading once the file changes cannot stand in for it (a deleted file's DiskBar recreates from them).
+        return copy.durable && entry.session.isCurrent() ? { blob: copy.blob, version } : undefined;
     } catch { return undefined; }
 }

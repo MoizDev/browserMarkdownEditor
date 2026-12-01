@@ -6,7 +6,10 @@ export interface NativeCanvasAcquisition { owner:import('../utils/documentBuffer
 export type NativeCanvasReady = (acquisition:NativeCanvasAcquisition)=>{emergencyReadOnly:boolean}|null;
 export interface ReaderToken { vaultId:string; vaultEpoch:number; documentId:string; byteGeneration:number }
 export interface ReaderIdentity extends ReaderToken { path:string; diskRev:number; rawVersion?:DiskVersion }
-export interface ReadOnlyFileSnapshot { snapshotId:string; blob:Blob; stat:DiskStat; fingerprint(signal?:AbortSignal):Promise<DiskVersion>; dispose():void }
+/** The snapshot's bytes, kept readable after the file changes or goes. `durable: false` is the snapshot itself (no copy
+ * could be stored): it stops reading once the file changes. `release` frees the copy once nothing reads it. */
+export interface StableSnapshotCopy { blob:Blob; durable:boolean; release():void }
+export interface ReadOnlyFileSnapshot { snapshotId:string; blob:Blob; stat:DiskStat; fingerprint(signal?:AbortSignal):Promise<DiskVersion>; stableCopy(signal:AbortSignal):Promise<StableSnapshotCopy>; dispose():void }
 export type Affinity='before'|'after';
 export interface Utf16Range {from:number;to:number}
 export interface TextContext {quote:string;before:string;after:string}

@@ -1,0 +1,112 @@
+import type { StableSnapshotCopy } from '../types/reading';
+
+// A copy of a document's bytes that stays readable after its file changes or goes, kept in the origin's private file
+// system (never the vault) so it is DISK-backed. An in-memory copy broke large books: Chrome holds at most 500 MiB of
+// Blob memory per profile (measured, CfT 157, persistent and off-the-record alike), and every `slice()` a worker reads
+// from a memory-backed Blob copies its bytes into that same budget until the slice is garbage-collected. A 425 MB
+// textbook's copy left 75 MiB, four render workers opening it read ~80 MB each, and every read past the cap failed with
+// NotReadableError (2 runs in 4 on a busy machine: "This page could not be drawn" right after opening); a book over
+// 500 MB could not be read through its copy at all. Slices of a file-backed Blob copy nothing (4 workers x 3,000 reads of
+// a 406 MiB private file: no failure), and writing it took 421 ms.
+const COPIES_DIR = 'stable-snapshot-copies';
+const LOCK_PREFIX = 'bme-stable-copies:';
+const CHUNK_BYTES = 4 * 1024 * 1024;
+// Only when no private file can be written (storage full, unavailable): a memory copy this small leaves the shared
+// Blob budget room for every worker's slices; a larger document reads its snapshot directly instead.
+const MEMORY_FALLBACK_MAX_BYTES = 32 * 1024 * 1024;
+
+let own: Promise<{ dir: FileSystemDirectoryHandle }> | null = null;
+
+function abortError(): DOMException { return new DOMException('Stable copy cancelled', 'AbortError'); }
+
+/** Each page load writes into a folder of its own, held by a Web Lock for the page's life, so a sweep in another tab
+ * removes only the folders of pages that are gone (a crash leaves its copies until then). */
+function ownFolder(): Promise<{ dir: FileSystemDirectoryHandle }> {
+    own ??= (async () => {
+        const id = crypto.randomUUID();
+        await new Promise<void>((resolve, reject) => {
+            navigator.locks.request(LOCK_PREFIX + id, () => { resolve(); return new Promise<never>(() => {}); }).catch(reject);
+        });
+        const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(COPIES_DIR, { create: true });
+        void sweepFolders(root, id).catch(() => {});
+        return { dir: await root.getDirectoryHandle(id, { create: true }) };
+    })();
+    const pending = own;
+    void pending.catch(() => { if (own === pending) own = null; });
+    return pending;
+}
+
+async function sweepFolders(root: FileSystemDirectoryHandle, keep?: string): Promise<void> {
+    const names: string[] = [];
+    for await (const [name] of root.entries()) if (name !== keep) names.push(name);
+    for (const name of names) {
+        await navigator.locks.request(LOCK_PREFIX + name, { ifAvailable: true }, async lock => {
+            if (lock) await root.removeEntry(name, { recursive: true }).catch(() => {});
+        }).catch(() => {});
+    }
+}
+
+/** Removes copies left by pages that closed without releasing them. Cheap when there are none. */
+export async function sweepStableCopies(): Promise<void> {
+    try {
+        const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(COPIES_DIR);
+        await sweepFolders(root, (await own?.catch(() => null))?.dir.name);
+    } catch { /* No folder yet, or no private storage: nothing to sweep. */ }
+}
+
+class SourceReadError extends Error {
+    constructor(cause: unknown) { super('The file could not be read completely.', { cause }); this.name = 'SourceReadError'; }
+}
+
+async function readChunk(source: Blob, offset: number, signal: AbortSignal): Promise<ArrayBuffer> {
+    const end = Math.min(source.size, offset + CHUNK_BYTES);
+    let bytes: ArrayBuffer;
+    try { bytes = await source.slice(offset, end).arrayBuffer(); } catch (error) { throw new SourceReadError(error); }
+    if (signal.aborted) throw abortError();
+    if (bytes.byteLength !== end - offset) throw new SourceReadError(undefined);
+    return bytes;
+}
+
+async function diskCopy(source: Blob, type: string, signal: AbortSignal): Promise<StableSnapshotCopy> {
+    const { dir } = await ownFolder();
+    signal.throwIfAborted();
+    const name = `${crypto.randomUUID()}.bin`;
+    const handle = await dir.getFileHandle(name, { create: true });
+    let released = false;
+    const release = () => { if (!released) { released = true; void dir.removeEntry(name).catch(() => {}); } };
+    try {
+        const writable = await handle.createWritable();
+        try {
+            for (let offset = 0; offset < source.size; offset += CHUNK_BYTES) await writable.write(await readChunk(source, offset, signal));
+            signal.throwIfAborted();
+            await writable.close();
+        } catch (error) { await writable.abort().catch(() => {}); throw error; }
+        const file = await handle.getFile();
+        if (file.size !== source.size) throw new Error('The stored copy is incomplete.');
+        signal.throwIfAborted();
+        // A nameless Blob: the PDF worker envelope refuses a File, whose name would reach the contained engine.
+        return { blob: file.slice(0, file.size, type), durable: true, release };
+    } catch (error) { release(); throw error; }
+}
+
+async function memoryCopy(source: Blob, type: string, signal: AbortSignal): Promise<StableSnapshotCopy> {
+    let result = new Blob([], { type });
+    for (let offset = 0; offset < source.size; offset += CHUNK_BYTES) result = new Blob([result, await readChunk(source, offset, signal)], { type });
+    return { blob: result, durable: true, release() {} };
+}
+
+/** Copies `source` (a snapshot File) to stable storage. Rejects with the read error when the snapshot itself cannot be
+ * read (its file changed): no stable bytes exist then, and the caller rechecks the file. */
+export async function makeStableCopy(source: Blob, type: string, signal: AbortSignal): Promise<StableSnapshotCopy> {
+    signal.throwIfAborted();
+    try { return await diskCopy(source, type, signal); }
+    catch (error) {
+        if (signal.aborted) throw abortError();
+        if (error instanceof SourceReadError) throw error.cause ?? error;
+    }
+    if (source.size <= MEMORY_FALLBACK_MAX_BYTES) {
+        try { return await memoryCopy(source, type, signal); }
+        catch (error) { throw error instanceof SourceReadError ? error.cause ?? error : error; }
+    }
+    return { blob: source.slice(0, source.size, type), durable: false, release() {} };
+}

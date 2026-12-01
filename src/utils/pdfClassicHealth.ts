@@ -7,6 +7,7 @@ export function pdfOpenFailure(error: unknown): { kind: PdfOpenFailure; message:
     if (name === 'UnsupportedSecurity') return { kind: 'unsupported-security', message: 'This PDF uses an unsupported security method.' };
     if (name === 'ResourceLimit' || name === 'RangeError' || name === 'OutOfMemoryError') return { kind: 'resource-limit', message: 'This PDF exceeds the available rendering resources.' };
     if (['WorkerDied', 'WorkerCrashed', 'WorkerFailed', 'Deadline', 'EngineBroken'].includes(name) || error instanceof ClassicPdfError && classicPdfFailureIsFatal(error.diagnostic)) return { kind: 'worker-crash', message: 'The PDF renderer stopped. Try again to reopen it.' };
+    if (name === 'SourceUnreadable') return { kind: 'file-error', message: 'The PDF file could not be read. Try again to reopen it.' };
     if (name === 'InvalidPDFException' || name === 'InvalidPdf' || name === 'PageError') return { kind: 'invalid', message: 'This PDF is invalid or damaged and could not be opened.' };
     return { kind: 'file-error', message: 'This PDF could not be opened. It may be damaged or unavailable.' };
 }

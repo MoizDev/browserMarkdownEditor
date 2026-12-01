@@ -148,7 +148,9 @@ export interface PdfBackend {
     close?(): void;
 }
 
-export type PdfEngineErrorName = 'PasswordRequired' | 'UnsupportedSecurity' | 'InvalidPdf' | 'FileError'
+/** `SourceUnreadable`: the bytes behind an open document could not be read (the browser refused a read, or the snapshot's
+ * file changed). Nothing is wrong with the PDF; a fresh read of a stable source may succeed. */
+export type PdfEngineErrorName = 'PasswordRequired' | 'UnsupportedSecurity' | 'InvalidPdf' | 'FileError' | 'SourceUnreadable'
     | 'PageError' | 'NotFoundError' | 'AbortError' | 'NotSupported' | 'RangeError' | 'ResourceLimit'
     | 'EngineBroken' | 'WorkerDied' | 'FontPending';
 export class PdfEngineError extends Error {

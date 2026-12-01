@@ -929,7 +929,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         : pageStatus.state === 'slow' ? `Still drawing page ${page + 1}…`
             : pageStatus.state === 'failed' || pageStatus.state === 'quarantined' ? pageStatus.reason ?? 'This page could not be drawn.' : undefined;
     const visibleNotice = pageNotice ?? notice?.message;
-    const offerRetry = !!pageNotice || !!notice?.error;
+    // Retry reloads the document, so only a failure offers it: a page still drawing passes by itself (Retry only restarted
+    // its work) and a quality note is how the page is.
+    const pageFailed = pageStatus.state === 'failed' || pageStatus.state === 'quarantined';
+    const offerRetry = pageFailed || (!pageNotice && !!notice?.error);
     return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}`}>
         {find.bar}
         {outline.panel}

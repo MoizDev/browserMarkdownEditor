@@ -32,7 +32,7 @@ function hintsFor(source: ByteSource): Map<number, string | null> {
     return hints;
 }
 
-function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean): string | undefined {
+function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean, onStructure: () => void): string | undefined {
     if (hasForms || runtime.call('FPDFPage_GetAnnotCount', page) !== 0) return undefined;
     const count = runtime.call('FPDFPage_CountObjects', page), limit = 20_000;
     if (!Number.isSafeInteger(count) || count < 0 || count > limit) return undefined;
@@ -43,6 +43,7 @@ function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boo
         if (type <= 0 || type === 5) return undefined;
     }
     const tree = runtime.call('FPDF_StructTree_GetForPage', page) >>> 0;
+    onStructure();
     if (!tree) return undefined;
     try {
         const roots = runtime.call('FPDF_StructTree_CountChildren', tree);
@@ -102,6 +103,9 @@ class PdfiumDocument implements BackendDoc {
     private readonly forms: PdfiumForms;
     private closed = false;
     private current = -1;
+    // The first page drawn reads the whole tree too, through its language check, not only the first text read: a plain
+    // tile took a generated tagged book's renderer from 32 to 591 MiB.
+    private structureRead = false;
 
     constructor(private readonly runtime: PdfiumRuntime, private readonly document: number,
         private readonly access: PdfiumFileAccess, private readonly limits: Readonly<EngineLimits>,
@@ -165,7 +169,7 @@ class PdfiumDocument implements BackendDoc {
     private admitLanguage(index: number, page: LoadedPage): void {
         const hints = hintsFor(this.source);
         if (!hints.has(index)) {
-            const language = uniformPageLanguage(this.runtime, page.handle, this.documentInfo.hasForms);
+            const language = uniformPageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, () => { this.structureRead = true; });
             this.checkAccess(); hints.set(index, language ?? null);
             while (hints.size > 256) hints.delete(hints.keys().next().value!);
         }
@@ -262,6 +266,7 @@ class PdfiumDocument implements BackendDoc {
         this.jobs.add(job);
         return job;
     }
+    structureLoaded(): boolean { return this.structureRead; }
     text(index: number) {
         this.stopJobs();
         const page = this.load(index, true), text = this.runtime.call('FPDFText_LoadPage', page.handle) >>> 0;
@@ -274,6 +279,7 @@ class PdfiumDocument implements BackendDoc {
             // clone paid a second time (measured: 32 → 412 MiB, then 495 → 879 MiB for the second copy).
             if (!this.clone) {
                 const structure = pdfiumStructure(this.runtime, page.handle, page.geometry, this.documentInfo.tagged, this.limits);
+                this.structureRead = true;
                 if (structure.struct) result.struct = structure.struct;
                 if (structure.partial) result.truncated = true;
             }

@@ -121,6 +121,8 @@ export interface RenderJob {
 }
 export interface BackendDoc {
     info(): DocInfo;
+    // Whether PDFium has read this document's structure tree: a one-time cost (380 MiB on the 820-page biology book).
+    structureLoaded(): boolean;
     pageCount(): number;
     page(index: number): PageGeometry & { userUnit: 1 };
     complexity(index: number): PageComplexity;

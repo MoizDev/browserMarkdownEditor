@@ -23,7 +23,7 @@ import type { PdfInkInspector } from '../writing/inkInspection';
 import type { PdfInkInspection } from '../writing/inkInspection.types';
 
 type OpenDoc = { doc: BackendDoc; source: PdfBlobSource; sourceBlob: Blob; raw: Map<number, RawPageText>; clone?: BackendDoc;
-    geometry: Map<number, string>; loaded: Map<number, number>; password?: string; needsReopen: boolean }; 
+    geometry: Map<number, string>; loaded: Map<number, number>; password?: string; needsReopen: boolean; structureRead?: boolean; cloneRead?: boolean };
 const bad = (name: 'EngineBroken' | 'RangeError' | 'NotFoundError', message: string) => new PdfEngineError(name, message);
 const record = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad('RangeError', 'Invalid PDF request');
@@ -50,6 +50,16 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
     let fontEpoch = 0;
     let geometryEventAt = -Infinity;
     let memoryEventAt = -Infinity;
+    // What this engine had to reach to serve its open documents at all: its heap just after each one-time document cost
+    // (an open; the structure tree, a tagged book's whole tree read at the first page drawn or read; the emphasis clone),
+    // and which documents have paid theirs (settledDocs). The pool weighs a worker's heap against this, since a
+    // replacement pays it again: 412 of the 432 MiB a worker holds on the 820-page biology book, where a retire-and-respawn
+    // returned nothing and reparsed the tree (11 workers for one find).
+    let initBytes = 0, baselineBytes = 0;
+    const settle = () => {
+        const heap = backend?.heapBytes() ?? 0;
+        if (heap > baselineBytes) { baselineBytes = heap; memoryEventAt = -Infinity; }
+    };
     const channel = new MessageChannel();
     const turns: Array<() => void> = [];
     channel.port1.onmessage = () => { turns.shift()?.(); };
@@ -83,13 +93,18 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                             context.emit('font.profile', { docKey: key, ids });
                             fontProfiles.set(key, mask);
                         }
+                        const item = docs.get(key)!;
+                        try { if (!item.structureRead && item.doc.structureLoaded()) { item.structureRead = true; settle(); } }
+                        catch { /* A failed native instance reads nothing more; its death is the operation's error. */ }
                     }
                     if (!closed && performance.now() - memoryEventAt >= 500) {
                         memoryEventAt = performance.now();
                         try {
                             const memory = pdfWorkerOwnedMemory(backend?.heapBytes() ?? writer?.heapBytes() ?? 0, fonts.values(), docs.values());
                             const metadata = inspector?.memoryBytes() ?? 0;
-                            context.emit('worker.memory', { ...memory, textBytes: memory.textBytes + metadata, ownedBytes: memory.ownedBytes + metadata });
+                            context.emit('worker.memory', { ...memory, textBytes: memory.textBytes + metadata, ownedBytes: memory.ownedBytes + metadata,
+                                baselineBytes: Math.min(baselineBytes, memory.heapBytes),
+                                settledDocs: [...docs].filter(([, item]) => item.structureRead).map(([docKey]) => docKey) });
                         }
                         catch { /* A failed native instance cannot replace the operation's actual error with telemetry. */ }
                     }
@@ -106,7 +121,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
         if (item.needsReopen) {
             if (!backend) throw bad('EngineBroken', 'PDF engine is unavailable');
             item.doc = backend.open(item.source, { password: item.password });
-            item.needsReopen = false;
+            item.needsReopen = false; item.structureRead = false; item.cloneRead = false; settle();
         }
         return { args, key, item };
     };
@@ -198,6 +213,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 backend = await loadPdfiumBackend({ wasm, glueUrl: binding.glueUrl, abi: binding.abi, role: args.role,
                     buildId: args.buildId, artifactSha256: args.artifactSha256 });
                 const info = backend.init({ wasm, assetBase: args.assetBase, limits: args.limits, fonts: { request: spec => { const id = resolvePdfFont(spec); return id ? fonts.get(id) : undefined; } } });
+                initBytes = baselineBytes = backend.heapBytes();
                 return { ...info, initMs: performance.now() - started, heapBytes: backend.heapBytes() };
             }),
             'doc.open': serial((value) => {
@@ -205,7 +221,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                     (args.password !== undefined && typeof args.password !== 'string')) throw bad('RangeError', 'Invalid PDF open');
                 parsePdfDocKey(args.docKey); const existing = docs.get(args.docKey); if (existing) return existing.doc.info();
                 const source = new PdfBlobSource(args.source);
-                try { const doc = backend.open(source, { password: args.password as string | undefined }); docs.set(args.docKey, { doc, source, sourceBlob: args.source, raw: new Map(), geometry: new Map(), loaded: new Map(), password: args.password as string | undefined, needsReopen: false }); return doc.info(); }
+                try { const doc = backend.open(source, { password: args.password as string | undefined }); docs.set(args.docKey, { doc, source, sourceBlob: args.source, raw: new Map(), geometry: new Map(), loaded: new Map(), password: args.password as string | undefined, needsReopen: false }); settle(); return doc.info(); }
                 catch (error) { source.close(); throw error; }
             }),
             'doc.adoptSource': serial(value => {
@@ -217,7 +233,10 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             }),
             'doc.close': serial(value => { const args = record(value); if (typeof args.docKey !== 'string') throw bad('RangeError', 'Invalid PDF document key');
                 fontProfiles.delete(args.docKey);
-                const item = docs.get(args.docKey); if (item) { docs.delete(args.docKey); dropInspection(args.docKey); item.clone?.close(); item.doc.close(); item.source.close(); } return {}; }),
+                const item = docs.get(args.docKey); if (item) { docs.delete(args.docKey); dropInspection(args.docKey); item.clone?.close(); item.doc.close(); item.source.close(); }
+                // With nothing left open, everything above the bare engine is reclaimable by a fresh worker.
+                if (!docs.size) { baselineBytes = initBytes; memoryEventAt = -Infinity; }
+                return {}; }),
             'page.text': serial(async (value, ctx): Promise<PageTextReply> => {
                 const { args, key, item } = lookup(value), page = pageNumber(args.page, item), info = item.doc.info();
                 if (info.encrypted && (info.permissions === null || (info.permissions & 16) === 0)) throw new PdfEngineError('NotSupported', 'PDF text extraction is not permitted');
@@ -244,6 +263,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                         const cloneGeometry = item.clone.page(page);
                         if (JSON.stringify(cloneGeometry) !== JSON.stringify(pageGeometry)) throw bad('EngineBroken', 'PDF clone geometry mismatch');
                         verifyClone(raw, item.clone.text(page));
+                        if (!item.cloneRead) { item.cloneRead = true; settle(); }
                         const on = await runPdfRenderJob(item.clone.emphasisStroked(req, plan.objectIndexes, request.emphasis.strokeEm), bounds, hooks);
                         const composed = compositeEmphasis(new Uint8Array(off.pixels), new Uint8Array(on.pixels), plan.cells,
                             { x: off.originX, y: off.originY, width: off.w, height: off.h, pageX: 0, pageY: 0, scale: req.scale });
@@ -276,6 +296,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 item.clone.releasePage(page);
                 if (JSON.stringify(item.clone.page(page)) !== JSON.stringify(g)) throw bad('EngineBroken', 'PDF emphasis clone mismatch');
                 verifyClone(raw, item.clone.text(page));
+                if (!item.cloneRead) { item.cloneRead = true; settle(); }
                 const cloneOff = await runPdfRenderJob(item.clone.render(req), bounds, hooks);
                 const plainPixels = new Uint8Array(off.pixels), clonePixels = new Uint8Array(cloneOff.pixels);
                 if (plainPixels.length !== clonePixels.length || off.w !== cloneOff.w || off.h !== cloneOff.h) throw bad('EngineBroken', 'PDF emphasis clone raster mismatch');

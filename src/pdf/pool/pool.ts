@@ -15,7 +15,7 @@ import type { PdfPoolOptions } from './broker.types';
 import { TileCredits } from './credits';
 import { pdfTileArrivalCount, subscribePdfTileArrivals } from './arrivalWindow';
 import { beginPdfPageWork, failPdfPage, clearPdfPageFailure, releasePdfPageStatus } from './pageStatus';
-import { canSteal, DRAIN_HEAP_BYTES, homeWorker, maximumWorkers, poolBudget, recycleCeiling } from './routing';
+import { canSteal, DRAIN_HEAP_BYTES, drainHeapBytes, homeWorker, maximumWorkers, poolBudget, RECLAIM_MIN_BYTES, recycleCeiling } from './routing';
 import { renderPdfPageBitmap } from './bitmap';
 import { createPdfReplyValidators } from './validation';
 import { validatePdfEngineInit, validatePdfWorkerStats, validatePdfProbe, validatePdfInkInspection, validatePdfInkMedia, validatePdfLegacyInspection } from './validateControl';
@@ -49,8 +49,8 @@ type Doc = { key: PdfDocKey; source: 'outer' | 'original'; blob: Blob; password?
     rasterFailures: Set<number>; rasterEpoch: number; drawn: boolean };
 type Slot = { id: number; client: WorkerClient; generation: number; opens: Map<string, Promise<DocInfo>>;
     openRequests: Map<string, { request: Promise<unknown>; priority: Priority }>;
-    pages: Set<string>; inFlight: number; heapBytes: number; retiring: boolean; draining: boolean; idleAt: number; warmUntil: number;
-    fonts: Map<PdfFontId, Promise<void>>; needed: Map<PdfDocKey, PdfFontId[]>; fontEpoch: number };
+    pages: Set<string>; inFlight: number; heapBytes: number; baselineBytes: number; retiring: boolean; draining: boolean; idleAt: number; warmUntil: number;
+    fonts: Map<PdfFontId, Promise<void>>; needed: Map<PdfDocKey, PdfFontId[]>; fontEpoch: number; read: Set<PdfDocKey> };
 type Job = { doc: Doc; lease?: Lease; op: PdfEngineOp; args: Record<string, unknown>; priority: Priority; signal: AbortSignal;
     asked: number; timeoutMs?: number; deadline?: number; controller: AbortController; resolve: (value: unknown) => void; reject: (error: unknown) => void;
     abort: () => void; timer?: ReturnType<typeof setTimeout>; posted?: Promise<unknown>; slot?: Slot;
@@ -69,7 +69,7 @@ const WARM_HOLD_MS = 5 * 60_000;
 
 type BootstrapPort = ContainedPort & { readonly engine: EngineInitArgs; compiled(): Promise<void> };
 
-function pdfClient(options: PdfPoolOptions, name: string, role: 'render' | 'writer', id: number, onHeap?: (bytes: number) => void): WorkerClient {
+function pdfClient(options: PdfPoolOptions, name: string, role: 'render' | 'writer', id: number, onHeap?: (bytes: number, baselineBytes: number, settledDocs: readonly string[]) => void): WorkerClient {
     let port: BootstrapPort | null = null;
     let bootstrap: WorkerClient | undefined;
     let provision: { generation: number; promise: Promise<void> } | undefined;
@@ -129,12 +129,15 @@ function pdfClient(options: PdfPoolOptions, name: string, role: 'render' | 'writ
     });
     client.on('worker.memory', value => {
         try {
-            const data = record(value, ['heapBytes', 'fontBytes', 'blockCacheBytes', 'textBytes', 'ownedBytes']);
+            const data = record(value, ['heapBytes', 'fontBytes', 'blockCacheBytes', 'textBytes', 'ownedBytes', 'baselineBytes', 'settledDocs']);
             const heap = integer(data.heapBytes, 0, role === 'writer' ? 3.5 * 1024 ** 3 : 1024 ** 3);
+            const baseline = data.baselineBytes === undefined ? 0 : integer(data.baselineBytes, 0, heap);
+            const settled = data.settledDocs ?? [];
+            if (!Array.isArray(settled) || settled.length > 1024 || settled.some(key => typeof key !== 'string')) invalidPdfReply();
             const extra = integer(data.fontBytes, 0, 64 * 1024 ** 2) + integer(data.blockCacheBytes, 0, Number.MAX_SAFE_INTEGER) +
                 integer(data.textBytes, 0, 512 * 1024 ** 2);
             if (integer(data.ownedBytes, 0, Number.MAX_SAFE_INTEGER) !== heap + extra) invalidPdfReply();
-            workerExtraBytes.set(client, extra); reportMemory(client, heap); onHeap?.(heap);
+            workerExtraBytes.set(client, extra); reportMemory(client, heap); onHeap?.(heap, baseline, settled as string[]);
         } catch { void client.recycle('Invalid PDF worker memory report').catch(() => {}); }
     });
     return client;
@@ -244,8 +247,11 @@ class Pool implements PdfPool {
     }
     private slot(): Slot {
         const id = ++this.nextSlot;
-        const client = pdfClient(this.options, `pdf-render-${this.serial}-${id}`, 'render', id, heap => { slot.heapBytes = heap; this.drainOver(slot); });
-        const slot: Slot = { id, client, generation: 0, opens: new Map(), openRequests: new Map(), pages: new Set(), inFlight: 0, heapBytes: 0, retiring: false, draining: false, idleAt: Date.now(), warmUntil: 0, fonts: new Map(), needed: new Map(), fontEpoch: 0 };
+        const client = pdfClient(this.options, `pdf-render-${this.serial}-${id}`, 'render', id, (heap, baseline, settled) => {
+            slot.heapBytes = heap; slot.baselineBytes = baseline; slot.read = new Set(settled.filter(key => slot.opens.has(key)));
+            this.drainOver(slot);
+        });
+        const slot: Slot = { id, client, generation: 0, opens: new Map(), openRequests: new Map(), pages: new Set(), inFlight: 0, heapBytes: 0, baselineBytes: 0, retiring: false, draining: false, idleAt: Date.now(), warmUntil: 0, fonts: new Map(), needed: new Map(), fontEpoch: 0, read: new Set() };
         client.on('font.needed', value => {
             try {
                 const data = record(value, ['ids', 'docKey', 'page']);
@@ -293,7 +299,7 @@ class Pool implements PdfPool {
     }
     private syncGeneration(slot: Slot): void {
         if (slot.client.generation !== slot.generation || (slot.client.state === 'idle' && slot.generation !== 0)) {
-            slot.generation = slot.client.generation; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.fonts.clear(); slot.needed.clear(); slot.fontEpoch = 0;
+            slot.generation = slot.client.generation; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.fonts.clear(); slot.needed.clear(); slot.fontEpoch = 0; slot.read.clear();
         }
     }
     private promoteOpen(slot: Slot, key: string, priority: Priority): void {
@@ -391,8 +397,14 @@ class Pool implements PdfPool {
         if (error !== undefined) job.reject(error); else job.resolve(value);
         this.pump();
     }
+    // Past DRAIN_HEAP_BYTES a slot serves only documents whose costs it has paid, as its worker reports them (settledDocs,
+    // in the same report as the heap they raised): judged by the op that seemed to read text, a book whose tree the first
+    // tile read (591 MiB) never looked paid, and its worker was drained and replaced every 2 s while it sat open.
+    private admits(slot: Slot, job: Job): boolean {
+        return slot.heapBytes <= DRAIN_HEAP_BYTES || slot.read.has(job.doc.key);
+    }
     private pick(job: Job): Slot | undefined {
-        const live = this.live(), page = job.args.page;
+        const live = this.live().filter(slot => this.admits(slot, job)), page = job.args.page;
         if (Number.isSafeInteger(page) && (page as number) >= 0) {
             const home = homeWorker(live, job.doc.key, page as number);
             if (!home) return undefined;
@@ -422,7 +434,7 @@ class Pool implements PdfPool {
     }
     private preemptForWanted(wanted: Job): void {
         if (wanted.priority > 1) return;
-        const live = this.live(), page = wanted.args.page;
+        const live = this.live().filter(slot => this.admits(slot, wanted)), page = wanted.args.page;
         const slot = Number.isSafeInteger(page) && (page as number) >= 0
             ? homeWorker(live, wanted.doc.key, page as number)
             : live.find(candidate => this.queue.some(job => job.slot === candidate && job.priority >= 2 && job.attempt));
@@ -450,7 +462,11 @@ class Pool implements PdfPool {
                     if (arrived >= 64 || (arrived > 32 && job.priority >= 2)) continue;
                 }
                 const slot = this.pick(job);
-                if (!slot) { this.preemptForWanted(job); this.grow(job); continue; }
+                if (!slot) {
+                    if (this.live().length && !this.live().some(candidate => this.admits(candidate, job))) this.makeRoom(job);
+                    else { this.preemptForWanted(job); this.grow(job); }
+                    continue;
+                }
                 this.preemptLower(slot, job);
                 let release: (() => void) | null = null;
                 try { if (job.op === 'page.tile') { release = this.credits.reserve({ ...job.args, docKey: job.doc.key } as PageTileArgs); if (!release) continue; } }
@@ -461,12 +477,32 @@ class Pool implements PdfPool {
         this.pumping = false;
     }
     private grow(job: Job): void {
-        if (job.priority > 1 || this.slots.length >= this.maxWorkers || this.growth || this.totalHeap() >= this.budget) return;
+        if (job.priority > 1 || this.growth || !this.roomFor(job.doc)) return;
         this.growth = setTimeout(() => {
             this.growth = undefined;
-            if (!this.disposed && this.queue.some(item => !item.settled && !item.posted && item.priority <= 1) &&
-                this.slots.length < this.maxWorkers && this.totalHeap() < this.budget) { this.slot(); this.pump(); }
+            const wanted = this.queue.find(item => !item.settled && !item.posted && item.priority <= 1);
+            if (!this.disposed && wanted && this.roomFor(wanted.doc)) { this.slot(); this.pump(); }
         }, 16);
+    }
+    // A new worker for this document is expected to come to what the workers serving it hold (their baseline at least), and
+    // must leave the pool RECLAIM_MIN_BYTES of room to grow before it is over budget and sheds one. Spawned past the budget,
+    // the pool was over it at the next idle moment and retired one (measured, 1 GiB with four workers on the biology book:
+    // each settles at 412-432 MiB, so the third and fourth were spawned, retired and spawned again); expected at its
+    // baseline alone, a worker scrolling a 220 MB physics book (page caches, not baseline) was shed and regrown 29 times.
+    private roomFor(doc: Doc): boolean {
+        const serving = this.slots.filter(slot => slot.opens.has(doc.key));
+        const held = serving.length ? serving.reduce((sum, slot) => sum + slot.heapBytes, 0) / serving.length : 0;
+        const expected = Math.max(held, ...serving.map(slot => slot.baselineBytes));
+        return this.slots.length < this.maxWorkers && this.totalHeap() + expected + RECLAIM_MIN_BYTES <= this.budget;
+    }
+    // Every live slot is past DRAIN_HEAP_BYTES and this job would add a document cost to it: a new worker takes it, or, with
+    // no room for one, the slot it would have gone to drains, so a fresh worker replaces it once its work in hand ends.
+    private makeRoom(job: Job): void {
+        if (this.roomFor(job.doc)) { this.slot(); this.repump = true; return; }
+        const live = this.live(), page = job.args.page;
+        const slot = Number.isSafeInteger(page) && (page as number) >= 0 ? homeWorker(live, job.doc.key, page as number)
+            : live.sort((a, b) => b.heapBytes - a.heapBytes)[0];
+        if (slot) { slot.draining = true; this.maintain(); this.repump = true; }
     }
     private live(): Slot[] { return this.slots.filter(slot => !slot.retiring && !slot.draining); }
     // PDFium's per-document caches grow ~1.1 MB a page and wasm memory never shrinks: one worker searching the 820-page
@@ -474,7 +510,7 @@ class Pool implements PdfPool {
     // only IDLE slots never caught it, because a whole-book find never lets its slot go idle. A draining slot takes no
     // new work; it is retired the moment what it already holds ends, and the work goes to a fresh worker.
     private drainOver(slot: Slot): void {
-        if (slot.draining || slot.retiring || slot.heapBytes <= DRAIN_HEAP_BYTES) return;
+        if (slot.draining || slot.retiring || slot.heapBytes <= drainHeapBytes(slot.baselineBytes)) return;
         slot.draining = true;
         this.maintain(); this.pump();
     }
@@ -607,9 +643,10 @@ class Pool implements PdfPool {
             if (!attempt.preempted && !job.settled && !job.signal.aborted && rasterFailurePage !== undefined && job.rasterEpoch === job.doc.rasterEpoch) {
                 job.doc.rasterFailures.add(rasterFailurePage);
             }
+            if (this.workerFailure(error)) this.forgetEngine(slot);
             if (attempt.preempted && !job.settled && !job.signal.aborted) requeue = true;
             else if (!job.settled && this.workerFailure(error) && (this.blameless(error) || (this.recordDeath(job, error) && job.attempts++ < 1))) {
-                requeue = true; slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear();
+                requeue = true;
                 if (slot.client.state === 'failed') slot.client.reset();
             } else if (!job.settled && error instanceof Error && error.name === 'SourceUnreadable' && job.sourceRetries++ < 1) {
                 requeue = true; this.dropFailedOpen(slot, job.doc, usedOpen);
@@ -633,7 +670,7 @@ class Pool implements PdfPool {
     // drawn" until Retry (measured, 425 MB book: 7 helper opens failed within 1 s, each failing the page it was opened for).
     private dropFailedOpen(slot: Slot, doc: Doc, used: Promise<DocInfo> | undefined): void {
         if (!used || slot.opens.get(doc.key) !== used) return;
-        slot.opens.delete(doc.key); slot.openRequests.delete(doc.key); slot.needed.delete(doc.key);
+        slot.opens.delete(doc.key); slot.openRequests.delete(doc.key); slot.needed.delete(doc.key); slot.read.delete(doc.key);
         for (const key of slot.pages) if (key.startsWith(doc.key + '\0')) slot.pages.delete(key);
         // Posted now, before the requeued job can post its open: requests reach the worker in order.
         void slot.client.request('doc.close', { docKey: doc.key }, { priority: 0, cpu: 'light', deadlineMs: 60_000 }).catch(() => {});
@@ -708,6 +745,14 @@ class Pool implements PdfPool {
             default: invalidPdfReply();
         }
     }
+    // The engine these figures describe is gone, and the client is already starting a fresh one in this slot. Kept, the dead
+    // engine's heap (past the drain line or the slot's share of the budget) retired the slot at its next idle moment, and
+    // with it the worker just started for it; and its opens, kept after a death that failed its request (a quarantined
+    // page), sent the next page to the fresh worker unopened ("PDF document is not open", scan.pdf).
+    private forgetEngine(slot: Slot): void {
+        slot.heapBytes = 0; slot.baselineBytes = 0; slot.draining = false; workerExtraBytes.delete(slot.client);
+        slot.opens.clear(); slot.openRequests.clear(); slot.pages.clear(); slot.read.clear();
+    }
     private workerFailure(error: unknown): boolean { return error instanceof Error && ['WorkerCrashed', 'WorkerDied', 'WorkerFailed', 'Deadline'].includes(error.name); }
     // One death is blamed once, and a page's deaths are its own. Every waiter on a shared request (a document's open, a
     // page's image regions, a font) gets that request's one error, and a page's other jobs were already in flight when it
@@ -768,7 +813,7 @@ class Pool implements PdfPool {
         await Promise.allSettled([...doc.pending]);
         await Promise.allSettled(this.slots.map(async slot => {
             slot.needed.delete(doc.key);
-            slot.openRequests.delete(doc.key);
+            slot.openRequests.delete(doc.key); slot.read.delete(doc.key);
             for (const key of slot.pages) if (key.startsWith(doc.key + '\0')) slot.pages.delete(key);
             const opening = slot.opens.get(doc.key);
             if (!opening) return;
@@ -795,7 +840,11 @@ class Pool implements PdfPool {
         const ceiling = recycleCeiling(this.budget, this.slots.length);
         const idle = this.slots.filter(slot => !slot.inFlight).sort((a, b) => b.heapBytes - a.heapBytes);
         for (const slot of idle) {
-            if (slot.draining || slot.heapBytes + (workerExtraBytes.get(slot.client) ?? 0) > ceiling || this.totalHeap() > this.budget ||
+            // Over its share, a slot goes only once it has rested (a sequential find leaves it idle between every two pages)
+            // and only for what a fresh worker would not pay again; over the budget, the pool sheds workers but keeps one.
+            const reclaimable = slot.heapBytes + (workerExtraBytes.get(slot.client) ?? 0) - slot.baselineBytes;
+            if (slot.draining || (slot.heapBytes + (workerExtraBytes.get(slot.client) ?? 0) > ceiling && reclaimable >= RECLAIM_MIN_BYTES &&
+                now - slot.idleAt >= 2_000) || (this.slots.length > 1 && this.totalHeap() > this.budget) ||
                 (this.slots.length > 1 && now - slot.idleAt >= 20_000) || (!visible && now - slot.idleAt >= 60_000 && now >= slot.warmUntil)) {
                 slot.retiring = true; const at = this.slots.indexOf(slot); if (at >= 0) this.slots.splice(at, 1); slot.client.dispose();
             }

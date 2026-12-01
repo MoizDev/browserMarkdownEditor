@@ -46,8 +46,12 @@ come back to either.
   raster; cancellation, worker death and `FontPending` do not.
 - A dead native instance (abort, e.g. the render role's 1 GiB cap, or a trap) is `WorkerDied`, never `EngineBroken`:
   the worker client crashes and respawns a worker that replies so, blaming only the culprit request (bystanders carry
-  it as `cause` and are requeued unblamed). A busy render slot past `DRAIN_HEAP_BYTES` (`pool/routing.ts`) takes no new
-  work and is retired once idle: wasm memory never shrinks and a whole-book find never idles its slot.
+  it as `cause` and are requeued unblamed). Wasm memory never shrinks, so a slot is weighed against its BASELINE, the
+  worker's heap after each one-time document cost (open; the structure tree, read whole at the first page DRAWN or read;
+  emphasis clone), which any replacement pays again (`pool/routing.ts`): busy, it drains (no new work, retired once idle)
+  at baseline + 256 MiB, never past 768; past 512 it serves only documents its worker reports paid (`settledDocs`); idle,
+  it is retired only for what a fresh worker would not pay again; a worker is grown only if what the document's workers
+  hold fits the budget with room to grow. A dead engine's figures are forgotten (`forgetEngine`).
 - Share opens, font and region work across waiters; keep priority-zero close and bounded page windows. Recovery is
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus

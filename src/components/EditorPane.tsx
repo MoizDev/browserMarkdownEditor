@@ -562,7 +562,7 @@ export default function EditorPane({ reading, tabs, contentOf, documentBuffers, 
                             <div className="editor-slot" style={PANE_WIDTH_STYLE[i]}>
                                 <div className="editor-slot-header">
                                     <div className="editor-slot-nav" />
-                                    <span className="editor-slot-title" data-tooltip={tab.file.path}>{tab.file.name}</span>
+                                    <span className="editor-slot-title" data-tooltip={tab.file.path}><span className="editor-slot-name">{tab.file.name}</span></span>
                                     <div className="editor-slot-actions" />
                                 </div>
                                 <div className="editor-slot-body">

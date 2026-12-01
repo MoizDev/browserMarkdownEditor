@@ -975,8 +975,10 @@ function DocumentPane({
                         <ArrowRight size={15} />
                     </button>
                 </div>
-                <span className="editor-slot-title" data-tooltip={path}>{displayName}</span>
-                {tab.dirty && <span className="editor-slot-dot" aria-hidden="true" />}
+                <span className="editor-slot-title" data-tooltip={path}>
+                    <span className="editor-slot-name">{displayName}</span>
+                    {tab.dirty && <span className="editor-slot-dot" aria-hidden="true" />}
+                </span>
                 <div className="editor-slot-actions">
                     <WordEmphasisToggle className="editor-slot-action" capability={capability} />
                     {canToggleMode && (

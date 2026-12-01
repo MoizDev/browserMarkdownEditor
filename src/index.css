@@ -1583,11 +1583,21 @@ body.is-resizing-panes * {
   justify-content: flex-end;
 }
 
+/* The dot sits beside the name, as on a tab, yet adds no width (4 + 6 - 10 = 0): the name stays on the pane's midline
+   whether the document is dirty or not, and a truncated name leaves the dot in the 10px right padding. Drawn after the
+   title box instead, it sat at the far end of the row, next to the ⋯ button, as if it belonged to the buttons. */
 .editor-slot-title {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0 10px;
-  text-align: center;
+  overflow: hidden;
+}
+
+.editor-slot-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1597,7 +1607,7 @@ body.is-resizing-panes * {
   width: 6px;
   height: 6px;
   flex-shrink: 0;
-  margin-left: -10px;
+  margin: 0 -10px 0 4px;
   border-radius: 50%;
   background: currentColor;
   opacity: 0.7;
@@ -4732,5 +4742,6 @@ h5.tex-heading { font-size: 1em; color: var(--text-muted); }
  .editor-slot-nav > button:not(.editor-history-menu),.editor-slot-actions > .word-emphasis-toggle { display:none; }
  .editor-history-menu { display:flex; }
  .editor-slot-title { padding-inline:2px; }
+ .editor-slot-dot { margin-right:-2px; }
 }
 

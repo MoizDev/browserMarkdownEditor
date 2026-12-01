@@ -80,7 +80,7 @@ export default function NativePdfEntry(props: NativePdfEntryProps) {
             <span>{error ?? 'The annotations could not be opened on this PDF. Switch to Original and back to Annotate to try again; the file has not been changed.'}</span>
             <button type="button" className="pdf-pane-action" onClick={props.onViewOriginal}>Show Original</button></div>;
     }
-    if (!acquired || !source) return <div role="status">{phase === 'waiting' ? 'Opening PDF annotations: waiting for another document to finish opening…'
+    if (!acquired || !source) return <div className="pdf-pane-message" role="status">{phase === 'waiting' ? 'Opening PDF annotations: waiting for another document to finish opening…'
         : step ?? 'Preparing PDF annotations…'}</div>;
     return <NativePdfViewer adapter={acquired.adapter} board={acquired.adapter.board} identity={identity} host={nativeCanvasHost} sourceState={source}
         file={props.file} isVisible={props.isVisible} isFocused={props.isFocused} diskHeld={props.diskHeld} theme={props.theme}

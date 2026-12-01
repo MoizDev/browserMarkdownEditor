@@ -17,6 +17,23 @@ const helloMs = 10_000;
 const spawnPendingMs = 20_000;
 const marker = 'bme-worker-host-v1';
 
+// What a person reads when a request fails: these messages reach the screen through every notice that says why
+// ("Bio textbook.pdf was not saved: bme-worker-host-v1: Worker hung."), so the host's own reason goes to the console
+// instead, once per crash or failure, beside the worker's name.
+function plainText(name: string, reason: string): string {
+    switch (name) {
+        case 'Cancelled': return 'The work was cancelled.';
+        case 'Deadline': return 'The work took too long and was stopped.';
+        case 'WorkerRestarted': return 'A background task restarted before this work began.';
+        case 'Protocol': return 'A background task gave an answer the app could not use.';
+        case 'WorkerFailed': return /crashes in/.test(reason) ? 'A background task kept stopping.'
+            : /hello|alive|liveness|protocol mismatch/i.test(reason) ? 'A background task could not be started.'
+                : 'A background task could not keep running.';
+        default: return reason === 'Worker hung' ? 'A background task stopped responding and was restarted.'
+            : 'A background task stopped unexpectedly and was restarted.';
+    }
+}
+
 type Job = {
     id: number;
     op: string;
@@ -505,12 +522,13 @@ class Client implements WorkerClient {
         this.state = 'recycling';
         this.disconnect();
         const poisoned = (job: Job) => job.options.key !== undefined && (this.poison.get(`${job.op}\0${job.options.key}`) ?? 0) >= 2;
-        const died = culprit && new WorkerHostError('WorkerDied', `${marker}: ${reason}`, true, poisoned(culprit));
+        console.warn(`${marker}: ${this.spec.name}: ${reason}`);
+        const died = culprit && new WorkerHostError('WorkerDied', plainText('WorkerDied', reason), true, poisoned(culprit));
         for (const job of posted) {
             if (!died) this.settle(job, this.error('WorkerCrashed', reason, poisoned(job)));
             else if (job === culprit) this.settle(job, died);
             // Caused by the culprit, so a caller that counts crashes against a request can tell this one is innocent.
-            else this.settle(job, new WorkerHostError('WorkerCrashed', `${marker}: ${reason}`, true, false, { cause: died }));
+            else this.settle(job, new WorkerHostError('WorkerCrashed', plainText('WorkerCrashed', reason), true, false, { cause: died }));
         }
         this.retainQueued();
         const time = now();
@@ -544,6 +562,7 @@ class Client implements WorkerClient {
         this.failures = time - this.failedAt > failureMemoryMs ? 1 : this.failures + 1;
         this.failedAt = time;
         this.state = 'failed';
+        console.warn(`${marker}: ${this.spec.name}: ${reason}`);
         this.failure = this.error('WorkerFailed', reason, false, cause ?? undefined);
         this.disconnect();
         this.stopClock?.();
@@ -620,7 +639,7 @@ class Client implements WorkerClient {
     private restarted(): WorkerHostError { return this.error('WorkerRestarted', 'The worker restarted before this request was sent'); }
     private error(name: string, message: string, poisoned = false, cause?: ChunkLoadError): WorkerHostError {
         if (cause) return new WorkerHostError(name, cause.message, false, poisoned, { cause });
-        return new WorkerHostError(name, `${marker}: ${message}`, name === 'WorkerCrashed', poisoned);
+        return new WorkerHostError(name, plainText(name, message), name === 'WorkerCrashed', poisoned);
     }
 
 }

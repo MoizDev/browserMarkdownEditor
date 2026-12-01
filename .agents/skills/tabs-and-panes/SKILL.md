@@ -108,8 +108,12 @@ immutable capture pinned to its revision, and `recoveryAdapters` binds each docu
 are serialized and revision-aware (a late one never replaces a newer one). On open, the Recover bar offers an
 entry **in place only when the path and the raw-byte baseline both match**; other windows' and older entries
 are copy-only (`recoveryCopy`), never applied to the live file. A board journals as a change is handed off (150 ms
-after a stroke, at most every 500 ms: a PDF's recipe holds its whole file), and an unsaved plain PDF's empty board
-is made the same on every open, or its baseline never matches and Recover could only save a copy.
+after a stroke, at most every 500 ms), and a revision already journaled on the same baseline is not written again.
+**A journal entry never holds bytes the disk has**: a PDF's recipe (`pdfRecoveryRecipe.ts`, v2) names its book by
+SHA-256 and size, and a copy finds the book again at the entry's path, proved as Annotate proves it (its original must
+hash the same); a recipe with the book in it wrote 2.9 GiB per stroke on a 190 MB textbook. A PDF entry is classified
+by baseline alone (match → in place, else copy), never by building the copy. An unsaved plain PDF's empty board is made
+the same on every open, or its baseline never matches and Recover could only save a copy.
 
 ## Outside changes (`useOutsideChanges`, `useDiskBarActions`, `DiskBar`)
 - Every read that fills a tab records a baseline (`handleFileClick`, restore, `retryUnreadTab`, `addTabQuietly`);

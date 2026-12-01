@@ -1,6 +1,7 @@
 import type { PageGeometry } from '../../platform/types';
 import type { WriterSource } from '../../pdf/writing/protocol';
-import type { RecoveryMediaAsset } from '../../utils/recoveryCopy';
+import type { RecoveryMediaAsset, RecoverySources } from '../../utils/recoveryCopy';
+import type { TypedPdfWriter } from '../../pdf/writing/writerClient';
 import { streamPageDisplayList } from '../export/streamPage';
 import { writeIncrementalPdfPage } from '../export/incrementalPdf';
 import type { IncrementalPdfPage } from '../export/incrementalPdf';
@@ -19,13 +20,57 @@ import { inspectPdfVisualModel } from './pdfVisualPreflight';
 
 import { validate, type PdfRecoveryRecipe } from './pdfRecoveryRecipe';
 export { createPdfRecoveryRecipe, pdfRecoveryMedia, type PdfRecoveryRecipe } from './pdfRecoveryRecipe';
+async function openPoolWriter(writerSignal: AbortSignal): Promise<TypedPdfWriter> {
+    const [{ getSharedPdfPool }, { typedPdfWriter }] = await Promise.all([
+        import('../../pdf/session/startup'), import('../../pdf/writing/writerClient'),
+    ]);
+    writerSignal.throwIfAborted();
+    const pool = getSharedPdfPool();
+    const writer = await pool.writer({ signal: writerSignal });
+    if (writerSignal.aborted) { await writer.close(); writerSignal.throwIfAborted(); }
+    return typedPdfWriter(writer);
+}
+
+interface ResolvedSource { readonly source: WriterSource; openWriter(signal: AbortSignal): Promise<TypedPdfWriter>; release(): Promise<void> }
+
+/** The bytes a recipe names by content, found again in the vault: the PDF now at the entry's path, inspected and proved
+ * as Annotate proves it (write safety, roles, hashes, page geometry). Its original must be the one the ink was drawn on;
+ * the file around it may since have changed (another window saved its own ink), and then the copy keeps that file's
+ * other attachments. Nothing else can stand in: a copy drawn on different pages would put the ink in the wrong place. */
+async function resolveSource(recipe: PdfRecoveryRecipe, signal: AbortSignal, sources: RecoverySources | undefined): Promise<ResolvedSource> {
+    if (recipe.version === 1) return { source: recipe.source, openWriter: openPoolWriter, release: async () => {} };
+    const missing = () => new Error('The PDF these annotations were drawn on is no longer where it was, so they cannot be saved as a copy. Put that PDF back in its place, then try again.');
+    const current = sources && await sources.current(signal);
+    if (!sources || !current) throw missing();
+    if (signal.aborted) { current.release(); signal.throwIfAborted(); }
+    const { acquirePdfInkSource } = await import('../../pdf/session/inkAcquisition');
+    const token = Object.freeze({ vaultEpoch: recipe.source.token.vaultEpoch, documentId: `pdf-recovery-${crypto.randomUUID()}`,
+        bytesGeneration: 0, session: 0 });
+    // The acquisition owns `current` from here, and releases it with its documents.
+    const acquired = await acquirePdfInkSource({ outer: current.blob, outerCopy: current, outerSha256: current.sha256,
+        stableCopy: sources.stableCopy, token, isCurrent: () => !signal.aborted, signal });
+    if (acquired.kind === 'read-only') {
+        await acquired.release();
+        throw new Error(`The annotations cannot be saved as a copy: ${acquired.reason.replace(/[.\s]+$/, '')}.`);
+    }
+    if (acquired.source.pristineFingerprint !== recipe.source.pristineFingerprint) { await acquired.release(); throw missing(); }
+    return { source: acquired.source, openWriter: writerSignal => acquired.openWriter(writerSignal), release: () => acquired.release() };
+}
+
 export async function materializePdfRecoveryRecipe(payload: unknown, signal: AbortSignal,
-    mediaFiles?: ReadonlyMap<string, string>): Promise<Blob> {
+    mediaFiles?: ReadonlyMap<string, string>, sources?: RecoverySources): Promise<Blob> {
     signal.throwIfAborted();
     const recipe = payload as PdfRecoveryRecipe;
     validate(recipe);
     const board = await materializeBoardRecoveryRecipe(recipe.board, signal, mediaFiles);
     signal.throwIfAborted();
+    const resolved = await resolveSource(recipe, signal, sources);
+    try { return await materialize(recipe, resolved, board, signal, mediaFiles); }
+    finally { await resolved.release(); }
+}
+
+async function materialize(recipe: PdfRecoveryRecipe, resolved: ResolvedSource, board: Awaited<ReturnType<typeof materializeBoardRecoveryRecipe>>,
+    signal: AbortSignal, mediaFiles: ReadonlyMap<string, string> | undefined): Promise<Blob> {
     const media = new MediaStore(), leases: MediaLease[] = [];
     let acquisition: NativeBoardAcquisition | undefined;
     let services: ReturnType<typeof createBoardRenderServices> | undefined;
@@ -66,7 +111,7 @@ export async function materializePdfRecoveryRecipe(payload: unknown, signal: Abo
         for (const [id, count] of doc.preservedMediaRefs) {
             if (count > 0 && !doc.media.has(id)) throw new Error(`Recovered PDF preserved media has no metadata: ${id}`);
         }
-        const token = Object.freeze({ ...recipe.source.token });
+        const token = Object.freeze({ ...resolved.source.token });
         services = createBoardRenderServices({ doc, samples: acquisition.samples, media, token });
         const ownedServices = services;
         const { createBoardHostImages } = await import('../media/hostImages');
@@ -97,7 +142,7 @@ export async function materializePdfRecoveryRecipe(payload: unknown, signal: Abo
             }, pageSignal);
             return { source, box, image };
         };
-        const assembly = pinPdfInkAssembly({ revision: recipe.revision, source: recipe.source, writeId: recipe.writeId,
+        const assembly = pinPdfInkAssembly({ revision: recipe.revision, source: resolved.source, writeId: recipe.writeId,
             media: [...doc.media.values()], mediaBlob: id => media.get(id), isCurrent: () => !released,
             release() { released = true; },
             ink: { pages: recipe.pages, sheets: doc.sheetOrder.map(sheet => sheet.id),
@@ -109,16 +154,7 @@ export async function materializePdfRecoveryRecipe(payload: unknown, signal: Abo
                     const { source, box, image } = await prepareSheet(sheet, page, pageSignal);
                     await writeIncrementalPdfPage({ source, world: box }, page, 1, image, sink, pageSignal);
                 } },
-        }, async writerSignal => {
-            const [{ getSharedPdfPool }, { typedPdfWriter }] = await Promise.all([
-                import('../../pdf/session/startup'), import('../../pdf/writing/writerClient'),
-            ]);
-            writerSignal.throwIfAborted();
-            const pool = getSharedPdfPool();
-            const writer = await pool.writer({ signal: writerSignal });
-            if (writerSignal.aborted) { await writer.close(); writerSignal.throwIfAborted(); }
-            return typedPdfWriter(writer);
-        });
+        }, writerSignal => resolved.openWriter(writerSignal));
         try {
             const bytes = await assembly.assemble(board, signal);
             signal.throwIfAborted();

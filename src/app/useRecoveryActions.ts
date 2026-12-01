@@ -16,6 +16,7 @@ export interface UseRecoveryActionsDeps {
   resolveFileHandle: FileSystemContextValue['resolveFileHandle'];
   resolveVaultFile: FileSystemContextValue['resolveVaultFile'];
   readFileSnapshot: FileSystemContextValue['readFileSnapshot'];
+  stableCopy: FileSystemContextValue['stableCopy'];
   readBoardAsset: FileSystemContextValue['readBoardAsset'];
   putBoardAsset: FileSystemContextValue['putBoardAsset'];
   writeConflictCopy: FileSystemContextValue['writeConflictCopy'];
@@ -34,7 +35,7 @@ export interface UseRecoveryActionsDeps {
 export function useRecoveryActions(deps: UseRecoveryActionsDeps) {
   const {
     getVaultActivation, rootHandle, currentVaultId, recentVaults, handleIO, resolveFileHandle,
-    resolveVaultFile, readFileSnapshot, readBoardAsset, putBoardAsset, writeConflictCopy, writeFileVersioned,
+    resolveVaultFile, readFileSnapshot, stableCopy, readBoardAsset, putBoardAsset, writeConflictCopy, writeFileVersioned,
     rootHandleRef, currentVaultIdRef, announce, tabsRef, documentBuffers, markdownSessions, contentOf,
     hasUnsaved, changeTabMode,
   } = deps;
@@ -59,10 +60,10 @@ export function useRecoveryActions(deps: UseRecoveryActionsDeps) {
 
   const saveRecoveryCopy = useCallback(async (entry: RecoveryEntry) =>
     (await loadChunk(() => import('./recoveryActions'))).saveRecoveryCopy({
-      getVaultActivation, recentVaults, handleIO, resolveVaultFile, readFileSnapshot, putBoardAsset,
+      getVaultActivation, recentVaults, handleIO, resolveVaultFile, readFileSnapshot, stableCopy, putBoardAsset,
       writeConflictCopy, writeFileVersioned, rootHandleRef, currentVaultIdRef, announce, tabsRef, hasUnsaved,
     }, entry), [
-      writeConflictCopy, resolveVaultFile, putBoardAsset, readFileSnapshot, writeFileVersioned, hasUnsaved,
+      writeConflictCopy, resolveVaultFile, putBoardAsset, readFileSnapshot, stableCopy, writeFileVersioned, hasUnsaved,
       announce, recentVaults, handleIO, getVaultActivation, rootHandleRef, currentVaultIdRef, tabsRef,
     ]);
 

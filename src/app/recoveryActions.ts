@@ -5,8 +5,9 @@ import type { DocumentBufferStore } from '../utils/documentBuffers';
 import type { RecoveryEntry } from '../utils/recoveryJournal';
 import type { RecoveryInspection } from '../components/RecoverySurface';
 import { canReadTabText } from '../utils/documentReading';
+import { isNotFound } from './readErrors';
 import { hashBytes } from '../utils/diskVersion';
-import { materializeRecoveryCopy, recoveryCopyMedia } from '../utils/recoveryCopy';
+import { materializeRecoveryCopy, recoveryCopyMedia, type RecoverySources } from '../utils/recoveryCopy';
 import { recoveryAdapter } from '../utils/recoveryAdapters';
 import { fingerprintSnapshot } from '../utils/snapshotFingerprint';
 import { hasOldBoardName, startsAsOldBoard } from '../utils/oldBoards';
@@ -41,6 +42,11 @@ export async function inspectRecovery(deps: Pick<RecoveryActionsDeps,
     try {
       const version = await snapshot.fingerprint();
       if (!current()) return 'unavailable';
+      // A PDF's copy is the whole book rebuilt with its ink (over a minute for a 190 MB textbook), and this runs for every
+      // entry each time the active document changes. The baseline the change was made against still on disk is what
+      // lets it apply in place; anything else is offered as a copy, built only if asked for. A save that landed with
+      // its acknowledgement lost to the crash is then offered as a copy too, which Discard answers.
+      if (entry.kind === 'pdf') return version.hash === entry.fingerprint ? 'match' : 'copy';
       if (startsAsOldBoard(await snapshot.blob.slice(0, 512).text(), entry.path)) return 'copy';
       if (!current()) return 'unavailable';
       const copy = await materializeRecoveryCopy(entry, new AbortController().signal);
@@ -103,12 +109,12 @@ export async function recoverEntry(deps: Pick<RecoveryActionsDeps,
 }
 
 export async function saveRecoveryCopy(deps: Pick<RecoveryActionsDeps,
-  'getVaultActivation' | 'recentVaults' | 'handleIO' | 'resolveVaultFile' | 'readFileSnapshot' |
+  'getVaultActivation' | 'recentVaults' | 'handleIO' | 'resolveVaultFile' | 'readFileSnapshot' | 'stableCopy' |
   'putBoardAsset' | 'writeConflictCopy' | 'writeFileVersioned' | 'rootHandleRef' | 'currentVaultIdRef' |
   'announce' | 'tabsRef' | 'hasUnsaved'
 >, entry: RecoveryEntry) {
   const {
-    getVaultActivation, recentVaults, handleIO, resolveVaultFile, readFileSnapshot, putBoardAsset,
+    getVaultActivation, recentVaults, handleIO, resolveVaultFile, readFileSnapshot, stableCopy, putBoardAsset,
     writeConflictCopy, writeFileVersioned, rootHandleRef, currentVaultIdRef, announce, tabsRef, hasUnsaved,
   } = deps;
   const activation = getVaultActivation();
@@ -120,7 +126,26 @@ export async function saveRecoveryCopy(deps: Pick<RecoveryActionsDeps,
   const current = () => getVaultActivation() === activation && rootHandleRef.current === root && currentVaultIdRef.current === entry.vaultId;
   const check = () => { if (!current()) throw new Error('The vault changed.'); };
   const signal = new AbortController().signal;
-  const copyData = await materializeRecoveryCopy(entry, signal);
+  const sources: RecoverySources = {
+    // The document now at the entry's path, as a disk-backed copy: a PDF entry names its book by content, never holds it.
+    async current(readSignal) {
+      let handle: FileSystemFileHandle;
+      try { handle = (await resolveVaultFile(root, entry.path)).handle; }
+      catch (error) { if (isNotFound(error) || (error as DOMException)?.name === 'TypeMismatchError') return null; throw error; }
+      check();
+      const snapshot = await readFileSnapshot(handle, readSignal);
+      try {
+        const copy = await snapshot.stableCopy(readSignal, { durable: true });
+        try {
+          const version = await snapshot.fingerprint(readSignal);
+          check();
+          return { blob: copy.blob, sha256: version.hash, release: () => copy.release() };
+        } catch (error) { copy.release(); throw error; }
+      } finally { snapshot.dispose(); }
+    },
+    stableCopy: (source, copySignal, sha256) => stableCopy(source, 'application/pdf', copySignal, sha256),
+  };
+  const copyData = await materializeRecoveryCopy(entry, signal, undefined, sources);
   check();
   const assets = recoveryCopyMedia(entry);
   const ids = new Set<string>();
@@ -142,7 +167,7 @@ export async function saveRecoveryCopy(deps: Pick<RecoveryActionsDeps,
       files.set(asset.id, file);
     }
     if (assets.some(asset => files.get(asset.id) !== asset.file)) {
-      const data = await materializeRecoveryCopy(entry, signal, files);
+      const data = await materializeRecoveryCopy(entry, signal, files, sources);
       check();
       const hash = copyData instanceof Blob ? await fingerprintSnapshot(copyData, signal)
         : await hashBytes(typeof copyData === 'string' ? new TextEncoder().encode(copyData) : copyData);

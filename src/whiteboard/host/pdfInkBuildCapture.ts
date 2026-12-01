@@ -8,7 +8,7 @@ import type { BoardBuildCapture } from '../session/factoryTypes';
 import { pinPagedBoardScene } from './pagedSceneCapture';
 import { pinPdfInkAssembly } from './pdfInkAssembly';
 import type { createPdfInkSourceOwner } from './pdfInkSourceOwner';
-import { createPdfRecoveryRecipe } from './pdfRecovery';
+import { createPdfRecoveryRecipe } from './pdfRecoveryRecipe';
 import type { BoardRuntime } from './runtime';
 
 class PdfBuildContext {

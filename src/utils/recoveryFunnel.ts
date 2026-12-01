@@ -14,7 +14,11 @@ export type JournalEvent =
     | { type: 'release'; documentId: string };
 
 type Change = Extract<JournalEvent, { type: 'change' }>;
-interface Session { journalId: string; saved: number; change?: Change }
+// `journaled`: the revision last handed to the journal, against the disk baseline it was recorded on. A revision on
+// one baseline pins its content (and a move re-points the stored entry itself), so recording it again only rewrote
+// the same entry: a PDF's board was re-put about four times a second while its book saved (126 writes of 0.3 MiB for
+// three strokes on a 190 MB textbook). The same revision on a new baseline (a save of an older one landed) is recorded.
+interface Session { journalId: string; saved: number; journaled?: { revision: number; fingerprint: string }; change?: Change }
 
 export function createRecoveryFunnel(journal: ReturnType<typeof createRecoveryJournal>, failed: (error: unknown) => void) {
     const sessions = new Map<string, Session>();
@@ -29,7 +33,11 @@ export function createRecoveryFunnel(journal: ReturnType<typeof createRecoveryJo
             let settled = false;
             for (let attempt = 0; attempt < 8; attempt++) {
                 const change = session.change;
-                if (sessions.get(documentId) !== session || !change || change.revision <= session.saved) { settled = true; break; }
+                const journaled = session.journaled;
+                if (sessions.get(documentId) !== session || !change || change.revision <= session.saved || journaled
+                    && (change.revision < journaled.revision || change.revision === journaled.revision && change.fingerprint === journaled.fingerprint)) {
+                    settled = true; break;
+                }
                 let data: JournalCapture | undefined;
                 try { data = change.capture(); }
                 catch (error) {
@@ -43,6 +51,7 @@ export function createRecoveryFunnel(journal: ReturnType<typeof createRecoveryJo
                     journal.record({ vaultId: change.vaultId, journalId: session.journalId, path: change.path,
                         fingerprint: change.fingerprint, kind: change.kind, revision: change.revision,
                         updatedAt: Date.now(), ...data });
+                    session.journaled = { revision: change.revision, fingerprint: change.fingerprint };
                 } catch (error) { failed(error); }
                 settled = true; break;
             }

@@ -495,7 +495,7 @@ export default function App() {
     inspectRecovery, recoverEntry, saveRecoveryCopy
   } = useRecoveryActions({
     getVaultActivation, rootHandle, currentVaultId, recentVaults, handleIO, resolveFileHandle,
-    resolveVaultFile, readFileSnapshot, readBoardAsset, putBoardAsset, writeConflictCopy,
+    resolveVaultFile, readFileSnapshot, stableCopy, readBoardAsset, putBoardAsset, writeConflictCopy,
     writeFileVersioned, rootHandleRef, currentVaultIdRef, announce, tabsRef, documentBuffers,
     markdownSessions, contentOf, hasUnsaved, changeTabMode
   });

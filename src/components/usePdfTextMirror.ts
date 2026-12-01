@@ -4,6 +4,7 @@ import type { OpenTiledDocument, PdfTiledDocumentSession } from '../pdf/session/
 import { mirrorTextFromReply, PdfTextMirror } from '../pdf/overlay/textMirror';
 import type { MirrorPageText, MirrorSelection } from '../pdf/overlay/textMirror';
 import { getPdfFontEpoch, subscribePdfFontEpoch } from '../pdf/fonts/profiles';
+import { getPdfPageStatus } from '../pdf/pool/pageStatus';
 
 interface MirrorOptions {
     host: HTMLElement | null;
@@ -77,7 +78,12 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
                     mirror.setWindow(pages);
                 }).catch(error => {
                     if (!alive || task.signal.aborted) return;
-                    failed.add(page); latest.current.onError(error);
+                    failed.add(page);
+                    // A page the renderer could not load already says so in the pane ("This page could not be drawn").
+                    // A dialog for its text as well stopped reading at each such page scrolled past (measured: two in one
+                    // 12-page book), though the person had asked for nothing.
+                    const state = getPdfPageStatus(pdf.poolDocument.docKey, page).state;
+                    if (state !== 'failed' && state !== 'quarantined') latest.current.onError(error);
                 }).finally(() => { if (tasks.get(page)?.controller === task) tasks.delete(page); });
             }
             if (priorityPage !== undefined) {

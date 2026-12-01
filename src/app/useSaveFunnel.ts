@@ -591,18 +591,23 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
     void run.finally(() => { if (checkpointRef.current === run) checkpointRef.current = null; });
     return run;
   }, [flushTab, getVaultActivation, documentSessions, tabsRef]);
+  // A PDF's annotation snapshot stays dirty until a write takes its revision, so a PDF is settled only once its buffer
+  // holds nothing unsaved: left out entirely, an annotated PDF kept its unsaved dot for good after every save (measured:
+  // a 24-page PDF, one stroke, saved in 17 s, dot still up 20 s later and back in Original).
   const settleCleanTabs = useCallback(() => {
-    if (!tabsRef.current.some(t => t.dirty && t.representation.loadedKind !== 'pdf' && !documentSessions.hasPendingEdits(t.id))) return;
+    const settled = (t: OpenTab) => t.dirty && !t.readError && !documentSessions.hasPendingEdits(t.id)
+      && (t.representation.loadedKind !== 'pdf' || !documentBuffers.isDirty(t.id));
+    if (!tabsRef.current.some(settled)) return;
     setTabs(prev => {
       let changed = false;
       const next = prev.map(t => {
-        if (!t.dirty || t.readError || t.representation.loadedKind === 'pdf' || documentSessions.hasPendingEdits(t.id)) return t;
+        if (!settled(t)) return t;
         changed = true;
         return { ...t, dirty: false };
       });
       return changed ? next : prev;
     });
-  }, [documentSessions, setTabs, tabsRef]);
+  }, [documentBuffers, documentSessions, setTabs, tabsRef]);
   const checkpointNow = useCallback(async () => {
     checkpointSessions((id, source) => {
       const prior = documentBuffers.get(id)?.source;

@@ -47,7 +47,7 @@ come back to either.
 - A dead native instance (abort, e.g. the render role's 1 GiB cap, or a trap) is `WorkerDied`, never `EngineBroken`:
   the worker client crashes and respawns a worker that replies so, blaming only the culprit request (bystanders carry
   it as `cause` and are requeued unblamed). Wasm memory never shrinks, so a slot is weighed against its BASELINE, the
-  worker's heap after each one-time document cost (open; the structure tree, read whole at the first page DRAWN or read;
+  worker's heap after each one-time document cost (open; the structure tree, read whole at a document's first TEXT read;
   emphasis clone), which any replacement pays again (`pool/routing.ts`): busy, it drains (no new work, retired once idle)
   at baseline + 256 MiB, never past 768; past 512 it serves only documents its worker reports paid (`settledDocs`); idle,
   it is retired only for what a fresh worker would not pay again; a worker is grown only if what the document's workers
@@ -56,6 +56,14 @@ come back to either.
   A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
   (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
   is requeued through `openOn`.
+- **Drawing never reads the structure tree.** A page's language matters only to a non-embedded font whose substitute
+  depends on it (`pdfFontDependsOnLanguage`), so a source is "checked" (each page's language looked up, as before) only
+  once the font bridge is asked for such a font: unchecked, it maps none and the operation reruns on a checked document
+  (`LanguageNeeded`, also mid-render). Emphasis reads glyphs without structure (`text(page, false)`). Measured, biology
+  book: a worker that only draws holds 32 MiB after its open (was 412, its first tile 1.6 s later).
+  The tree-walk language check yields nothing on a multi-page book anyway: PDFium's per-page tree lists other pages'
+  kids as null, so `uniformPageLanguage` bails (only single-page tagged PDFs get a language). Proof of pixel identity:
+  tagged ja/zh-Hant/zh-HK/ko/none PDFs with non-embedded Calibri + SourceHanSans, in the app, before/after.
 - Share opens, font and region work across waiters; keep priority-zero close and bounded page windows. Recovery is
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus

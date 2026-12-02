@@ -35,7 +35,7 @@ export function installPdfiumFontBridge(runtime: PdfiumRuntime, provider: FontPr
     const layout = runtime.abi.structs.systemFontInfo, pointer = runtime.malloc(layout.size);
     const callbacks: number[] = [], fonts = new Map<number, FontHandle>();
     let next = 1, totalBytes = 0, closed = false, active = false;
-    let failure: Error | undefined, language: string | undefined;
+    let failure: Error | undefined, language: string | undefined, lazy = false, languageNeeded = false;
     const missing = new Map<string, FontSpec>();
     const fail = (error: unknown) => { if (active && !failure) failure = error instanceof Error ? error : new PdfEngineError('EngineBroken', 'PDF font callback failed'); };
     const readName = (rawPointer: number): string => {
@@ -67,6 +67,9 @@ export function installPdfiumFontBridge(runtime: PdfiumRuntime, provider: FontPr
                 if (BASE14.test(family) && (charset === 0 || charset === 1 || charset === 2)) return 0;
                 const spec: FontSpec = { family, weight: Math.max(1, Math.min(1000, weight | 0)), italic: !!italic, charset: charset | 0,
                     ...(language ? { language } : {}) };
+                // PDFium keeps the face it is given for the document's life, so a face picked without the page's language
+                // could not be swapped for the right one later: nothing is mapped, and the operation runs again.
+                if (lazy && provider.dependsOnLanguage(spec)) { if (active) languageNeeded = true; return 0; }
                 const bytes = provider.request(spec);
                 if (bytes === undefined) {
                     if (active) {
@@ -116,14 +119,14 @@ export function installPdfiumFontBridge(runtime: PdfiumRuntime, provider: FontPr
         throw error;
     }
     return {
-        begin(hint) {
+        begin(hint, unchecked) {
             if (closed || active) throw new PdfEngineError('EngineBroken', 'Invalid PDF font operation scope');
-            language = hint; active = true; missing.clear(); failure = undefined;
+            language = hint; lazy = unchecked; active = true; missing.clear(); failure = undefined; languageNeeded = false;
         },
         end() {
             if (!active) throw new PdfEngineError('EngineBroken', 'Invalid PDF font operation scope');
-            active = false; language = undefined;
-            return { missing: [...missing.values()], failure };
+            active = false; language = undefined; lazy = false;
+            return { missing: [...missing.values()], failure, languageNeeded };
         },
         close() {
         if (closed) return;

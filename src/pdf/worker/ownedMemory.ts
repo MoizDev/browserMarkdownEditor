@@ -5,7 +5,7 @@ const add = (a: number, b: number): number => Math.min(MAX_SAFE, a + b);
 const amount = (value: number): number => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
 export function pdfWorkerOwnedMemory(backendHeapBytes: number, fonts: Iterable<Uint8Array>,
-    documents: Iterable<{ source: { cachedBytes: number }; raw: Map<number, RawPageText> }>): {
+    documents: Iterable<{ source: { cachedBytes: number }; raw: Map<number, { text: RawPageText }> }>): {
         heapBytes: number; fontBytes: number; blockCacheBytes: number; textBytes: number; ownedBytes: number;
     } {
     const seen = new Set<ArrayBufferLike>();
@@ -18,7 +18,7 @@ export function pdfWorkerOwnedMemory(backendHeapBytes: number, fonts: Iterable<U
     for (const font of fonts) fontBytes = add(fontBytes, backing(font));
     for (const document of documents) {
         blockCacheBytes = add(blockCacheBytes, amount(document.source.cachedBytes));
-        for (const raw of document.raw.values()) {
+        for (const { text: raw } of document.raw.values()) {
             const views: Array<ArrayBufferView | undefined> = [raw.codepoints, raw.flags, raw.loose, raw.tight, raw.origin,
                 raw.matrix, raw.fontSize, raw.object, raw.textMatrix, raw.fontAscent, raw.fontDescent,
                 raw.objects.renderMode, raw.objects.fill, raw.objects.mcid, raw.objects.font, raw.objects.sourceFontSize,

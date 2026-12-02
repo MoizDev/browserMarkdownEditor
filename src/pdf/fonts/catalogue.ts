@@ -84,3 +84,13 @@ export function resolvePdfFont(spec: FontSpec, language: string | undefined = sp
     if (region) return `${region}-${bold ? 'bold' : 'regular'}`;
     return sans;
 }
+
+// One language of each kind `languageRegion` tells apart (none, Japanese, Korean, Simplified, Traditional, Hong Kong):
+// resolvePdfFont reads the language only through that region, so a font resolving alike under all six resolves alike
+// under every language a page can carry.
+const LANGUAGE_PROBES = [undefined, 'ja', 'ko', 'zh', 'zh-hant', 'zh-hk'] as const;
+/** Whether the substitute for this non-embedded font depends on the language of the page that draws it. */
+export function pdfFontDependsOnLanguage(spec: FontSpec): boolean {
+    const first = resolvePdfFont(spec, LANGUAGE_PROBES[0]);
+    return LANGUAGE_PROBES.some(language => resolvePdfFont(spec, language) !== first);
+}

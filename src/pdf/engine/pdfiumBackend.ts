@@ -1,5 +1,5 @@
 import type { PageGeometry } from '../../platform/types';
-import { PdfEngineError, PdfFontPendingError } from './types';
+import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError } from './types';
 import type { BackendDoc, BackendEnv, BackendInfo, ByteSource, DocInfo, EngineLimits, PdfAttachmentInfo, PdfBackend, RenderJob, RenderRequest } from './types';
 import { pdfiumAttachmentInventory, readPdfiumAttachment } from './pdfium/attachments';
 import { pdfiumComplexity } from './pdfium/complexity';
@@ -22,14 +22,22 @@ import { pdfiumStructure } from './pdfium/structure';
 import { extractPdfiumText } from './pdfium/text';
 
 interface LoadedPage { handle: number; geometry: PageGeometry & { userUnit: 1 }; checked: boolean; languageChecked: boolean; footprint: number; pins: number; emphasisKey?: string }
-const PAGE_WINDOW = 12, HEAVY_PAGE_BYTES = 64 * 1024 * 1024;
+const HEAVY_PAGE_BYTES = 64 * 1024 * 1024;
 type OpenClone = (source: ByteSource, password: string | undefined, clone: boolean, language?: string) => PdfiumDocument;
 class LanguageRestart extends Error { constructor(readonly language?: string) { super('Restart PDF with page language'); } }
-const languageHints = new WeakMap<ByteSource, Map<number, string | null>>();
-function hintsFor(source: ByteSource): Map<number, string | null> {
-    let hints = languageHints.get(source);
-    if (!hints) { hints = new Map(); languageHints.set(source, hints); }
-    return hints;
+class LanguageNeeded extends Error { constructor() { super('Restart PDF checking page languages'); } }
+// A page's language matters only to the substitute of a non-embedded font that depends on it (a CJK region), and finding
+// it reads the page's structure tree, which PDFium parses WHOLE into the document at the first page asked: 1.6 s in one
+// native call and +380 MiB on the 820-page biology book, paid by every render worker at its first tile, for fonts that
+// book embeds. So a source's documents are `checked` only once a font that depends on the language has been asked for
+// (the font bridge refuses to map it while unchecked, and the operation runs again on a document that is); from then on
+// every page is checked as before. The hints are what earlier checks found, by page.
+interface SourceLanguages { checked: boolean; hints: Map<number, string | null> }
+const sourceLanguages = new WeakMap<ByteSource, SourceLanguages>();
+function languagesOf(source: ByteSource): SourceLanguages {
+    let state = sourceLanguages.get(source);
+    if (!state) { state = { checked: false, hints: new Map() }; sourceLanguages.set(source, state); }
+    return state;
 }
 
 function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean, onStructure: () => void): string | undefined {
@@ -150,7 +158,7 @@ class PdfiumDocument implements BackendDoc {
         if (anchor < 0) return;
         for (const [index, page] of this.pages) {
             const distance = Math.abs(index - anchor);
-            if (!page.pins && (distance > PAGE_WINDOW || page.footprint > HEAVY_PAGE_BYTES && distance > 1)) this.closePage(index, page);
+            if (!page.pins && (distance > PDF_PAGE_WINDOW || page.footprint > HEAVY_PAGE_BYTES && distance > 1)) this.closePage(index, page);
         }
     }
     private closePage(index: number, page: LoadedPage): void {
@@ -163,11 +171,13 @@ class PdfiumDocument implements BackendDoc {
     private destinationGeometry(index: number): PageGeometry & { userUnit: 1 } {
         return this.geometries.get(index) ?? this.load(index).geometry;
     }
+    // Unchecked, the document never maps a font whose substitute depends on the language: the font bridge's `lazy`.
+    get checksLanguage(): boolean { return languagesOf(this.source).checked; }
     restartInfo(): { source: ByteSource; password?: string; clone: boolean } {
         return { source: this.source, password: this.secret ? new TextDecoder().decode(this.secret) : undefined, clone: this.clone };
     }
     private admitLanguage(index: number, page: LoadedPage): void {
-        const hints = hintsFor(this.source);
+        const { hints } = languagesOf(this.source);
         if (!hints.has(index)) {
             const language = uniformPageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, () => { this.structureRead = true; });
             this.checkAccess(); hints.set(index, language ?? null);
@@ -177,12 +187,12 @@ class PdfiumDocument implements BackendDoc {
         if (expected !== this.language) throw new LanguageRestart(expected);
         page.languageChecked = true;
     }
-    private load(index: number, checkLanguage = false): LoadedPage {
+    private load(index: number, drawn = false): LoadedPage {
         this.ensure();
         if (!Number.isSafeInteger(index) || index < 0 || index >= this.sizes.length) throw new PdfEngineError('RangeError', 'Invalid PDF page index');
+        const { checked, hints } = languagesOf(this.source), checkLanguage = drawn && checked;
         const cached = this.pages.get(index);
         if (cached) { if (checkLanguage && !cached.languageChecked) this.admitLanguage(index, cached); this.current = index; this.trim(index); return cached; }
-        const hints = hintsFor(this.source);
         if (checkLanguage && hints.has(index) && (hints.get(index) ?? undefined) !== this.language) throw new LanguageRestart(hints.get(index) ?? undefined);
         const before = this.runtime.HEAPU8.byteLength;
         const handle = this.runtime.call('FPDF_LoadPage', this.document, index) >>> 0;
@@ -267,7 +277,7 @@ class PdfiumDocument implements BackendDoc {
         return job;
     }
     structureLoaded(): boolean { return this.structureRead; }
-    text(index: number) {
+    text(index: number, structure = true) {
         this.stopJobs();
         const page = this.load(index, true), text = this.runtime.call('FPDFText_LoadPage', page.handle) >>> 0;
         if (!text) { this.checkAccess(); throw new PdfEngineError('PageError', 'PDF text page is unavailable'); }
@@ -277,7 +287,7 @@ class PdfiumDocument implements BackendDoc {
             // never its structure, and PDFium parses a tagged book's whole structure tree into the document at the first
             // page asked: 380 MiB of the render role's 1 GiB on the 820-page biology book (1.6 s, 67 MB read), which the
             // clone paid a second time (measured: 32 → 412 MiB, then 495 → 879 MiB for the second copy).
-            if (!this.clone) {
+            if (!this.clone && structure) {
                 const structure = pdfiumStructure(this.runtime, page.handle, page.geometry, this.documentInfo.tagged, this.limits);
                 this.structureRead = true;
                 if (structure.struct) result.struct = structure.struct;
@@ -388,22 +398,35 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
     const documents = new Set<BackendDoc>();
     // A font callback can occur in any synchronous native call, including a
     // progressive-render step. Never publish its provisional result.
-    const scoped = <T,>(run: () => T, discard?: (result: T | undefined) => void, language?: string): T => {
+    const scoped = <T,>(run: () => T, discard: ((result: T | undefined) => void) | undefined, language: string | undefined, lazy: boolean): T => {
         if (closed || !bridge) throw new PdfEngineError('EngineBroken', 'PDF backend is closed');
-        bridge.begin(language);
+        bridge.begin(language, lazy);
         let result: T | undefined, error: unknown, failed = false;
         try { result = run(); } catch (cause) { failed = true; error = cause; }
         const status = bridge.end();
-        if (status.failure || status.missing.length) {
+        if (status.failure || status.languageNeeded || status.missing.length) {
             try { discard?.(result); } catch { /* preserve the font error */ }
             if (status.failure) throw status.failure;
+            // Before any font is fetched: under the page's language the substitute may be another font.
+            if (status.languageNeeded) throw new LanguageNeeded();
             throw new PdfFontPendingError(status.missing);
         }
         if (failed) throw error;
         return result as T;
     };
+    // A document is reopened from what it was opened with, read before anything closes it (a close wipes its password).
+    type Restart = ReturnType<PdfiumDocument['restartInfo']>;
+    const reopen = (info: Restart, language: string | undefined): PdfiumDocument =>
+        scoped(() => openDocument(info.source, info.password, info.clone, language), value => value?.close(), language, false);
+    // A document that maps a font depending on the language is closed (PDFium keeps what it mapped), and its source is
+    // checked from then on: the same operation runs again on a fresh document that reads each page's language first.
+    const reopenChecked = (info: Restart, language: string | undefined): PdfiumDocument => {
+        languagesOf(info.source).checked = true;
+        return reopen(info, language);
+    };
     const wrap = (initial: PdfiumDocument): BackendDoc => {
         let doc = initial;
+        const restart = initial.restartInfo();
         documents.add(doc);
         const discard = () => { documents.delete(doc); doc.close(); };
         return new Proxy(initial, {
@@ -411,33 +434,49 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
                 if (property === 'close') return discard;
                 const value: unknown = Reflect.get(doc, property, doc);
                 if (typeof value !== 'function') return value;
-                return (...args: unknown[]) => {
-                    let result: unknown;
-                    for (let attempt = 0; ; attempt++) {
+                const invoke = (args: unknown[]): unknown => {
+                    for (let restarts = 0, needed = false; ;) {
                         try {
                             const current = doc, method: unknown = Reflect.get(current, property, current);
                             if (typeof method !== 'function') throw new PdfEngineError('EngineBroken', 'PDF operation is unavailable');
-                            result = scoped(() => Reflect.apply(method, current, args) as unknown, provisional => {
+                            return scoped(() => Reflect.apply(method, current, args) as unknown, provisional => {
                                 if (property === 'openEmphasisClone' && provisional) {
                                     try { (provisional as BackendDoc).close(); } catch { /* discard both native documents */ }
                                 }
                                 discard();
-                            }, current.language);
-                            break;
+                            }, current.language, !current.checksLanguage);
                         } catch (error) {
-                            if (!(error instanceof LanguageRestart) || attempt >= 2) throw error;
-                            const info = doc.restartInfo();
-                            discard();
-                            doc = scoped(() => openDocument(info.source, info.password, info.clone, error.language), value => value?.close(), error.language);
-                            documents.add(doc);
+                            if (error instanceof LanguageNeeded && !needed) {
+                                needed = true;
+                                const language = doc.language;
+                                discard(); doc = reopenChecked(restart, language); documents.add(doc);
+                                continue;
+                            }
+                            if (!(error instanceof LanguageRestart) || restarts++ >= 2) throw error;
+                            discard(); doc = reopen(restart, error.language); documents.add(doc);
                         }
                     }
+                };
+                return (...args: unknown[]) => {
+                    const result = invoke(args);
                     if (property === 'openEmphasisClone') return wrap(result as PdfiumDocument);
                     if (property !== 'render' && property !== 'emphasisStroked') return result;
-                    const job = result as RenderJob, language = doc.language;
+                    // A step can map a font too (a fallback for a glyph the page's font lacks): one that depends on the
+                    // language closes the document, and the job starts over on its checked replacement.
+                    let job = result as RenderJob, language = doc.language, lazy = !doc.checksLanguage, restarted = false;
+                    const step = (budget: number): 'more' | 'done' => {
+                        try { return scoped(() => job.step(budget), discard, language, lazy); }
+                        catch (error) {
+                            if (!(error instanceof LanguageNeeded) || restarted) throw error;
+                            restarted = true;
+                            discard(); doc = reopenChecked(restart, language); documents.add(doc);
+                            job = invoke(args) as RenderJob; language = doc.language; lazy = false;
+                            return 'more';
+                        }
+                    };
                     return {
-                        step: (budget: number) => scoped(() => job.step(budget), discard, language),
-                        result: () => scoped(() => job.result(), discard, language),
+                        step,
+                        result: () => scoped(() => job.result(), discard, language, lazy),
                         abort: () => job.abort(),
                     } satisfies RenderJob;
                 };
@@ -481,7 +520,13 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
             } catch (error) { closed = true; runtime.dispose(); throw error; }
         },
         open(source: ByteSource, openOptions: { password?: string }) {
-            return wrap(scoped(() => openDocument(source, openOptions.password, false), doc => doc?.close()));
+            const opened = (lazy: boolean) => scoped(() => openDocument(source, openOptions.password, false), doc => doc?.close(), undefined, lazy);
+            try { return wrap(opened(!languagesOf(source).checked)); }
+            catch (error) {
+                if (!(error instanceof LanguageNeeded)) throw error;
+                languagesOf(source).checked = true;
+                return wrap(opened(false));
+            }
         },
         heapBytes() { return closed ? 0 : runtime.HEAPU8.byteLength; },
         aborted: () => runtime.aborted,

@@ -38,9 +38,16 @@ export const WRITER_ENGINE_LIMITS: Readonly<EngineLimits> = Object.freeze({
     ...RENDER_ENGINE_LIMITS, maxHeapBytes: 3.5 * 1024 * 1024 * 1024,
 });
 
+// How far from the page a worker last loaded it keeps other pages loaded (each holds its parsed content and decoded
+// images until closed). A render worker gets the pages a scroll brings, a few at a time and in order, so three either
+// side covers what it is drawing and the next page's tiles; twelve held ~70 MB more per worker over 100 pages of the
+// 820-page biology book (Node harness: 239 vs 166 MB with a window of 2).
+export const PDF_PAGE_WINDOW = 3;
 export interface FontSpec { family: string; weight: number; italic: boolean; charset?: number; readonly language?: string }
 export interface FontProvider {
     request(spec: FontSpec): Uint8Array | undefined;
+    /** Whether the font chosen for this spec depends on the drawing page's language (`spec.language`). */
+    dependsOnLanguage(spec: FontSpec): boolean;
 }
 export interface BackendEnv {
     wasm?: WebAssembly.Module;
@@ -128,7 +135,8 @@ export interface BackendDoc {
     complexity(index: number): PageComplexity;
     imageRegions(index: number): PdfiumJbig2Regions;
     render(request: RenderRequest): RenderJob;
-    text(index: number): RawPageText;
+    /** `structure: false` leaves out the page's structure (its tags), and so never reads the document's structure tree. */
+    text(index: number, structure?: boolean): RawPageText;
     links(index: number): RawPdfLink[];
     outline(limits: { maxDepth: number; maxNodes: number }): RawOutlineNode[];
     attachments(): PdfAttachmentInfo[];

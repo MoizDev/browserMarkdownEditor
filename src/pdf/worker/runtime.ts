@@ -1,7 +1,7 @@
 import { serve } from '../../platform/workers/serve';
 import type { WorkerContext } from '../../platform/workers/serve';
-import { PdfEngineError, PdfFontPendingError } from '../engine/types';
-import { PDF_FONT_CATALOGUE, resolvePdfFont } from '../fonts/catalogue';
+import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError } from '../engine/types';
+import { PDF_FONT_CATALOGUE, pdfFontDependsOnLanguage, resolvePdfFont } from '../fonts/catalogue';
 import type { PdfFontId } from '../fonts/catalogue';
 import type { BackendDoc, PdfBackend, RawPageText } from '../engine/types';
 import { loadPdfiumBackend } from '../engine/pdfiumBackend';
@@ -23,7 +23,7 @@ import type { PdfInkInspector } from '../writing/inkInspection';
 import type { PdfInkInspection } from '../writing/inkInspection.types';
 import { Sha256 } from '../../utils/sha256';
 
-type OpenDoc = { doc: BackendDoc; source: PdfBlobSource; sourceBlob: Blob; raw: Map<number, RawPageText>; clone?: BackendDoc;
+type OpenDoc = { doc: BackendDoc; source: PdfBlobSource; sourceBlob: Blob; raw: Map<number, { text: RawPageText; structure: boolean }>; clone?: BackendDoc;
     geometry: Map<number, string>; loaded: Map<number, number>; password?: string; needsReopen: boolean; structureRead?: boolean; cloneRead?: boolean };
 const bad = (name: 'EngineBroken' | 'RangeError' | 'NotFoundError', message: string) => new PdfEngineError(name, message);
 const record = (value: unknown): Record<string, unknown> => {
@@ -130,13 +130,15 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
         if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value >= item.doc.pageCount()) throw bad('RangeError', 'Invalid PDF page');
         return value;
     };
-    const rawPage = (item: OpenDoc, page: number): RawPageText => {
+    // Word emphasis reads a page's glyphs, never its tags: read with its structure, a render worker drawing emphasised
+    // tiles parsed the whole structure tree of a tagged book (+380 MiB, 1.6 s on the 820-page biology book).
+    const rawPage = (item: OpenDoc, page: number, structure: boolean): RawPageText => {
         let raw = item.raw.get(page);
         if (raw) item.raw.delete(page);
-        else raw = item.doc.text(page);
+        if (!raw || structure && !raw.structure) raw = { text: item.doc.text(page, structure), structure };
         item.raw.set(page, raw);
         while (item.raw.size > 4) item.raw.delete(item.raw.keys().next().value!);
-        return raw;
+        return raw.text;
     };
     const verifyClone = (plain: RawPageText, clone: RawPageText): void => {
         const arrays: Array<[ArrayLike<number>, ArrayLike<number>]> = [
@@ -166,7 +168,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             }
         }
         item.loaded.set(page, Math.max(item.loaded.get(page) ?? 0, (backend?.heapBytes() ?? before) - before));
-        for (const [index, bytes] of item.loaded) if (Math.abs(index - page) > (bytes > 64 * 1024 * 1024 ? 1 : 12)) {
+        for (const [index, bytes] of item.loaded) if (Math.abs(index - page) > (bytes > 64 * 1024 * 1024 ? 1 : PDF_PAGE_WINDOW)) {
             item.raw.delete(index); item.doc.releasePage(index); item.clone?.releasePage(index); item.loaded.delete(index);
         }
         return result;
@@ -218,7 +220,8 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 }
                 backend = await loadPdfiumBackend({ wasm, glueUrl: binding.glueUrl, abi: binding.abi, role: args.role,
                     buildId: args.buildId, artifactSha256: args.artifactSha256 });
-                const info = backend.init({ wasm, assetBase: args.assetBase, limits: args.limits, fonts: { request: spec => { const id = resolvePdfFont(spec); return id ? fonts.get(id) : undefined; } } });
+                const info = backend.init({ wasm, assetBase: args.assetBase, limits: args.limits, fonts: { request: spec => { const id = resolvePdfFont(spec); return id ? fonts.get(id) : undefined; },
+                    dependsOnLanguage: pdfFontDependsOnLanguage } });
                 initBytes = baselineBytes = backend.heapBytes();
                 return { ...info, initMs: performance.now() - started, heapBytes: backend.heapBytes() };
             }),
@@ -247,7 +250,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 const { args, key, item } = lookup(value), page = pageNumber(args.page, item), info = item.doc.info();
                 if (info.encrypted && (info.permissions === null || (info.permissions & 16) === 0)) throw new PdfEngineError('NotSupported', 'PDF text extraction is not permitted');
                 if (args.detail !== 'text' && args.detail !== 'model' && args.detail !== 'select') throw bad('RangeError', 'Invalid PDF text detail');
-                return buildWorkerPageText(rawPage(item, page), geometry(key, item, page, ctx), { docKey: key, page, detail: args.detail }, ctx);
+                return buildWorkerPageText(rawPage(item, page, true), geometry(key, item, page, ctx), { docKey: key, page, detail: args.detail }, ctx);
             }),
             'page.tile': serial(async (value, ctx) => {
                 const { args, key, item } = lookup(value), page = pageNumber(args.page, item), request = args as unknown as PageTileArgs;
@@ -259,7 +262,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 const off = await runPdfRenderJob(item.doc.render(req), bounds, hooks);
                 let pixels = off.pixels, emphasisResult: { eligibleGlyphs: number; changedPixels: number } | undefined;
                 if (request.variant === 'emphasis') {
-                    const raw = rawPage(item, page);
+                    const raw = rawPage(item, page, false);
                     const plan = buildEmphasisPlan(raw, { locale: request.emphasis.locale ?? 'en', deviceScale: request.scale });
                     let changedPixels = 0;
                     if (plan.eligibleGlyphs) {
@@ -288,7 +291,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 const g = geometry(key, item, page, ctx);
                 const planned = planEmphasisProbeGeometry(g.width, g.height, Math.max(1, Math.min(args.maxPixels, 1_000_000)), binding.engine.limits.maxTileEdge - 2);
                 if (!planned.ok) throw new PdfEngineError(planned.error.name, planned.error.message);
-                const p = planned.geometry, raw = rawPage(item, page);
+                const p = planned.geometry, raw = rawPage(item, page, false);
                 const plan = buildEmphasisPlan(raw, { locale: typeof args.locale === 'string' ? args.locale : 'en', deviceScale: p.scale });
                 const probe = { ...p, rendered: plan.eligibleGlyphs > 0 };
                 if (!plan.eligibleGlyphs) return { complete: true, candidates: plan.candidates, eligibleGlyphs: 0, changedPixels: 0,

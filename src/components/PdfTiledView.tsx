@@ -18,6 +18,7 @@ import type { PdfMirrorPixels, PdfSessionMirrors } from '../pdf/layer/tileMirror
 import { pdfMirrorCoverage } from '../pdf/layer/coverage';
 import { PdfLinkOverlay } from '../pdf/overlay/links';
 import { getPdfFontEpoch, subscribePdfFontEpoch } from '../pdf/fonts/profiles';
+import { pdfEmphasisMotion } from '../pdf/emphasis/motion';
 import { pdfMirrorRevision } from '../pdf/session/versionOwner';
 import type { PdfVersionTransitionOwner } from '../pdf/session/versionOwner';
 import type { PdfVersionBridge } from '../pdf/layer/versionBridge';
@@ -672,7 +673,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             })
                 .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
         }
-        pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? first : -1, active.current.isVisible, !settled);
+        pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? first : -1, active.current.isVisible, pdfEmphasisMotion(view, settled));
         for (const index of loadedLinks.current) if (!visible.has(index)) { links.current?.removePage(index); loadedLinks.current.delete(index); }
         for (const [index, task] of linkTasks.current) if (!visible.has(index)) { task.abort(); linkTasks.current.delete(index); }
         thumbsRef.current?.setPaused(!settled);

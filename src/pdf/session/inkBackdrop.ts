@@ -1,11 +1,13 @@
 import { fitWidthZ, pageAt, pageStack } from '../../platform/render';
-import type { Rect, RenderToken, ViewState } from '../../platform/render';
+import type { Camera, Rect, RenderToken, ViewState } from '../../platform/render';
 import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capture';
 import type { CompositorBackend } from '../../platform/render/compositor.types';
 import type { MemoryAllocator } from '../../platform/render/memoryGovernor';
 import { awaitSessionDisposals, getSessionIdentity } from '../../utils/sessionIdentity';
 import { assertPdfCaptureAllowed, assertPdfRenderAllowed, tiledPdfCapabilities } from '../../utils/pdfCapabilities';
 import { getPdfFontEpoch, pdfVariantRevision, subscribePdfFontEpoch } from '../fonts/profiles';
+import type { PdfEmphasisMotion } from '../emphasis/controller';
+import { pdfEmphasisMotion } from '../emphasis/motion';
 import { pdfMirrorRevision, pdfVersionTransitionOwner } from './versionOwner';
 import type { PdfVersionBridge } from '../layer/versionBridge';
 import { pdfPageLayerDefinition } from '../layer/definition';
@@ -22,7 +24,7 @@ import { pdfSessionCapturer } from './sessionCapture';
 import { retainPdfFocus } from './startup';
 import type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
 export type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
-interface ViewLease { visible: boolean; focused: boolean; enabled: boolean; moving: boolean; pages: number[]; focusPage: number }
+interface ViewLease { visible: boolean; focused: boolean; enabled: boolean; motion: PdfEmphasisMotion; pages: number[]; focusPage: number }
 interface Owner {
     token: RenderToken;
     fingerprint: string;
@@ -40,6 +42,8 @@ const currentToken = (token: RenderToken) => {
     const identity = getSessionIdentity(token.documentId);
     return !!identity && identity.serial === token.session && identity.bytesGeneration === token.bytesGeneration;
 };
+// What a resting view waits for before it is treated as at rest, when its tiles never all land at full quality (memory).
+const REST_WAIT_MS = 400;
 const sharpOn = (tiles: ReturnType<ReturnType<typeof pdfPageLayerDefinition>['current']>, view: ViewState, backend: CompositorBackend) => {
     const coverage = tiles?.coverage(view, backend !== 'canvas2d');
     return !!coverage?.complete && coverage.sharp;
@@ -120,16 +124,27 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const bridge = await waitFor(retained.adoption, options.signal);
     if (!options.isCurrent() || !retained.session.isCurrent() || options.signal?.aborted) throw stale();
     const capturer = pdfSessionCapturer(retained.session, stack), focus = retainPdfFocus(token.documentId);
-    const lease: ViewLease = { visible: options.isVisible(), focused: options.isFocused(), enabled: options.emphasisEnabled(), moving: false, pages: [], focusPage: -1 };
+    const lease: ViewLease = { visible: options.isVisible(), focused: options.isFocused(), enabled: options.emphasisEnabled(), motion: 'rest', pages: [], focusPage: -1 };
     retained.views.add(lease);
     let disposed = false, updating = false;
     let latestView: ViewState | null = null;
     let presentedOn: CompositorBackend | undefined;
     // Annotate draws Word emphasis like Original, so its header toggle follows the same per-page verdict: without it the
     // toggle stayed disabled ("Checking original PDF text…") over a page drawn emphasized, and could not turn it off.
+    // It follows the page the view RESTS on, as Original's does, and a frame that is not moving rests only once its own
+    // tiles have landed (a sharp present: `notePresentation`) or REST_WAIT_MS has passed: the first wheel event of a swipe
+    // moves more than half the view, which the camera frames as a jump of a resting view, and taken as rest it reported the
+    // page jumped to, which nothing had checked ("Checking word emphasis…", the header's button disabled for the whole
+    // five-swipe scroll, 4.8 s), and started a probe the swipe then cancelled.
     let reported = '';
+    let restTimer: ReturnType<typeof setTimeout> | undefined, lastCamera: Readonly<Camera> | undefined;
+    const rest = () => {
+        if (restTimer) { clearTimeout(restTimer); restTimer = undefined; }
+        if (disposed || lease.motion === 'rest' || !latestView || latestView.moving) return;
+        lease.motion = 'rest'; sync(); reportEmphasis();
+    };
     const reportEmphasis = () => {
-        if (disposed || !lease.visible || lease.focusPage < 0 || !options.onEmphasis) return;
+        if (disposed || !lease.visible || lease.motion !== 'rest' || lease.focusPage < 0 || !options.onEmphasis) return;
         const capability = emphasis.capability(lease.focusPage);
         const availability = capability.kind === 'active' ? { kind: 'toggle' as const }
             : { kind: 'inactive' as const, reason: capability.reason ?? 'Word emphasis is unavailable on this page.' };
@@ -143,7 +158,8 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         emphasis.setEnabled(views.some(view => view.enabled));
         const pages = [...new Set(views.flatMap(view => view.pages))];
         const focused = views.find(view => view.focused)?.focusPage ?? views[0]?.focusPage ?? -1;
-        emphasis.setVisiblePages(pages, focused, views.length > 0, views.some(view => view.moving));
+        emphasis.setVisiblePages(pages, focused, views.length > 0, views.some(view => view.motion === 'passing') ? 'passing'
+            : views.some(view => view.motion === 'drawing') ? 'drawing' : 'rest');
     };
     focus.setFocused(lease.visible && lease.focused);
     sync();
@@ -161,7 +177,13 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         const top = view.camera.y, bottom = top + view.viewport.height / view.camera.z;
         const pages: number[] = [];
         for (let page = Math.max(0, pageAt(stack, top)); page < stack.rects.length && stack.rects[page].y < bottom; page++) pages.push(page);
-        lease.pages = pages; lease.focusPage = pages[0] ?? -1; lease.moving = view.moving;
+        lease.pages = pages; lease.focusPage = pages[0] ?? -1;
+        const camera = view.camera, jumped = !lastCamera || lastCamera.x !== camera.x || lastCamera.y !== camera.y || lastCamera.z !== camera.z;
+        lastCamera = camera;
+        if (view.moving) {
+            if (restTimer) { clearTimeout(restTimer); restTimer = undefined; }
+            lease.motion = pdfEmphasisMotion(view, true);
+        } else if (jumped || lease.motion !== 'rest') { lease.motion = 'drawing'; restTimer ??= setTimeout(rest, REST_WAIT_MS); }
         focus.setFocused(lease.visible && lease.focused); sync(); reportEmphasis();
         return { token, source: 'original', variant: lease.enabled ? 'emphasis' : 'plain',
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
@@ -185,7 +207,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const setVisible = (visible: boolean, focused = false) => {
         if (disposed) return;
         lease.visible = visible; lease.focused = visible && focused;
-        if (!visible) { lease.pages = []; lease.focusPage = -1; lease.moving = false; }
+        if (!visible) { lease.pages = []; lease.focusPage = -1; lease.motion = 'rest'; }
         focus.setFocused(lease.visible && lease.focused);
         sync(); observeTransition();
         if (!visible) layer.current()?.hide();
@@ -263,6 +285,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         fontEpoch: () => getPdfFontEpoch(pdf.docKey),
         notePresentation(backend) {
             presentedOn = backend;
+            if (lease.motion === 'drawing' && latestView && !latestView.moving && sharpOn(layer.current(), latestView, backend)) rest();
             if (!updating || !latestView || !isCurrent() || !lease.visible || !options.isVisible()) return;
             if (!sharpOn(layer.current(), latestView, backend)) return;
             updating = false; options.onUpdating?.(false);
@@ -276,7 +299,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             return captureRegion(stack.rects[page], maxSide, signal);
         } }, dispose() {
             if (disposed) return;
-            disposed = true; unsubscribeTransition?.(); unsubscribeFont(); unsubscribeEmphasis(); focus.dispose();
+            disposed = true; if (restTimer) clearTimeout(restTimer); unsubscribeTransition?.(); unsubscribeFont(); unsubscribeEmphasis(); focus.dispose();
             layer.current()?.hide(); retained.views.delete(lease); sync();
         } };
 }

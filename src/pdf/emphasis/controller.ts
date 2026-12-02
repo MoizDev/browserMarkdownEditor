@@ -7,10 +7,14 @@ import type { EmphasisSpec, PageProbeResult } from './types';
 export type PdfEmphasisCapability = { kind: 'active' | 'inactive' | 'unavailable' | 'unknown'; reason?: string };
 export type PdfEmphasisVariant = { variant: 'plain'; profileKey: 'plain' } |
     { variant: 'emphasis'; profileKey: string; emphasis: EmphasisSpec };
+/** How a view holds its pages (`pdfEmphasisMotion`, `./motion`). */
+export type PdfEmphasisMotion = 'passing' | 'drawing' | 'rest';
+
 export interface PdfEmphasisController {
-    /** `moving`: the pages only pass the view (a fling crosses dozens), or the view has stopped but its own tiles are still
-     *  drawing; they are remembered for `capability`, and nothing is probed until a call without it. */
-    setVisiblePages(pages: readonly number[], focusedPage: number, visible: boolean, moving?: boolean): void;
+    /** Pages `passing` the view are remembered for `capability` and never probed. With Word emphasis off only the page the
+     *  view RESTS on is probed (for the toggle); on, the probe decides how a page is drawn, so the pages are probed while
+     *  the view draws them too. */
+    setVisiblePages(pages: readonly number[], focusedPage: number, visible: boolean, motion?: PdfEmphasisMotion): void;
     setEnabled(enabled: boolean): void;
     variant(page: number): PdfEmphasisVariant;
     capability(page: number): PdfEmphasisCapability;
@@ -36,7 +40,8 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         strokeEm: EMPHASIS_STROKE_EM, locale });
     const listeners = new Set<() => void>(), verdicts = new Map<number, Verdict>();
     let epoch = getPdfFontEpoch(document.docKey), enabled = false, visible = false, disposed = false;
-    let pages: number[] = [], scheduled: number[] = [], focused = -1, flight: Flight | undefined, revision = 0, moving = false;
+    let pages: number[] = [], scheduled: number[] = [], focused = -1, flight: Flight | undefined, revision = 0;
+    let motion: PdfEmphasisMotion = 'rest';
     const canCopy = () => !document.info.encrypted || (document.info.permissions !== null &&
         Number.isSafeInteger(document.info.permissions) && (document.info.permissions & 16) !== 0);
     const validPage = (page: number) => Number.isSafeInteger(page) && page >= 0 && page < document.info.pageCount;
@@ -63,8 +68,12 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
             (scheduled.includes(focused) && focused !== flight.page && !verdicts.has(focused)))) cancel();
         if (flight) document.reprioritise(flight.promise, priority(flight.page));
     };
+    // On, the probe decides how a page is drawn, so a page the view draws is probed: probed only at rest, every page a
+    // reading-pace scroll brought in (OpenStax Biology 2e, 3 pages in 7.5 s) stayed plain while it scrolled in, and after
+    // a 4-page fling the page turned bold 0.5-0.6 s after the stop (now emphasized in the first picture, 0.16 s after it).
+    const probing = () => motion === 'rest' || enabled && motion === 'drawing';
     const pump = () => {
-        if (disposed || document.closed || !visible || moving || !canCopy() || flight) return;
+        if (disposed || document.closed || !visible || !probing() || !canCopy() || flight) return;
         const ordered = scheduled.includes(focused) ? [focused, ...scheduled.filter(page => page !== focused)] : scheduled;
         const page = ordered.find(item => !verdicts.has(item));
         if (page === undefined) return;
@@ -94,18 +103,18 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         epoch = next; cancel(); verdicts.clear(); notify(); pump();
     });
     return {
-        setVisiblePages(next, focusedPage, isVisible, isMoving = false) {
+        setVisiblePages(next, focusedPage, isVisible, nextMotion = 'rest') {
             if (disposed) return;
             if (!Array.isArray(next) || next.length > document.info.pageCount || next.some(page => !validPage(page)) ||
                 !Number.isSafeInteger(focusedPage) || focusedPage < -1 || focusedPage >= document.info.pageCount || typeof isVisible !== 'boolean' ||
-                typeof isMoving !== 'boolean') {
+                (nextMotion !== 'passing' && nextMotion !== 'drawing' && nextMotion !== 'rest')) {
                 throw new RangeError('Invalid PDF emphasis visibility');
             }
             const unique = [...new Set(next)];
-            const rests = moving && !isMoving;
-            moving = isMoving;
+            const could = probing();
+            motion = nextMotion;
             if (focused === focusedPage && visible === isVisible && pages.length === unique.length &&
-                pages.every((page, index) => page === unique[index])) { if (rests) pump(); return; }
+                pages.every((page, index) => page === unique[index])) { if (!could && probing()) pump(); return; }
             const wasVisible = visible;
             pages = unique; focused = focusedPage; visible = isVisible;
             reschedule();

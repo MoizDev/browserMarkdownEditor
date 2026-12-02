@@ -75,6 +75,10 @@ interface MirrorJob {
     stage: 'upload' | 'colour' | 'copy';
     colour: ColourGroup2d | null;
     timer: ReturnType<typeof setTimeout> | null;
+    /** The entries the upload stage drew into `buffer`, which stops at the frame's upload allowance: what the copy shows. */
+    drawn: ReadonlySet<string>;
+    /** Whether this job's picture was published: it is on screen, and copying it again would only repeat it. */
+    shown: boolean;
 }
 interface ColourJob {
     readonly key: string;
@@ -439,8 +443,12 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
 
     encode(frame: ScheduledFrame, changed: boolean): ScheduledEncoding | null {
         this.check();
+        // The scheduler's 'presentation-deferred' is the job's own frame too: it re-asks for a frame the pane did not present, which
+        // with session mirrors is every frame of a job (the pane's encoding submits nothing). Counted as a change, every job was
+        // superseded by its own frames and a resting inverted PDF repainted forever (measured, canvas2d DPR 2: a new job every
+        // 14 frames, 7,500 frames in two minutes at rest).
         const continuation = !!this.job && this.job.stage !== 'composited' && frame.reasons.length > 0
-            && frame.reasons.every(reason => reason.startsWith('2d-')) && !this.documentWork;
+            && frame.reasons.every(reason => reason.startsWith('2d-') || reason === 'presentation-deferred') && !this.documentWork;
         if (changed && !continuation) this.drawn++;
         this.lastFrame = frame;
         const snapshot = this.scene;
@@ -554,7 +562,8 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         if (this.mirrorJob?.key !== key) this.cancelMirror();
         const buffer = back ? this.requested('mirror', back.canvas.width, back.canvas.height, true) : null;
         if (!buffer) this.options.invalidate('2d-mirror-buffer');
-        if (buffer && !this.mirrorJob) this.mirrorJob = { key, token: frame.budget.token, buffer, stage: 'upload', colour: null, timer: null };
+        if (buffer && !this.mirrorJob) this.mirrorJob = { key, token: frame.budget.token, buffer, stage: 'upload', colour: null, timer: null,
+            drawn: new Set(), shown: false };
         const job = this.mirrorJob;
         const selected: { entry: BorrowedMirror<T>; quad: NonNullable<ReturnType<Compositor2DOptions<T>['mirrorQuad']>> }[] = [];
         if (job?.stage === 'upload') for (const entry of frame.entries) {
@@ -589,19 +598,30 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
                         }
                         const actual = this.options.mirrorCoverage(frame.view, drawn);
                         if (!actual.complete) { this.options.invalidate('2d-mirror-upload-deferred'); return noMirror; }
+                        job.drawn = new Set(drawn.map(item => item.entry.id));
                         if (this.appearance.inverted) {
                             job.colour = createColourGroup2d(job.buffer.native, { x: 0, y: 0, width: job.buffer.canvas.width, height: job.buffer.canvas.height });
                             job.stage = 'colour'; this.scheduleMirrorColour(job); return noMirror;
                         }
                         job.stage = 'copy';
                     }
-                    if (job.stage !== 'copy' || !this.metrics) return noMirror;
+                    if (job.stage !== 'copy' || job.shown || !this.metrics) return noMirror;
+                    // An inversion job this frame's encode started (after the prepare above let the mirror run) draws the current
+                    // picture: the mirror only stands in while none runs. Cancelled here, the job restarted in every frame and the
+                    // mirror's picture was what stayed (measured, canvas2d inverted, DPR 2: 17 frames of jobs cancelled at their
+                    // first band, then the mirror's half-uploaded copy on screen for good).
+                    if (this.job && this.job.stage !== 'composited') return noMirror;
                     const current = this.lastFrame;
                     const scene = this.scene;
                     if (!current || current.frameId !== frame.budget.frameId || !scene) return noMirror;
+                    // What the buffer holds, never every entry borrowed: the upload stops at the frame's allowance, previews first,
+                    // so the copy can be previews with a few sharp tiles over them. Judged on all entries, that patchwork was
+                    // reported sharp and no frame ever replaced it (canvas2d inverted, DPR 2: blurred text for good, audit sharp).
+                    const actual = this.options.mirrorCoverage(frame.view, frame.entries.filter(item => job.drawn.has(item.entry.id)));
+                    if (!actual.complete) return noMirror;
                     this.activeKey = `mirror:${key}`;
                     this.beginSources(this.key(scene, current)); this.missing = false;
-                    // A partially or fully assembled inversion job also owns back's pixels.
+                    // A composited inversion job also owns back's pixels.
                     this.cancelJob();
                     opaque(back.native, this.appearance);
                     if (__BME_BENCH__ && benchmarkDomain && this.scene && this.lastFrame) benchmarkCanvas?.managers.get(this)?.begin(back.native,
@@ -613,9 +633,12 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
                     if (chrome.some(layer => !layer.coverage(current, this.backend).complete)) return noMirror;
                     this.paintBindings(chrome, back, scene, current);
                     if (this.missing) { this.options.invalidate('2d-mirror-copy-prepare'); return noMirror; }
-                    const actual = this.options.mirrorCoverage(frame.view, frame.entries);
-                    if (!actual.complete || !this.publish(back, this.metrics)) return noMirror;
+                    if (!this.publish(back, this.metrics)) return noMirror;
                     this.presentedKey = '';
+                    job.shown = true;
+                    // The layers' own picture follows a stand-in: they count their last prepared picture as presented and ask for
+                    // no frame of their own.
+                    if (!actual.sharp || actual.staleVersion) this.options.invalidate('2d-mirror-stand-in');
                     this.retained = new Set(this.pendingSources); this.retainedCrops = new Set(this.pendingCrops); this.pruneSources();
                     return { presented: true, complete: true, sharp: actual.sharp && !actual.staleVersion, staleVersion: actual.staleVersion, usedMirror: true,
                         ...(__BME_BENCH__ ? { commitObservation: () => {

@@ -153,7 +153,11 @@ draws differently because a GPU exists.
 - `encode`/`submit` may return null: never acknowledge a present or advance overlays without a complete current
   frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d's inverted picture is drawn band by band
   over several frames, so its composite names that frame per layer (`PresentedLayerRevision.token`), and that job's own
-  `2d-*` continuation frames never supersede it (`compositor2d.ts` `encode`). Budget deferrals requeue; external waits wake on completion or a real deadline, never by polling frames.
+  continuation frames (`2d-*` and the scheduler's `presentation-deferred`) never supersede it (`compositor2d.ts` `encode`).
+  canvas2d's session-mirror picture (`prepareMirror`) only stands in: never while an inversion job runs (checked again at
+  submit, after `encode` may have started one), `sharp` judged on the entries its upload actually drew (it stops at the
+  frame's allowance), and a stand-in it shows asks for the layers' own picture next. Otherwise an inverted DPR 2 page stayed
+  a blurred patchwork for good while the audit called it sharp. Budget deferrals requeue; external waits wake on completion or a real deadline, never by polling frames.
 - **Motion is the camera's.** `ViewState.moving` is true while the host or scheduler says so (`isInteracting`, a fling, a
   glide, a zoom animation) OR the camera itself changed in two frames within `CAMERA_MOTION_WINDOW_MS` (100 ms), or in one
   step under half a viewport (`CameraController.beginFrame`); a larger single change (End, a page jump, a zoom key) is a

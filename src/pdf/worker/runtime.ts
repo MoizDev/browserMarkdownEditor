@@ -1,7 +1,7 @@
 import { serve } from '../../platform/workers/serve';
 import type { WorkerContext } from '../../platform/workers/serve';
-import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError } from '../engine/types';
-import { PDF_FONT_CATALOGUE, pdfFontDependsOnLanguage, resolvePdfFont } from '../fonts/catalogue';
+import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError, PdfLanguagePendingError } from '../engine/types';
+import { PDF_FONT_CATALOGUE, pdfFontDependsOnLanguage, pdfFontLanguage, resolvePdfFont } from '../fonts/catalogue';
 import type { PdfFontId } from '../fonts/catalogue';
 import type { BackendDoc, PdfBackend, RawPageText } from '../engine/types';
 import { loadPdfiumBackend } from '../engine/pdfiumBackend';
@@ -69,7 +69,17 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
         (value: unknown, context: WorkerContext) => {
             const next = chain.then(async () => {
                 if (closed || context.cancelled) throw new DOMException('Cancelled', 'AbortError');
-                try { return await fn(value, context); }
+                try {
+                    // A page's language may need the document's own, read here off the native chain's synchronous calls
+                    // (its cross-reference may be compressed); the operation then runs again, finding it known.
+                    for (let reads = 0; ; reads++) {
+                        try { return await fn(value, context); }
+                        catch (error) {
+                            if (!(error instanceof PdfLanguagePendingError) || reads >= 2 || closed || context.cancelled) throw error;
+                            await error.read();
+                        }
+                    }
+                }
                 catch (error) {
                     // Once the instance is dead, whatever surfaced (a heap view, a tile check, a font teardown, an
                     // abort) is that death: the reply must say so, or the client keeps this worker and its dead engine.
@@ -222,7 +232,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 backend = await loadPdfiumBackend({ wasm, glueUrl: binding.glueUrl, abi: binding.abi, role: args.role,
                     buildId: args.buildId, artifactSha256: args.artifactSha256 });
                 const info = backend.init({ wasm, assetBase: args.assetBase, limits: args.limits, fonts: { request: spec => { const id = resolvePdfFont(spec); return id ? fonts.get(id) : undefined; },
-                    dependsOnLanguage: pdfFontDependsOnLanguage } });
+                    dependsOnLanguage: pdfFontDependsOnLanguage, languageKey: pdfFontLanguage } });
                 initBytes = baselineBytes = backend.heapBytes();
                 return { ...info, initMs: performance.now() - started, heapBytes: backend.heapBytes() };
             }),

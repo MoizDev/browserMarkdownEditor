@@ -48,6 +48,8 @@ export interface FontProvider {
     request(spec: FontSpec): Uint8Array | undefined;
     /** Whether the font chosen for this spec depends on the drawing page's language (`spec.language`). */
     dependsOnLanguage(spec: FontSpec): boolean;
+    /** The language standing for every language whose substitutes are all the same as `language`'s (undefined: as with none). */
+    languageKey(language: string): string | undefined;
 }
 export interface BackendEnv {
     wasm?: WebAssembly.Module;
@@ -170,4 +172,9 @@ export class PdfEngineError extends Error {
 
 export class PdfFontPendingError extends PdfEngineError {
     constructor(readonly specs: readonly FontSpec[]) { super('FontPending', 'PDF fonts are pending; reopen the document after supplying them'); }
+}
+/** A page's language needs the document's own (its catalog's /Lang), which is read asynchronously: the worker awaits
+ * `read()` and runs the operation again. It never leaves the worker. */
+export class PdfLanguagePendingError extends PdfEngineError {
+    constructor(readonly read: () => Promise<void>) { super('NotSupported', 'The language of this PDF could not be read'); }
 }

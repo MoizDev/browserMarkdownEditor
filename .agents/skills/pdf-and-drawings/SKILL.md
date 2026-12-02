@@ -54,9 +54,14 @@ come back to either.
   once the font bridge is asked for such a font: unchecked, it maps none and the operation reruns on a checked document
   (`LanguageNeeded`, also mid-render). Emphasis reads glyphs without structure (`text(page, false)`). Measured, biology
   book: a worker that only draws holds 32 MiB after its open (was 412, its first tile 1.6 s later).
-  The tree-walk language check yields nothing on a multi-page book anyway: PDFium's per-page tree lists other pages'
-  kids as null, so `uniformPageLanguage` bails (only single-page tagged PDFs get a language). Proof of pixel identity:
-  tagged ja/zh-Hant/zh-HK/ko/none PDFs with non-embedded Calibri + SourceHanSans, in the app, before/after.
+  A checked page's language (`pageLanguage`) is that of its text in NON-embedded fonts only: each such text object's
+  marked-content id, up PDFium's per-page tree to the nearest /Lang (its kids on other pages are empty entries: skip
+  them; reading them as damage once gave no multi-page book a language), else the catalog's /Lang (`catalogLanguage.ts`,
+  read once per source, off the native chain: `PdfLanguagePendingError`, which the worker awaits and reruns). Languages
+  compare by the region they pick (`pdfFontLanguage`: `ja` = `ja-JP`); only two regions conflict (English words or
+  untagged text follow the page's one region); a page with no such text (`ANY_LANGUAGE`) restarts nothing. The bridge
+  names each face by family AND payload (`fontBridge.ts`): PDFium caches faces by that name while any document on the
+  worker uses them, so a family's first substitute stuck to every later document.
 - **Routing** (`pool.ts` `pick`): text and side work (`TEXT_OPS`: text, find, links, probes, outline, attachments,
   Annotate's inspections) goes to ONE text worker per document, never a page's home while another worker is live (idle,
   it may take a wanted tile when every drawing worker is full). A page's first job goes to the least busy drawing worker
@@ -85,7 +90,7 @@ come back to either.
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus
   actual SHAs; a font epoch change revokes models, tiles, find, selection and capture. Known charset beats a
-  conflicting language; ambiguous Chinese uses SC; mixed/unknown stays unknown.
+  conflicting language; ambiguous Chinese uses SC; two regions on one page, or none known, stay unknown.
 - `pdf-lib` is allowed only in lazy metadata/writer work, never reader startup.
 
 ## PDF tiles (`pdf/layer/`)

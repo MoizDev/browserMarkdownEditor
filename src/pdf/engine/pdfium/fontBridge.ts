@@ -37,6 +37,15 @@ export function installPdfiumFontBridge(runtime: PdfiumRuntime, provider: FontPr
     let next = 1, totalBytes = 0, closed = false, active = false;
     let failure: Error | undefined, language: string | undefined, lazy = false, languageNeeded = false;
     const missing = new Map<string, FontSpec>();
+    // PDFium caches a substitute's face by the name GetFaceName gives, with its weight and italic, for as long as any open
+    // document on this worker uses it (CFX_FontMapper::GetCachedFace), and never reads the bytes MapFont offered again.
+    // Named by the family alone, one family mapped to two substitutes (another language, another charset) drew with
+    // whichever came first: a Korean or language-free page opened after a Japanese one kept the Japanese glyph forms.
+    // So the name also says which payload it is. PDFium takes every byte returned, NUL included, as the name; the NUL
+    // kept right after the family is why its "actual font loaded" test (a prefix of the PDF's base font name) fails, as it
+    // always has, so glyph spacing is unchanged.
+    const payloads = new WeakMap<Uint8Array, number>();
+    let payloadSerial = 0;
     const fail = (error: unknown) => { if (active && !failure) failure = error instanceof Error ? error : new PdfEngineError('EngineBroken', 'PDF font callback failed'); };
     const readName = (rawPointer: number): string => {
         const address = rawPointer >>> 0, heap = runtime.HEAPU8;
@@ -83,7 +92,9 @@ export function installPdfiumFontBridge(runtime: PdfiumRuntime, provider: FontPr
                 if (bytes.length > MAX_TOTAL_BYTES - totalBytes) throw new PdfEngineError('ResourceLimit', 'PDF font cache exceeds its limit');
                 const handle = next++;
                 if (!Number.isSafeInteger(handle) || handle > 0x7fffffff) throw new PdfEngineError('ResourceLimit', 'PDF font handles exhausted');
-                fonts.set(handle, { bytes: bytes.slice(), face: new TextEncoder().encode(`${family}\0`), charset: charset | 0 });
+                let payload = payloads.get(bytes);
+                if (payload === undefined) { payload = ++payloadSerial; payloads.set(bytes, payload); }
+                fonts.set(handle, { bytes: bytes.slice(), face: new TextEncoder().encode(`${family}\0${payload}`), charset: charset | 0 });
                 totalBytes += bytes.length;
                 return handle;
             } catch (error) { fail(error); return 0; }

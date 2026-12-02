@@ -1,6 +1,7 @@
 import type { PageGeometry } from '../../platform/types';
-import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError } from './types';
-import type { BackendDoc, BackendEnv, BackendInfo, ByteSource, DocInfo, EngineLimits, PdfAttachmentInfo, PdfBackend, RenderJob, RenderRequest } from './types';
+import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError, PdfLanguagePendingError } from './types';
+import type { BackendDoc, BackendEnv, BackendInfo, ByteSource, DocInfo, EngineLimits, FontProvider, PdfAttachmentInfo, PdfBackend, RenderJob, RenderRequest } from './types';
+import { readCatalogLanguage } from './catalogLanguage';
 import { pdfiumAttachmentInventory, readPdfiumAttachment } from './pdfium/attachments';
 import { pdfiumComplexity } from './pdfium/complexity';
 import { createPdfiumFileAccess, sourceUnreadable } from './pdfium/fileAccess';
@@ -31,66 +32,119 @@ class LanguageNeeded extends Error { constructor() { super('Restart PDF checking
 // native call and +380 MiB on the 820-page biology book, paid by every render worker at its first tile, for fonts that
 // book embeds. So a source's documents are `checked` only once a font that depends on the language has been asked for
 // (the font bridge refuses to map it while unchecked, and the operation runs again on a document that is); from then on
-// every page is checked as before. The hints are what earlier checks found, by page.
-interface SourceLanguages { checked: boolean; hints: Map<number, string | null> }
+// every page is checked as before. The hints are what earlier checks found, by page; `catalog` is the document's own
+// /Lang once read (null: none).
+interface SourceLanguages { checked: boolean; hints: Map<number, string | null>; catalog?: string | null }
 const sourceLanguages = new WeakMap<ByteSource, SourceLanguages>();
 function languagesOf(source: ByteSource): SourceLanguages {
     let state = sourceLanguages.get(source);
     if (!state) { state = { checked: false, hints: new Map() }; sourceLanguages.set(source, state); }
     return state;
 }
+// A page with no text in a non-embedded font is drawn alike under every language: it never restarts a document.
+const ANY_LANGUAGE = '*';
+const LANGUAGE_TAG = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/i;
 
-function uniformPageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean, onStructure: () => void): string | undefined {
+interface PageLanguageInput {
+    /** The language standing for all those drawn alike (`FontProvider.languageKey`). */
+    key(language: string): string | undefined;
+    /** The document's own language, keyed; throws `PdfLanguagePendingError` until it has been read. */
+    catalog(): string | undefined;
+    onStructure(): void;
+}
+
+/** The language of the page's text in non-embedded fonts, keyed: ANY_LANGUAGE when there is none, undefined when two
+ * regions mix or none is known. Each such text object's language is the nearest /Lang up the structure tree from the element whose
+ * marked content holds it, else the catalog's (PDF 32000 14.9.2); a /Lang inside marked content itself is not read (no
+ * export reaches it). PDFium's tree for a page holds every element, but only this page's are loaded: kids on other pages
+ * are empty entries, which an earlier walk took for damage, so no page of a multi-page book ever had a language. */
+function pageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean, input: PageLanguageInput): string | undefined {
     if (hasForms || runtime.call('FPDFPage_GetAnnotCount', page) !== 0) return undefined;
-    const count = runtime.call('FPDFPage_CountObjects', page), limit = 20_000;
-    if (!Number.isSafeInteger(count) || count < 0 || count > limit) return undefined;
-    for (let i = 0; i < count; i++) {
-        const object = runtime.call('FPDFPage_GetObject', page, i) >>> 0;
-        if (!object) return undefined;
-        const type = runtime.call('FPDFPageObj_GetType', object);
-        if (type <= 0 || type === 5) return undefined;
+    const limit = 20_000, needed = new Set<number>();
+    let untagged = false, objects = 0;
+    // Content in a form XObject is tagged through the form's own /StructParents, which the page's tree does not load.
+    const scan = (count: number, at: (index: number) => number, inForm: boolean, depth: number): boolean => {
+        if (!Number.isSafeInteger(count) || count < 0 || count > limit - objects || depth > 8) return false;
+        objects += count;
+        for (let i = 0; i < count; i++) {
+            const object = at(i) >>> 0;
+            if (!object) return false;
+            const type = runtime.call('FPDFPageObj_GetType', object);
+            if (type <= 0) return false;
+            if (type === 5) {
+                if (!scan(runtime.call('FPDFFormObj_CountObjects', object), index => runtime.call('FPDFFormObj_GetObject', object, index), true, depth + 1)) return false;
+                continue;
+            }
+            if (type !== 1) continue;
+            const font = runtime.call('FPDFTextObj_GetFont', object) >>> 0;
+            if (!font) return false;
+            const embedded = runtime.call('FPDFFont_GetIsEmbedded', font);
+            if (embedded < 0) return false;
+            if (embedded) continue;
+            const mcid = runtime.call('FPDFPageObj_GetMarkedContentID', object);
+            if (mcid < 0) untagged = true;
+            else if (inForm) return false;
+            else needed.add(mcid);
+        }
+        return true;
+    };
+    if (!scan(runtime.call('FPDFPage_CountObjects', page), index => runtime.call('FPDFPage_GetObject', page, index), false, 0)) return undefined;
+    if (!needed.size && !untagged) return ANY_LANGUAGE;
+    // By marked-content id: the keyed language of the element holding it, null for a /Lang that picks no region, absent
+    // when nothing up the tree says (the catalog's then).
+    const found = new Map<number, string | null>();
+    if (needed.size) {
+        const tree = runtime.call('FPDF_StructTree_GetForPage', page) >>> 0;
+        input.onStructure();
+        if (tree) {
+            try {
+                const roots = runtime.call('FPDF_StructTree_CountChildren', tree);
+                if (!Number.isSafeInteger(roots) || roots < 0 || roots > 1_000_000) return undefined;
+                const stack: Array<{ element: number; parent: string | null | undefined; depth: number }> = [], seen = new Set<number>();
+                for (let i = 0; i < roots; i++) {
+                    const element = runtime.call('FPDF_StructTree_GetChildAtIndex', tree, i) >>> 0;
+                    if (element) stack.push({ element, parent: undefined, depth: 0 });
+                }
+                // Kids are counted, not only elements: the Document element of a long book lists every page's sections.
+                let kids = roots;
+                while (stack.length) {
+                    const { element, parent, depth } = stack.pop()!;
+                    if (depth > 64 || seen.has(element) || seen.size >= limit) return undefined;
+                    seen.add(element);
+                    const size = runtime.call('FPDF_StructElement_GetLang', element, 0, 0) >>> 0;
+                    let own: string | null | undefined;
+                    if (size) {
+                        const tag = size % 2 || size > 130 ? undefined : withPdfiumMemory(runtime, size, pointer =>
+                            (runtime.call('FPDF_StructElement_GetLang', element, pointer, size) >>> 0) === size ? readPdfiumUtf16(runtime, pointer, size).replace(/_/g, '-') : undefined);
+                        // A tag that cannot be read still says the text is in some language: not the parent's.
+                        own = tag && LANGUAGE_TAG.test(tag) ? input.key(tag) ?? null : null;
+                    }
+                    const language = own !== undefined ? own : parent;
+                    const children = runtime.call('FPDF_StructElement_CountChildren', element);
+                    if (!Number.isSafeInteger(children) || children < 0 || children > 1_000_000 - kids) return undefined;
+                    kids += children;
+                    for (let i = 0; i < children; i++) {
+                        const child = runtime.call('FPDF_StructElement_GetChildAtIndex', element, i) >>> 0;
+                        if (child) { stack.push({ element: child, parent: language, depth: depth + 1 }); continue; }
+                        // An element on another page, or content there: PDFium leaves both empty, with no id.
+                        const mcid = runtime.call('FPDF_StructElement_GetChildMarkedContentID', element, i);
+                        if (mcid < 0 || !needed.has(mcid) || language === undefined) continue;
+                        if (found.has(mcid) && found.get(mcid) !== language) return undefined;
+                        found.set(mcid, language);
+                    }
+                }
+            } finally { if (!runtime.aborted) runtime.call('FPDF_StructTree_Close', tree); }
+        }
     }
-    const tree = runtime.call('FPDF_StructTree_GetForPage', page) >>> 0;
-    onStructure();
-    if (!tree) return undefined;
-    try {
-        const roots = runtime.call('FPDF_StructTree_CountChildren', tree);
-        if (!Number.isSafeInteger(roots) || roots < 1 || roots > limit) return undefined;
-        const stack: Array<{ element: number; parent?: string; depth: number }> = [], seen = new Set<number>();
-        for (let i = 0; i < roots; i++) {
-            const element = runtime.call('FPDF_StructTree_GetChildAtIndex', tree, i) >>> 0;
-            if (!element) return undefined;
-            stack.push({ element, depth: 0 });
-        }
-        let uniform: string | undefined, work = roots;
-        while (stack.length) {
-            const { element, parent, depth } = stack.pop()!;
-            if (depth > 64 || seen.has(element) || seen.size >= limit) return undefined;
-            seen.add(element);
-            const size = runtime.call('FPDF_StructElement_GetLang', element, 0, 0) >>> 0;
-            let own: string | undefined;
-            if (size) {
-                if (size % 2 || size > 130) return undefined;
-                own = withPdfiumMemory(runtime, size, pointer => {
-                    if ((runtime.call('FPDF_StructElement_GetLang', element, pointer, size) >>> 0) !== size) return undefined;
-                    return readPdfiumUtf16(runtime, pointer, size);
-                });
-                if (!own || !/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/i.test(own)) return undefined;
-            }
-            const language = (own ?? parent)?.toLowerCase();
-            if (!language || uniform && uniform !== language) return undefined;
-            uniform = language;
-            const children = runtime.call('FPDF_StructElement_CountChildren', element);
-            if (!Number.isSafeInteger(children) || children < 0 || children > limit - work) return undefined;
-            work += children;
-            for (let i = 0; i < children; i++) {
-                const child = runtime.call('FPDF_StructElement_GetChildAtIndex', element, i) >>> 0;
-                if (child) stack.push({ element: child, parent: language, depth: depth + 1 });
-                else if (runtime.call('FPDF_StructElement_GetChildMarkedContentID', element, i) < 0) return undefined;
-            }
-        }
-        return uniform;
-    } finally { if (!runtime.aborted) runtime.call('FPDF_StructTree_Close', tree); }
+    // Only two regions conflict. Text whose language picks none (English words in a Japanese paragraph) is drawn by the
+    // region's font, whose Latin is complete; called mixed, the page drew its Japanese with no region at all, which for a
+    // family naming none (Arial Unicode MS) is the Latin-only face: every ideograph blank.
+    const regions = new Set<string>();
+    const add = (language: string | null | undefined) => { if (language) regions.add(language); return regions.size < 2; };
+    // A conflict in the tree is settled before the catalog is read: a mixed page never waits for it.
+    for (const mcid of needed) if (!add(found.get(mcid))) return undefined;
+    if ((untagged || [...needed].some(mcid => !found.has(mcid))) && !add(input.catalog())) return undefined;
+    return regions.values().next().value;
 }
 
 function openFailure(runtime: PdfiumRuntime, access: PdfiumFileAccess): PdfEngineError {
@@ -118,7 +172,8 @@ class PdfiumDocument implements BackendDoc {
     constructor(private readonly runtime: PdfiumRuntime, private readonly document: number,
         private readonly access: PdfiumFileAccess, private readonly limits: Readonly<EngineLimits>,
         private readonly source: ByteSource, private readonly secret: Uint8Array | undefined,
-        private readonly clone: boolean, private readonly openClone: OpenClone, readonly language?: string) {
+        private readonly clone: boolean, private readonly openClone: OpenClone, private readonly fonts: FontProvider,
+        readonly language?: string) {
         const count = runtime.call('FPDF_GetPageCount', document);
         if (!Number.isSafeInteger(count) || count < 0 || count > limits.maxPages) throw new PdfEngineError('ResourceLimit', 'PDF page count exceeds its limit');
         this.sizes = Array.from({ length: count }, (_, index) => pdfiumPageSize(runtime, document, index, limits.maxPagePoints));
@@ -177,14 +232,21 @@ class PdfiumDocument implements BackendDoc {
         return { source: this.source, password: this.secret ? new TextDecoder().decode(this.secret) : undefined, clone: this.clone };
     }
     private admitLanguage(index: number, page: LoadedPage): void {
-        const { hints } = languagesOf(this.source);
+        const state = languagesOf(this.source), { hints } = state;
         if (!hints.has(index)) {
-            const language = uniformPageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, () => { this.structureRead = true; });
+            const language = pageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, {
+                key: tag => this.fonts.languageKey(tag),
+                catalog: () => {
+                    if (state.catalog === undefined) throw new PdfLanguagePendingError(async () => { state.catalog ??= await readCatalogLanguage(this.source); });
+                    return state.catalog === null ? undefined : this.fonts.languageKey(state.catalog);
+                },
+                onStructure: () => { this.structureRead = true; },
+            });
             this.checkAccess(); hints.set(index, language ?? null);
             while (hints.size > 256) hints.delete(hints.keys().next().value!);
         }
         const expected = hints.get(index) ?? undefined;
-        if (expected !== this.language) throw new LanguageRestart(expected);
+        if (expected !== ANY_LANGUAGE && expected !== this.language) throw new LanguageRestart(expected);
         page.languageChecked = true;
     }
     private load(index: number, drawn = false): LoadedPage {
@@ -193,7 +255,8 @@ class PdfiumDocument implements BackendDoc {
         const { checked, hints } = languagesOf(this.source), checkLanguage = drawn && checked;
         const cached = this.pages.get(index);
         if (cached) { if (checkLanguage && !cached.languageChecked) this.admitLanguage(index, cached); this.current = index; this.trim(index); return cached; }
-        if (checkLanguage && hints.has(index) && (hints.get(index) ?? undefined) !== this.language) throw new LanguageRestart(hints.get(index) ?? undefined);
+        const hint = hints.get(index) ?? undefined;
+        if (checkLanguage && hints.has(index) && hint !== ANY_LANGUAGE && hint !== this.language) throw new LanguageRestart(hint);
         const before = this.runtime.HEAPU8.byteLength;
         const handle = this.runtime.call('FPDF_LoadPage', this.document, index) >>> 0;
         if (!handle) { this.checkAccess(); throw new PdfEngineError('PageError', 'PDF page could not be loaded'); }
@@ -496,7 +559,7 @@ export async function loadPdfiumBackend(options: PdfiumLoadOptions): Promise<Pdf
             if (!document) throw openFailure(runtime, access);
             if (access.failed) throw sourceUnreadable(access);
             secret = password === undefined ? undefined : new TextEncoder().encode(password);
-            return new PdfiumDocument(runtime, document, access, environment.limits, source, secret, clone, openDocument, language);
+            return new PdfiumDocument(runtime, document, access, environment.limits, source, secret, clone, openDocument, environment.fonts, language);
         } catch (error) {
             secret?.fill(0);
             if (document && !runtime.aborted) { try { runtime.call('FPDF_CloseDocument', document); } catch { /* worker unusable */ } }

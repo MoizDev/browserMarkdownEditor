@@ -85,6 +85,14 @@ export function resolvePdfFont(spec: FontSpec, language: string | undefined = sp
     return sans;
 }
 
+const REGION_LANGUAGE: Readonly<Record<Region, string>> = Object.freeze({ jp: 'ja', kr: 'ko', sc: 'zh', tc: 'zh-hant', hk: 'zh-hk' });
+/** The one language standing for every language a substitute cannot tell apart from `language` (undefined: those that
+ * pick no region, like `en` or none), so pages in `ja` and `ja-JP`, or `en` and none, are drawn by one document. */
+export function pdfFontLanguage(language: string): string | undefined {
+    const region = languageRegion(language);
+    return region && REGION_LANGUAGE[region];
+}
+
 // One language of each kind `languageRegion` tells apart (none, Japanese, Korean, Simplified, Traditional, Hong Kong):
 // resolvePdfFont reads the language only through that region, so a font resolving alike under all six resolves alike
 // under every language a page can carry.

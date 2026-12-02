@@ -65,12 +65,16 @@ come back to either.
   tiles until one has brought them (`withRegions`; no separate round trip, no tile waits for another's). Hashed homes made one worker draw 90-97% of a fling's tiles.
 - **Replacement is make-before-break** (`replace`): busy past baseline + 256 MiB (min 512, max 640: 128 under the hard
   line, room for the replacement to open), a fresh worker opens what the old one serves (a text worker's also reads the
-  structure) while the old one draws on, then the old one drains (no new work, retired once idle); past 768 it drains at
-  once; past 512 it takes on no new document cost (`admits`). It may run beside maxWorkers. Drained first, a replacement
-  took 1.9-3.6 s to its first tile: the 2 s frozen pictures of the 1- and 2-worker profiles. Idle workers are shed for
-  memory only at REST (no wanted work for 1 s), drawing workers first and most reclaimable first, replaced at once while
-  their document is in use; a shown document's text worker is kept through rests and the budget (re-reading the tree is
-  1.6 s). Drawing workers (80-115 MiB each after a 50-page fling) get the budget less the text workers' heap, never under 192 MiB (`drawingBudget`); a worker is
+  structure, unless no other worker draws: on the 1-worker profile the fresh one draws at once) while the old one draws
+  on, then the old one drains (no new work, retired once idle); past 768 it drains at once; past 512 it takes on no new
+  document cost (`admits`). It may run beside maxWorkers, one at a time: the frame runs at most `PDF_FRAME_WORKERS`
+  (4 render, 1 replacement, 1 writer) and render workers stay one under it (`canSpawn`), or a save's writer is refused.
+  Drained first, a replacement took 1.9-3.6 s to its first tile: the 2 s frozen pictures of the 1- and 2-worker profiles.
+  Idle workers are shed for memory only at REST (for 1 s no wanted work and no priority-2 tile: a moving view asks for
+  most of its tiles ahead of itself), drawing workers first and most reclaimable first, replaced at once while their
+  document is in use; a shown document's text worker is kept through rests and the budget (re-reading the tree is 1.6 s).
+  Drawing workers (80-115 MiB each after a 50-page fling) get the budget less the text workers' heap (a text worker
+  drawing alone after the 20 s idle retirement still counts as one), never under 192 MiB (`drawingBudget`); a worker is
   grown only if what the document's drawing workers hold fits that, and not before one has finished a page (`roomFor`).
   A slot's engine figures (heap, baseline, drain) are forgotten only when its generation changes (`syncGeneration`), never on an error's name: a request that expired still queued leaves its engine running.
   A preempted job waits for its worker to rest before it goes back.

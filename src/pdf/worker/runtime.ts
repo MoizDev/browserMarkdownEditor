@@ -52,7 +52,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
     let geometryEventAt = -Infinity;
     let memoryEventAt = -Infinity;
     // What this engine had to reach to serve its open documents at all: its heap just after each one-time document cost
-    // (an open; the structure tree, a tagged book's whole tree read at the first page drawn or read; the emphasis clone),
+    // (an open; the structure tree, a tagged book's whole tree read at the first text read; the emphasis clone),
     // and which documents have paid theirs (settledDocs). The pool weighs a worker's heap against this, since a
     // replacement pays it again: 412 of the 432 MiB a worker holds on the 820-page biology book, where a retire-and-respawn
     // returned nothing and reparsed the tree (11 workers for one find).

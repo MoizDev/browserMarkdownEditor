@@ -1,7 +1,7 @@
 import { serve } from '../../platform/workers/serve';
 import { isWorkerMessage, WorkerHostError } from '../../platform/workers/envelope';
 import type { WorkerContext } from '../../platform/workers/serve';
-import { frameRecord, positiveInteger, PDF_FRAME_VERSION, PDF_BROKER_BUILD } from './protocol';
+import { frameRecord, positiveInteger, PDF_FRAME_VERSION, PDF_BROKER_BUILD, PDF_FRAME_WORKERS } from './protocol';
 import type { PdfBrokerSpawnResult, PdfFrameIdentity, PdfWorkerBinding, PdfWorkerBootstrap } from './protocol';
 
 interface WorkerSlot {
@@ -43,7 +43,7 @@ function dispose(): void {
 
 async function spawn(value: unknown, context: WorkerContext): Promise<PdfBrokerSpawnResult> {
     if (!frameRecord(value) || !identity || !positiveInteger(value.id) || !positiveInteger(value.generation) ||
-        slots.has(value.id) || slots.size >= 5 || typeof value.workerSource !== 'string' ||
+        slots.has(value.id) || slots.size >= PDF_FRAME_WORKERS || typeof value.workerSource !== 'string' ||
         value.workerSource.length < 1 || value.workerSource.length > 8 * 1024 * 1024 ||
         typeof value.glueSource !== 'string' || value.glueSource.length < 1 || value.glueSource.length > 1024 * 1024 ||
         !(value.wasm instanceof Blob) || value.wasm.type !== 'application/wasm' || !frameRecord(value.engine) ||

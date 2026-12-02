@@ -31,6 +31,7 @@ import { rebuildPdfTextReply } from '../text/rebuildReply';
 import type { PdfTextDetail } from '../worker/protocol';
 import { reportWorkerMemory, releaseWorkerMemory } from '../../platform/render/workerMemory';
 import { auditCount, auditScene } from '../../platform/render/renderAudit';
+import { PDF_FRAME_WORKERS } from '../contained/protocol';
 
 const validators = createPdfReplyValidators();
 const workerOwners = new WeakMap<WorkerClient, BootstrapPort>();
@@ -74,8 +75,9 @@ const WARM_HOLD_MS = 5 * 60_000;
 const PREEMPTED_QUIET_MS = 250;
 // How long a page stays with the worker that last drew it (see Pool.home).
 const HOME_MS = 2_000;
-// The least the drawing workers may hold beside the text workers (see Pool.drawingBudget): one lean worker with its page
-// caches (MEASURED_LATER).
+// The least the drawing workers may hold beside the text workers (see Pool.drawingBudget): one drawing worker and its page
+// caches, which on the 820-page biology book start at 32 MiB with the open and grow ~1.3 MiB a page it draws (80 MiB
+// each after a 50-page swipe shared by three; one drawing alone through a 40 s scroll went from 239 to 495 MiB).
 const MIN_DRAWING_BYTES = 192 * 1024 * 1024;
 // No worker is shed for memory until wanted work has paused this long; one shed while its document was wanted this
 // recently is replaced at once (see Pool.maintain).
@@ -251,7 +253,8 @@ class Pool implements PdfPool {
     private growth?: ReturnType<typeof setTimeout>;
     private quietTimer?: ReturnType<typeof setTimeout>;
     private quietAt = 0;
-    // When wanted work (priority 0 or 1) was last sent: a person is waiting on the picture, so no worker is shed for memory.
+    // When wanted work (priority 0 or 1) or a tile ahead of a moving view (2) was last sent: a person is waiting on the
+    // picture, so no worker is shed for memory.
     private wantedAt = 0;
     private disposed = false;
     private pumping = false;
@@ -585,18 +588,23 @@ class Pool implements PdfPool {
     }
     // The workers that count against maxWorkers: a slot being replaced is counted once, as its replacement.
     private width(): number { return this.slots.filter(slot => !slot.retiring && !slot.draining && !slot.replacement).length; }
-    private textSlots(): Set<Slot> {
+    // The workers holding a document's text role, and those kept from drawing: the same, while another worker can draw.
+    private textWorkers(): Set<Slot> {
         const slots = new Set<Slot>();
-        if (this.width() > 1) for (const doc of this.docs.values()) if (doc.textSlot && this.slots.includes(doc.textSlot)) slots.add(doc.textSlot);
+        for (const doc of this.docs.values()) if (doc.textSlot && this.slots.includes(doc.textSlot)) slots.add(doc.textSlot);
         return slots;
     }
+    private textSlots(): Set<Slot> { return this.width() > 1 ? this.textWorkers() : new Set(); }
     private held(slot: Slot): number { return slot.heapBytes + (workerExtraBytes.get(slot.client) ?? 0); }
     // What the drawing workers may hold: the budget less what the text workers hold, but always room for one drawing worker
     // beside them. A tagged book's text worker holds its whole structure tree (412 MiB on the 820-page biology book), which
     // alone fills a 512 MiB pool: weighed against the whole budget, no worker could draw beside it, and the text worker drew
     // every page again, waiting behind its own 1.6 s structure reads.
+    // A text worker drawing alone (its drawing workers retired after 20 s idle) still counts as a text worker: counted as
+    // the drawing worker a new one would come to, its 495 MiB tree kept the 512 MiB pool at that one worker for good (a
+    // 50-page swipe after 25 s of reading: all its tiles on the text worker, blank 0.93 area·s, a 117 ms stall).
     private drawingBudget(): { budget: number; held: number } {
-        const text = this.textSlots();
+        const text = this.textWorkers();
         let textHeld = 0, held = 0;
         for (const slot of this.slots) if (text.has(slot)) textHeld += this.held(slot); else held += this.held(slot);
         return { budget: Math.max(this.budget - textHeld, MIN_DRAWING_BYTES), held };
@@ -608,8 +616,8 @@ class Pool implements PdfPool {
     // going on to 412 MiB (1.6 GiB, measured), and shed 3 of them a few seconds later. Spawned past the budget, a worker is
     // shed at the next rest (Pool.maintain), so growth does not wait for headroom beyond what it is expected to hold.
     private roomFor(doc: Doc): boolean {
-        if (this.width() >= this.maxWorkers) return false;
-        const prefix = doc.key + '\0', text = this.textSlots();
+        if (this.width() >= this.maxWorkers || !this.canSpawn()) return false;
+        const prefix = doc.key + '\0', text = this.textWorkers();
         const opened = this.slots.filter(slot => slot.opens.has(doc.key) && !slot.retiring && !text.has(slot));
         const serving = opened.filter(slot => [...slot.pages].some(key => key.startsWith(prefix)));
         if (opened.length && !serving.length) return false;
@@ -625,8 +633,11 @@ class Pool implements PdfPool {
         const live = this.live(), page = job.args.page;
         const home = Number.isSafeInteger(page) && (page as number) >= 0 ? job.doc.homes.get(page as number)?.slot : undefined;
         const slot = home && live.includes(home) ? home : live.sort((a, b) => b.heapBytes - a.heapBytes)[0];
-        if (slot) { this.replace(slot, job.doc); this.repump = true; }
+        if (slot && this.replace(slot, job.doc)) this.repump = true;
     }
+    // Render workers alive (draining ones too, until they retire) stay one under the frame's capacity, so a save's writer
+    // always has its place (PDF_FRAME_WORKERS): every spawn but the pool's first goes through here or roomFor.
+    private canSpawn(): boolean { return this.slots.length < PDF_FRAME_WORKERS - 1; }
     // Make before break: the fresh worker opens what the old one serves while the old one goes on drawing, and only then
     // does the old one drain (no new work, retired once idle). Drained first, the worker drawing a fling stopped and its
     // replacement took 1.9-3.6 s to its first tile (an open and a structure read on the biology book): the 2 s frozen
@@ -634,14 +645,20 @@ class Pool implements PdfPool {
     // A text worker's replacement also reads the structure of the documents it does text for before it takes the role
     // over (and draws nothing meanwhile): a whole-book find on the biology book replaced its text worker 4 times, and each
     // new one stopped the find for the 1.6 s of its first structure read.
-    private replace(slot: Slot, extra?: Doc): void {
-        if (slot.replacement || slot.draining || slot.retiring || this.disposed) return;
+    // With no other worker to draw (the 1-worker profile), the fresh one draws as soon as it holds the book, so its structure
+    // read held the tiles behind it (a steady 40 s scroll went 3.6 s without a tile, twice, 29 pages behind the input) and
+    // put a second 412 MiB tree beside the first on the smallest machines: the tree is read when text is next asked for.
+    // Without a place for the fresh worker (another replacement is under way), it waits: drainOver asks again at the next
+    // report, and past the hard line the slot drains at once.
+    private replace(slot: Slot, extra?: Doc): boolean {
+        if (slot.replacement || slot.draining || slot.retiring || this.disposed || !this.canSpawn()) return false;
+        const alone = this.width() <= 1;
         const fresh = this.slot();
         slot.replacement = fresh; fresh.replaces = slot;
         auditCount('pdf-pool', 'replace');
         const docs = [...new Set([...slot.opens.keys(), ...(extra ? [extra.key] : [])])]
             .map(key => this.docs.get(key)).filter((doc): doc is Doc => !!doc && !doc.closing);
-        const texts = docs.filter(doc => doc.textSlot === slot && slot.read.has(doc.key));
+        const texts = alone ? [] : docs.filter(doc => doc.textSlot === slot && slot.read.has(doc.key));
         void Promise.allSettled(docs.map(async doc => {
             await this.preopen(fresh, doc);
             if (!texts.includes(doc) || !fresh.ready.has(doc.key) || doc.closing) return;
@@ -652,6 +669,7 @@ class Pool implements PdfPool {
             for (const doc of texts) if (doc.textSlot === slot && !fresh.retiring) doc.textSlot = fresh;
             if (slot.replacement === fresh) this.drain(slot);
         });
+        return true;
     }
     private drain(slot: Slot): void {
         if (slot.draining || slot.retiring) return;
@@ -705,7 +723,12 @@ class Pool implements PdfPool {
         const signal = AbortSignal.any([job.signal, attempt.controller.signal]);
         let rasterFailurePage: number | undefined, usedOpen: Promise<DocInfo> | undefined;
         slot.inFlight++; job.slot = slot; job.attempt = attempt;
-        if (job.priority <= 1) slot.wantedAt = this.wantedAt = Date.now();
+        if (job.priority <= 1) slot.wantedAt = Date.now();
+        // A view in motion asks for most of its tiles ahead of itself, at priority 2: weighed on wanted work alone, a steady
+        // 15-page/s scroll looked at rest every few seconds (541 of 664 tiles at 2 on the 1-worker profile, 613 of 637 on
+        // the 1 GiB one), and the pool shed workers drawing it: two of three, and on the 1-worker profile its only worker
+        // the moment a replacement had opened the book.
+        if (job.priority <= 1 || job.op === 'page.tile' && job.priority === 2) this.wantedAt = Date.now();
         const task = (async () => {
             const { info, generation } = await this.openOn(slot, job.doc, () => job.priority, signal);
             usedOpen = slot.opens.get(job.doc.key);

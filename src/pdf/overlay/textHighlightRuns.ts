@@ -10,6 +10,22 @@ export interface PdfHighlightGeometry {
 }
 interface Glyph { index: number; from: number; to: number; rect: Rect; coordinate: number }
 
+// Many PDFs draw no space between words (PDFium generates one, flagged and boxless): the 820-page biology textbook
+// highlighted each word as its own block with white between them, where Chrome's viewer and Preview highlight the
+// line. A gap along the line no wider than the smaller box is across (about one em) is a word gap and is filled;
+// a column gutter is wider and stays open.
+function bridgeWordGap(previous: Rect, next: Rect, horizontal: boolean): void {
+    const across = horizontal
+        ? Math.min(previous.y + previous.height, next.y + next.height) - Math.max(previous.y, next.y)
+        : Math.min(previous.x + previous.width, next.x + next.width) - Math.max(previous.x, next.x);
+    if (!(across > 0)) return;
+    const limit = horizontal ? Math.min(previous.height, next.height) : Math.min(previous.width, next.width);
+    const [start, size] = horizontal ? ['x', 'width'] as const : ['y', 'height'] as const;
+    const previousEnd = previous[start] + previous[size], nextEnd = next[start] + next[size];
+    if (next[start] >= previousEnd && next[start] - previousEnd <= limit) previous[size] = next[start] - previous[start];
+    else if (previous[start] >= nextEnd && previous[start] - nextEnd <= limit) next[size] = previous[start] - next[start];
+}
+
 export function* pdfHighlightRuns(geometry: PdfHighlightGeometry, from: number, to: number,
     onePixelInPage: number): Generator<readonly Rect[]> {
     const low = Math.max(0, Math.min(from, to)), high = Math.max(low, Math.max(from, to));
@@ -58,15 +74,13 @@ export function* pdfHighlightRuns(geometry: PdfHighlightGeometry, from: number, 
             return first;
         };
         chunks.forEach((items, index) => push({ glyph: items[0], chunk: index, next: 1 }));
-        let runs: Rect[] = [], previous: Rect | undefined, processed = 0;
+        const runs: Rect[] = [];
+        let previous: Rect | undefined, processed = 0;
         while (heap.length) {
             const entry = pop(), glyph = entry.glyph, next = chunks[entry.chunk][entry.next];
             if (next) push({ glyph: next, chunk: entry.chunk, next: entry.next + 1 });
-            if (++processed === 256) {
-                if (runs.length > 1) { yield runs.slice(0, -1); runs = [runs[runs.length - 1]]; }
-                else yield [];
-                processed = 0;
-            }
+            // Runs are held to the end of their line, whose height they take below: the pause only gives the thread back.
+            if (++processed === 256) { yield []; processed = 0; }
             if (glyph.to <= glyph.from || glyph.from >= high || glyph.to <= low) { previous = undefined; continue; }
             const rect = glyph.rect;
             let merge = false;
@@ -84,7 +98,20 @@ export function* pdfHighlightRuns(geometry: PdfHighlightGeometry, from: number, 
                 const bottom = Math.max(previous.y + previous.height, rect.y + rect.height);
                 previous.x = Math.min(previous.x, rect.x); previous.y = Math.min(previous.y, rect.y);
                 previous.width = right - previous.x; previous.height = bottom - previous.y;
-            } else { previous = { ...rect }; runs.push(previous); }
+            } else {
+                const next = { ...rect };
+                if (previous && (horizontal || vertical)) bridgeWordGap(previous, next, horizontal);
+                previous = next; runs.push(previous);
+            }
+        }
+        // Every run takes the line's full height (its width, on a vertical line), as Preview draws a line: a
+        // superscript's box covers only the top of the line, and the textbook's "radioactive ²¹²Pb" left a white notch
+        // beneath the "212" inside an otherwise solid line.
+        if ((horizontal || vertical) && runs.length > 1) {
+            const [start, size] = horizontal ? ['y', 'height'] as const : ['x', 'width'] as const;
+            let low = Infinity, high = -Infinity;
+            for (const run of runs) { low = Math.min(low, run[start]); high = Math.max(high, run[start] + run[size]); }
+            for (const run of runs) { run[start] = low; run[size] = high - low; }
         }
         yield runs;
     }

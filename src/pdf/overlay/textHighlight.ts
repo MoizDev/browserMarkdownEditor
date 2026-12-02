@@ -16,12 +16,16 @@ export interface PdfHighlightPalette {
     readonly selection: Rgba;
 }
 
+// Edges land on whole device pixels: a pixel is highlighted exactly when its centre is inside, which is what the
+// GPU's quads already did. canvas2d anti-aliased the fractional edges instead, so the two backends differed there,
+// and where two pieces of one highlight met mid-pixel that pixel took the colour twice (a darker seam).
 function deviceRect(rect: Readonly<Rect>, view: ViewState, out: Rect): Rect {
     const scale = view.camera.z * view.viewport.dpr;
-    out.x = (rect.x - view.camera.x) * scale;
-    out.y = (rect.y - view.camera.y) * scale;
-    out.width = rect.width * scale;
-    out.height = rect.height * scale;
+    const left = Math.round((rect.x - view.camera.x) * scale), top = Math.round((rect.y - view.camera.y) * scale);
+    out.x = left;
+    out.y = top;
+    out.width = Math.round((rect.x + rect.width - view.camera.x) * scale) - left;
+    out.height = Math.round((rect.y + rect.height - view.camera.y) * scale) - top;
     return out;
 }
 function visible(rect: Rect, view: ViewState): boolean {
@@ -29,7 +33,16 @@ function visible(rect: Rect, view: ViewState): boolean {
         rect.y < view.viewport.height * view.viewport.dpr && rect.x + rect.width > 0 && rect.y + rect.height > 0;
 }
 function channel(value: number): number { return Math.round(Math.max(0, Math.min(1, value)) * 255); }
-function css(color: Rgba): string { return `rgba(${channel(color[0])}, ${channel(color[1])}, ${channel(color[2])}, ${Math.max(0, Math.min(1, color[3]))})`; }
+// The premultiplied bytes the GPU samples; canvas2d fills with the colour they stand for, so both backends blend
+// the same value (from the unquantised colour, canvas2d's selection came out 187,207,255 against WebGL2's 187,206,255).
+function texel(color: Rgba): [number, number, number, number] {
+    const alpha = Math.max(0, Math.min(1, color[3]));
+    return [channel(color[0] * alpha), channel(color[1] * alpha), channel(color[2] * alpha), channel(alpha)];
+}
+function css(color: Rgba): string {
+    const [r, g, b, a] = texel(color);
+    return a ? `rgba(${r * 255 / a}, ${g * 255 / a}, ${b * 255 / a}, ${a / 255})` : 'transparent';
+}
 
 export class PdfTextHighlightLayer implements Layer {
     private rects: PdfHighlightRects = { find: [], current: [], selection: [] };
@@ -42,7 +55,11 @@ export class PdfTextHighlightLayer implements Layer {
     private paletteRefused = false;
     private awaiting = false;
 
-    constructor(private readonly host: LayerHost, private palette: PdfHighlightPalette) {}
+    private fills: readonly string[];
+
+    constructor(private readonly host: LayerHost, private palette: PdfHighlightPalette) {
+        this.fills = [css(palette.find), css(palette.current), css(palette.selection)];
+    }
 
     setRects(rects: PdfHighlightRects): void {
         // Reported bytes need a covering reservation: an unreserved report made every governor readout throw
@@ -56,6 +73,7 @@ export class PdfTextHighlightLayer implements Layer {
     }
     setPalette(palette: PdfHighlightPalette): void {
         this.palette = palette;
+        this.fills = [css(palette.find), css(palette.current), css(palette.selection)];
         this.paletteRefused = false;
         this.releaseGpu('pressure');
         this.host.invalidate('pdf-text-highlight-colours');
@@ -75,13 +93,7 @@ export class PdfTextHighlightLayer implements Layer {
         catch { this.host.allocator.gpu.release(lease); this.refusePalette(); return; }
         const colors = [this.palette.find, this.palette.current, this.palette.selection];
         const pixels = new Uint8Array(12);
-        colors.forEach((color, index) => {
-            const alpha = Math.max(0, Math.min(1, color[3]));
-            pixels[index * 4] = channel(color[0] * alpha);
-            pixels[index * 4 + 1] = channel(color[1] * alpha);
-            pixels[index * 4 + 2] = channel(color[2] * alpha);
-            pixels[index * 4 + 3] = channel(alpha);
-        });
+        colors.forEach((color, index) => pixels.set(texel(color), index * 4));
         try {
             device.writeTexture(handle, { x: 0, y: 0, width: 3, height: 1 },
                 { source: pixels, rowBytes: 12, premultiplied: true, colorSpace: 'srgb', origin: 'top-left' });
@@ -113,20 +125,20 @@ export class PdfTextHighlightLayer implements Layer {
         if (this.disposed) return;
         ctx.save();
         try {
-            this.draw2dGroup(ctx, view, this.rects.find, this.palette.find);
-            this.draw2dGroup(ctx, view, this.rects.current, this.palette.current);
-            this.draw2dGroup(ctx, view, this.rects.selection, this.palette.selection);
+            this.draw2dGroup(ctx, view, this.rects.find, this.fills[0]);
+            this.draw2dGroup(ctx, view, this.rects.current, this.fills[1]);
+            this.draw2dGroup(ctx, view, this.rects.selection, this.fills[2]);
         } finally { ctx.restore(); }
     }
-    private addGpuGroup(quads: QuadList, view: ViewState, rects: readonly Readonly<Rect>[], texel: number): void {
-        const source = { x: texel, y: 0, width: 1, height: 1 };
+    private addGpuGroup(quads: QuadList, view: ViewState, rects: readonly Readonly<Rect>[], column: number): void {
+        const source = { x: column, y: 0, width: 1, height: 1 };
         for (const rect of rects) {
             deviceRect(rect, view, this.scratch);
             if (visible(this.scratch, view)) quads.add(source, this.scratch);
         }
     }
-    private draw2dGroup(ctx: CanvasRenderingContext2D, view: ViewState, rects: readonly Readonly<Rect>[], color: Rgba): void {
-        ctx.fillStyle = css(color);
+    private draw2dGroup(ctx: CanvasRenderingContext2D, view: ViewState, rects: readonly Readonly<Rect>[], fill: string): void {
+        ctx.fillStyle = fill;
         for (const rect of rects) {
             deviceRect(rect, view, this.scratch);
             if (visible(this.scratch, view)) ctx.fillRect(this.scratch.x, this.scratch.y, this.scratch.width, this.scratch.height);

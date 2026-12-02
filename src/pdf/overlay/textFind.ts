@@ -4,6 +4,7 @@ import { selectionRange } from '../text/selection';
 import type { PdfSelection } from '../text/selection';
 import type { PdfSelectionGeometryCache, PdfSelectionReply } from '../text/selectionCache';
 import { pdfHighlightRuns } from './textHighlightRuns';
+import { bridgeLineGaps, highlightUnion } from './textHighlightUnion';
 import type { PdfHighlightRects } from './textHighlight';
 
 export interface PdfFindStart { page: number; y: number }
@@ -89,7 +90,12 @@ export class PdfTiledFindHighlights {
                 if (!page) return;
                 for (const chunk of pdfHighlightRuns({ text: reply.text, ...reply.sel }, from, to, 1 / this.zoom)) {
                     if (controller.signal.aborted) throw abort();
-                    for (const rect of chunk) target.push({ ...rect, x: rect.x + page.x, y: rect.y + page.y });
+                    // Clipped to the page: a line running past the page edge had its highlight drawn beyond the paper.
+                    for (const rect of chunk) {
+                        const left = Math.max(0, rect.x), top = Math.max(0, rect.y);
+                        const right = Math.min(page.width, rect.x + rect.width), bottom = Math.min(page.height, rect.y + rect.height);
+                        if (right > left && bottom > top) target.push({ x: left + page.x, y: top + page.y, width: right - left, height: bottom - top });
+                    }
                     if (performance.now() >= deadline) { await task(); deadline = performance.now() + 4; }
                 }
             };
@@ -100,12 +106,19 @@ export class PdfTiledFindHighlights {
                 const selected = !!selection && (selection.wholeDocument || !!range && page >= range.start.page && page <= range.end.page);
                 if (!pageHits.length && !selected) continue;
                 const reply = await this.geometry.get(page, current?.page === page ? 0 : 2, controller.signal);
-                for (const hit of pageHits) await add(reply, hit.from, hit.to, sameHit(hit, current) ? output.current : output.find);
+                const found: Rect[] = [], currentRects: Rect[] = [], selectedRects: Rect[] = [];
+                for (const hit of pageHits) await add(reply, hit.from, hit.to, sameHit(hit, current) ? currentRects : found);
                 if (selected) {
                     const from = range && page === range.start.page ? range.start.offset : 0;
                     const to = range && page === range.end.page ? range.end.offset : reply.text.length;
-                    await add(reply, from, to, output.selection);
+                    await add(reply, from, to, selectedRects);
                 }
+                // A line's box reaches into its neighbours' wherever the leading is tighter than the font's ascent plus
+                // descent, and two hits can share letters: drawn as they came, every overlap took the translucent colour
+                // twice (light view: 187,206,255 for a selected line, 145,176,255 in 9–14 device px bands where two met).
+                output.find.push(...highlightUnion(found));
+                output.current.push(...highlightUnion(currentRects));
+                output.selection.push(...highlightUnion(bridgeLineGaps(selectedRects)));
             }
             if (!controller.signal.aborted && this.visible && !this.disposed) this.host.publish(output);
         })().catch(error => { if (!controller.signal.aborted && !this.disposed) this.host.error(error); });

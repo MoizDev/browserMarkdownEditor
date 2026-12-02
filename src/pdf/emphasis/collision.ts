@@ -46,15 +46,15 @@ export class EmphasisInkIndex {
         for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) callback(x, y);
     }
 
-    overlaps(cell: EmphasisCell, selectedGlyphs: ReadonlySet<number>): boolean {
+    /** Adds to `found` every nonselected glyph whose stroked, antialiased ink can reach a pixel of `cell`. */
+    guards(cell: EmphasisCell, selectedGlyphs: ReadonlySet<number>, found: Map<number, Rect>): void {
         if (cell.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) throw new RangeError('Invalid emphasis cell');
         const left = Math.min(...cell.map(p => p.x)), top = Math.min(...cell.map(p => p.y));
         const right = Math.max(...cell.map(p => p.x)), bottom = Math.max(...cell.map(p => p.y));
         const seen = new Set<IndexedInk>();
-        let collision = false;
         this.visit(left, top, right, bottom, (x, y) => {
             for (const ink of this.buckets.get(`${x},${y}`) ?? []) {
-                if (collision || seen.has(ink) || selectedGlyphs.has(ink.glyph)) continue;
+                if (seen.has(ink) || found.has(ink.glyph) || selectedGlyphs.has(ink.glyph)) continue;
                 seen.add(ink);
                 if (ink.left > right || ink.right < left || ink.top > bottom || ink.bottom < top) continue;
                 const corners = [{ x: ink.left, y: ink.top }, { x: ink.right, y: ink.top },
@@ -69,9 +69,8 @@ export class EmphasisInkIndex {
                         break;
                     }
                 }
-                if (!separated) collision = true;
+                if (!separated) found.set(ink.glyph, { x: ink.left, y: ink.top, width: ink.right - ink.left, height: ink.bottom - ink.top });
             }
         });
-        return collision;
     }
 }

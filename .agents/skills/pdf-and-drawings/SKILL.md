@@ -157,6 +157,13 @@ come back to either.
   only those as opaque (`board-gpu-path`).
 - PDF Text uses the same source and pool without mounting Original's compositor. Word emphasis stays in the original
   page view; Text is an explicit separate action, never OCR.
+- **Word emphasis** (`pdf/emphasis/`) strokes the prefix words' whole text objects on a disposable clone and copies that
+  raster only inside the prefix glyphs' cells, minus GUARDS: every other glyph's ink near a cell, grown by its stroke
+  and one device pixel at the plan's own scale (`plan.ts`, `collision.ts`; the composite refuses another scale). Never
+  reject a word because a neighbour reaches its cell: a cell runs to the next glyph's origin, so that rejected 327 of
+  327 words on a Times page and left every page of OpenStax Biology unavailable. Text the stroke cannot thicken (Type 3
+  glyphs, as in the Oxford textbook; text under a scan) changes no pixel, and the probe says so (`no-visible-change`).
+  Annotate's header toggle reads the same per-page verdict, reported by its backdrop (`onEmphasis`).
 
 ## Source, authority and lifetime
 

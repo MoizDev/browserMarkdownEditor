@@ -306,6 +306,9 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
         || (inspectedWriteRefused ? 'This PDF’s inspected permissions require read-only annotation. The original has not been changed.' : undefined);
     const readOnly = mode === 'edit' && (legacyOffer || plainNativeOffer || nativeCandidate || inspectedWriteRefused || !!roleNotice || foreignHeld || !!disk || source !== null && !editableSource && isEditablePdfRole(source));
     const annotationMode = mode === 'edit' && !readOnly;
+    // Annotate is the native board (`nativeCandidate`, which counts as readOnly here) or the classic annotator: reading
+    // only `annotationMode`, the header kept Original's Word emphasis state, or "loading", over a board drawing emphasis.
+    const annotating = annotationMode || nativeCandidate;
     const [idleHealth] = useState(createClassicPdfHealth);
     const [, setRetryEpoch] = useState(0);
     const [retryBusy, setRetryBusy] = useState(false);
@@ -341,7 +344,8 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
     const [nativeReader, setNativeReader] = useState<EmphasisAvailability>(() => pdfNativeEmphasisAvailability());
     const [nativeAnnotation, setNativeAnnotation] = useState<EmphasisAvailability>(() => pdfNativeEmphasisAvailability());
     useLayoutEffect(() => { setNativeReader(pdfNativeEmphasisAvailability()); }, [mode, textSurface]);
-    useLayoutEffect(() => { setNativeAnnotation(pdfNativeEmphasisAvailability()); }, [source, mode, isVisible]);
+    // A new source or mode means a new Annotate backdrop, which reports its page's verdict afresh (`onEmphasis`).
+    useLayoutEffect(() => { setNativeAnnotation(pdfNativeEmphasisAvailability()); }, [source, mode]);
     const [textQuality, setTextQuality] = useState<'available' | 'partial' | 'none'>('partial');
     const textSurfaceRef = useRef(false);
     function publishLocation(cause: LocationCause, surface = textSurfaceRef.current) {
@@ -537,13 +541,13 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
     const focusWait = useRef<(() => void) | null>(null);
     useEffect(() => () => focusWait.current?.(), []);
     useLayoutEffect(() => {
-        tiledCapabilityAllowed.current = tiled && !annotationMode && !textSurface && !disk && !isDirty && !flushing;
-    }, [tiled, annotationMode, textSurface, disk, isDirty, flushing]);
+        tiledCapabilityAllowed.current = tiled && !annotating && !textSurface && !disk && !isDirty && !flushing;
+    }, [tiled, annotating, textSurface, disk, isDirty, flushing]);
     const capabilities: ReaderCapabilities = {
-        surface: annotationMode ? 'pdf-annotation' : textSurface ? 'pdf-text' : 'pdf-original',
+        surface: annotating ? 'pdf-annotation' : textSurface ? 'pdf-text' : 'pdf-original',
         emphasis: fatalRenderIssue ? { kind: 'inactive', reason: 'Try again to restart PDF rendering' }
             : disk ? { kind: 'inactive', reason: 'Resolve the PDF disk change to refresh Word emphasis' }
-            : annotationMode ? nativeAnnotation
+            : annotating ? nativeAnnotation
             : isDirty || flushing ? { kind: 'inactive', reason: 'Waiting for the PDF to finish loading or saving' }
             : textSurface ? { kind: 'inactive', reason: 'Word emphasis applies to Original PDF pages. Choose Original PDF to use it.' }
             : nativeReader,
@@ -581,12 +585,15 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
     }, [identity, file.path, registerKeyboardTarget, documentId]);
     const capabilityKey = JSON.stringify(capabilities);
     useEffect(() => {
-        if (tiled && !textSurface && !annotationMode) return;
+        if (tiled && !textSurface && !annotating) return;
         const b = binding.current;
         b?.onReaderCapabilities(b.identity, actions.current.capabilities);
         b?.onReaderStatus(b.identity, fatalRenderIssue ? { phase: 'error', message: new ClassicPdfError(fatalRenderIssue).message }
-            : error ? { phase: 'error', message: error } : { phase: !renderDelayIssue && mode === 'edit' && source ? 'ready' : 'loading' });
-    }, [capabilityKey, error, fatalRenderIssue, renderDelayIssue, mode, source, tiled, textSurface, annotationMode]);
+            : error ? { phase: 'error', message: error }
+            // Text was reported loading for as long as it was shown, so the header gave "Reading content is unavailable"
+            // in place of its own reasons (Word emphasis: "choose Original PDF") and disabled Read extracted text.
+            : { phase: !renderDelayIssue && (mode === 'edit' && (source || nativeCandidate) || textSurface) ? 'ready' : 'loading' });
+    }, [capabilityKey, error, fatalRenderIssue, renderDelayIssue, mode, source, tiled, textSurface, annotating, nativeCandidate]);
     useEffect(() => {
         if (!isVisible) { actions.current.publishLocation('layout'); flushPdfTextViewState(); }
     }, [isVisible]);
@@ -658,7 +665,7 @@ function PdfPane({ documentId, reading, file, theme, nativeCanvasHost, attachCan
                         isVisible={isVisible} isFocused={isFocused} theme={theme} emergencyReadOnly={routeEngines('pdfInk').canvas.pdfInk.emergencyReadOnly} diskHeld={!!disk}
                         zoomLimits={NATIVE_PDF_ZOOM} insets={NATIVE_PDF_INSETS} zMax={100} deadlineMs={30_000}
                         registerKeyboardTarget={reading.registerKeyboardTarget} onFocusPane={onFocusPane}
-                        emphasisEnabled={reading.emphasisEnabled} onNotice={reading.onNotify}
+                        emphasisEnabled={reading.emphasisEnabled} onEmphasis={setNativeAnnotation} onNotice={reading.onNotify}
                         onOpenNotebookSource={path => onOpenNotebookSource(file.path, path)}
                         onViewOriginal={() => { if (mode === 'edit') onToggleMode(file.path); }} />
             ) : <div className="pdf-pane-message" role="status">Preparing PDF annotations…</div>;

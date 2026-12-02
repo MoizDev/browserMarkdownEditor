@@ -5,6 +5,7 @@ import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capt
 import type { MemoryAllocator } from '../../platform/render/memoryGovernor';
 import type { PdfPool } from '../pool/types';
 import type { WriterSource } from '../writing/protocol';
+import type { EmphasisAvailability } from '../../types/reading';
 
 export interface PdfInkBackdropOptions {
     pool: PdfPool;
@@ -16,6 +17,8 @@ export interface PdfInkBackdropOptions {
     emphasisEnabled(): boolean;
     onError(error: unknown): void;
     onUpdating?(updating: boolean): void;
+    /** The Word emphasis toggle's availability on the page the view rests on, each time it changes. */
+    onEmphasis?(availability: EmphasisAvailability): void;
     signal?: AbortSignal;
 }
 export interface PdfInkBackdrop {

@@ -1,5 +1,6 @@
 import { createNativeViewLease, type NativePdfBackdrop, type NativeViewLease } from './nativeViewLease';
 import type { NativePdfViewerSource } from './NativePdfViewer';
+import type { EmphasisAvailability } from '../../types/reading';
 import { getPdfInkSourceState } from '../../whiteboard/host/preparePdfInkSession';
 import { getBoardRuntime } from '../../whiteboard/host/runtime';
 
@@ -21,6 +22,7 @@ export async function createNativePdfEditingLease(options: {
     isFocused(): boolean;
     emphasisEnabled(): boolean;
     onUpdating(updating: boolean): void;
+    onEmphasis?(availability: EmphasisAvailability): void;
     onPresented(): void;
     onError(error: unknown): void;
     onNotice(message: string): void;
@@ -45,7 +47,8 @@ export async function createNativePdfEditingLease(options: {
     if (!current()) throw new DOMException('PDF source changed', 'AbortError');
     const backdrop = await source.createBackdrop({ readOnly: false, isVisible: options.isVisible, isFocused: options.isFocused,
         emphasisEnabled: options.emphasisEnabled, signal, onError: options.onError,
-        onUpdating(value) { if (!signal.aborted && current()) options.onUpdating(value); } });
+        onUpdating(value) { if (!signal.aborted && current()) options.onUpdating(value); },
+        onEmphasis(value) { if (!signal.aborted && current()) options.onEmphasis?.(value); } });
     let transferred = false;
     try {
         signal.throwIfAborted();

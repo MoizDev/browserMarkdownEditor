@@ -1,3 +1,5 @@
+import type { Rect } from '../../platform/types';
+
 export interface EmphasisPoint { x: number; y: number }
 export type EmphasisCell = readonly [EmphasisPoint, EmphasisPoint, EmphasisPoint, EmphasisPoint];
 export interface EmphasisRegion {
@@ -10,10 +12,16 @@ export interface EmphasisRegion {
     scale: number;
 }
 
+export interface EmphasisMask {
+    cells: readonly EmphasisCell[];
+    guards: readonly Rect[];
+    deviceScale: number;
+}
+
 export function compositeEmphasis(off: Uint8Array | Uint8ClampedArray, on: Uint8Array | Uint8ClampedArray,
-    cells: readonly EmphasisCell[], region: EmphasisRegion): { pixels: Uint8Array; changedPixels: number } {
+    { cells, guards, deviceScale }: EmphasisMask, region: EmphasisRegion): { pixels: Uint8Array; changedPixels: number } {
     const { x, y, width, height, pageX, pageY, scale } = region;
-    if (![x, y, width, height].every(Number.isSafeInteger) || width <= 0 || height <= 0 ||
+    if (scale !== deviceScale || ![x, y, width, height].every(Number.isSafeInteger) || width <= 0 || height <= 0 ||
         !Number.isSafeInteger(x + width) || !Number.isSafeInteger(y + height) || width * height > 1_048_576 || ![pageX, pageY, scale].every(Number.isFinite) || scale <= 0 ||
         off.length !== width * height * 4 || on.length !== off.length) throw new RangeError('Invalid emphasis raster');
     const mask = new Uint8Array(width * height);
@@ -42,6 +50,20 @@ export function compositeEmphasis(off: Uint8Array | Uint8ClampedArray, on: Uint8
             }
             if (!(positive && negative)) mask[(py - y) * width + px - x] = 1;
         }
+    }
+    for (const guard of guards) {
+        const values = [guard.x, guard.y, guard.width, guard.height];
+        if (!values.every(Number.isFinite) || guard.width < 0 || guard.height < 0) throw new RangeError('Invalid emphasis guard');
+        const left = Math.max(x, Math.ceil(pageX + guard.x * scale - 0.5));
+        const right = Math.min(x + width - 1, Math.floor(pageX + (guard.x + guard.width) * scale - 0.5));
+        const top = Math.max(y, Math.ceil(pageY + guard.y * scale - 0.5));
+        const bottom = Math.min(y + height - 1, Math.floor(pageY + (guard.y + guard.height) * scale - 0.5));
+        // fill() counts a negative end from the array's end: a guard left of a tile cleared the rows below it (the
+        // lower-right tile of a Times page drew 0 emphasized pixels instead of 13,752).
+        if (left > right || top > bottom) continue;
+        coverageWork += (right - left + 1) * (bottom - top + 1);
+        if (coverageWork > width * height * 32 + 1_000_000) throw new RangeError('Emphasis mask exceeds work limit');
+        for (let py = top; py <= bottom; py++) mask.fill(0, (py - y) * width + left - x, (py - y) * width + right - x + 1);
     }
     const pixels = new Uint8Array(off);
     let changedPixels = 0;

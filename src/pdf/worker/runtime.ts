@@ -278,7 +278,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                         verifyClone(raw, item.clone.text(page));
                         if (!item.cloneRead) { item.cloneRead = true; settle(); }
                         const on = await runPdfRenderJob(item.clone.emphasisStroked(req, plan.objectIndexes, request.emphasis.strokeEm), bounds, hooks);
-                        const composed = compositeEmphasis(new Uint8Array(off.pixels), new Uint8Array(on.pixels), plan.cells,
+                        const composed = compositeEmphasis(new Uint8Array(off.pixels), new Uint8Array(on.pixels), plan,
                             { x: off.originX, y: off.originY, width: off.w, height: off.h, pageX: 0, pageY: 0, scale: req.scale });
                         pixels = composed.pixels.buffer as ArrayBuffer; changedPixels = composed.changedPixels;
                     }
@@ -318,7 +318,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                     if (plainPixels[i] !== clonePixels[i]) throw bad('EngineBroken', 'PDF emphasis clone raster mismatch');
                 }
                 const on = await runPdfRenderJob(item.clone.emphasisStroked(req, plan.objectIndexes, 0.035), bounds, hooks);
-                const composed = compositeEmphasis(new Uint8Array(off.pixels), new Uint8Array(on.pixels), plan.cells,
+                const composed = compositeEmphasis(new Uint8Array(off.pixels), new Uint8Array(on.pixels), plan,
                     { x: -1, y: -1, width: off.w, height: off.h, pageX: 0, pageY: 0, scale: p.scale });
                 let changedPixels = 0; const before = new Uint8Array(off.pixels);
                 for (let y = 1; y <= p.h; y++) for (let x = 1; x <= p.w; x++) {

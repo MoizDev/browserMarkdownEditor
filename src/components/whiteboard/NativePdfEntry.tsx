@@ -11,12 +11,14 @@ import type { NativeCanvasEntryProps } from './NativeCanvasEntry';
 import { createNativeAcquisitionOptions } from './nativeAcquisitionOptions';
 import { useNativeBoardAcquisition } from './useNativeBoardAcquisition';
 import NativePdfViewer from './NativePdfViewer';
+import type { EmphasisAvailability } from '../../types/reading';
 
 const VIEW_REASON = 'PDF annotation tools are unavailable in this view.';
 export interface NativePdfEntryProps extends NativeCanvasEntryProps {
     readonly legacyConversion?: boolean;
     readonly onLegacyConversionRefused?: (message: string) => void;
     readonly emphasisEnabled: boolean;
+    readonly onEmphasis?: (availability: EmphasisAvailability) => void;
     readonly onViewOriginal: () => void;
     readonly onNotice: (message: string) => void;
     readonly onOpenNotebookSource: (path: string) => void | Promise<void>;
@@ -84,6 +86,6 @@ export default function NativePdfEntry(props: NativePdfEntryProps) {
         : step ?? 'Preparing PDF annotations…'}</div>;
     return <NativePdfViewer adapter={acquired.adapter} board={acquired.adapter.board} identity={identity} host={nativeCanvasHost} sourceState={source}
         file={props.file} isVisible={props.isVisible} isFocused={props.isFocused} diskHeld={props.diskHeld} theme={props.theme}
-        emphasisEnabled={props.emphasisEnabled} zoomLimits={props.zoomLimits} insets={props.insets}
+        emphasisEnabled={props.emphasisEnabled} onEmphasis={props.onEmphasis} zoomLimits={props.zoomLimits} insets={props.insets}
         registerKeyboardTarget={props.registerKeyboardTarget} onFocusPane={props.onFocusPane} onNotice={props.onNotice} onError={onError} />;
 }

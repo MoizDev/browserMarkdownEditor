@@ -24,10 +24,10 @@ type Flight = { page: number; epoch: number; controller: AbortController; promis
 const CACHE_LIMIT = 256, SCHEDULE_LIMIT = 256;
 const PLAIN: PdfEmphasisVariant = Object.freeze({ variant: 'plain', profileKey: 'plain' });
 const REASONS: Record<NonNullable<PageProbeResult['reason']>, string> = {
-    'no-text': 'No eligible visible text was found on this page.',
-    'no-eligible-prefixes': 'No eligible word prefixes were found on this page.',
-    'ambiguous-glyphs': 'This page’s glyph geometry cannot be safely emphasized.',
-    'no-visible-change': 'No visible emphasis change was found at the bounded proof resolution.',
+    'no-text': 'This page has no text to emphasize; a scanned page is a picture of its words.',
+    'no-eligible-prefixes': 'No word on this page can be emphasized safely: its text is see-through, outlined, overlapping or right-to-left.',
+    'ambiguous-glyphs': 'This page’s letters overlap in ways that cannot be emphasized safely.',
+    'no-visible-change': 'Thickening this page’s letters changes nothing on screen: the PDF draws them in a way that cannot be thickened, such as Type 3 glyphs or text under a scanned image.',
 };
 
 export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmphasisController {
@@ -138,7 +138,7 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
             if (!canCopy()) return { kind: 'unavailable', reason: 'This PDF does not permit text extraction.' };
             const verdict = verdicts.get(page);
             if (!verdict) return { kind: 'unknown', reason: visible && scheduled.includes(page) ? 'Checking word emphasis…'
-                : visible && enabled && pages.includes(page) ? 'This page is outside the bounded emphasis work window.'
+                : visible && enabled && pages.includes(page) ? 'This page is too far from the one in view to be checked.'
                     : 'Word emphasis has not been checked on this page.' };
             if ('error' in verdict) return { kind: 'unavailable', reason: 'Word emphasis could not be verified. Retry when the page is available.' };
             if (verdict.result.capability === 'supported' && verdict.result.changedPixels > 0) return { kind: 'active' };

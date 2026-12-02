@@ -125,6 +125,18 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     let disposed = false, updating = false;
     let latestView: ViewState | null = null;
     let presentedOn: CompositorBackend | undefined;
+    // Annotate draws Word emphasis like Original, so its header toggle follows the same per-page verdict: without it the
+    // toggle stayed disabled ("Checking original PDF text…") over a page drawn emphasized, and could not turn it off.
+    let reported = '';
+    const reportEmphasis = () => {
+        if (disposed || !lease.visible || lease.focusPage < 0 || !options.onEmphasis) return;
+        const capability = emphasis.capability(lease.focusPage);
+        const availability = capability.kind === 'active' ? { kind: 'toggle' as const }
+            : { kind: 'inactive' as const, reason: capability.reason ?? 'Word emphasis is unavailable on this page.' };
+        const key = JSON.stringify(availability);
+        if (key === reported) return;
+        reported = key; options.onEmphasis(availability);
+    };
     const sync = () => {
         const views = [...retained.views].filter(view => view.visible);
         pdf.setVisible(views.length > 0);
@@ -150,7 +162,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         const pages: number[] = [];
         for (let page = Math.max(0, pageAt(stack, top)); page < stack.rects.length && stack.rects[page].y < bottom; page++) pages.push(page);
         lease.pages = pages; lease.focusPage = pages[0] ?? -1; lease.moving = view.moving;
-        focus.setFocused(lease.visible && lease.focused); sync();
+        focus.setFocused(lease.visible && lease.focused); sync(); reportEmphasis();
         return { token, source: 'original', variant: lease.enabled ? 'emphasis' : 'plain',
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
@@ -195,6 +207,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         : `emphasis:${lease.pages.flatMap(page => { const variant = emphasis.variant(page); return variant.variant === 'emphasis' ? [`${page}:${variant.profileKey}`] : []; }).join()}`;
     let drawn = drawnEmphasis();
     const unsubscribeFont = subscribePdfFontEpoch(pdf.docKey, refresh), unsubscribeEmphasis = emphasis.subscribe(() => {
+        reportEmphasis();
         const next = drawnEmphasis();
         if (next === drawn) return;
         drawn = next; refresh();

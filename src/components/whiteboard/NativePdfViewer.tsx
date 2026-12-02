@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ActiveFile, Theme } from '../../types';
+import type { EmphasisAvailability } from '../../types/reading';
 import { createNativeViewLease, type NativePdfBackdrop, type NativeViewLease } from './nativeViewLease';
 import type { HostedBoardAdapter } from './boardSessionAdapter';
 import { NativeCanvasEditing, type NativeEditingRenderContext, type NativeEditingViewOptions } from './NativeCanvasEditing';
@@ -24,7 +25,7 @@ export interface NativePdfViewerSource {
     getSnapshot(): {
         readonly source: { readonly source: { readonly token: Readonly<{ documentId: string; session: number; vaultEpoch: number; bytesGeneration: number }> }; isCurrent(): boolean; createBackdrop(options: {
             readOnly: boolean; isVisible(): boolean; isFocused(): boolean; emphasisEnabled(): boolean;
-            onError(error: unknown): void; onUpdating?(updating: boolean): void; signal?: AbortSignal;
+            onError(error: unknown): void; onUpdating?(updating: boolean): void; onEmphasis?(availability: EmphasisAvailability): void; signal?: AbortSignal;
         }): Promise<Omit<NativePdfBackdrop, 'assertCaptureCurrent' | 'sourceToken' | 'isCurrentSource'>> };
         readonly status: 'ready' | 'rebinding' | 'read-only' | 'failed';
         readonly reason?: string;
@@ -58,6 +59,7 @@ export interface NativePdfViewerProps {
     readonly diskHeld: boolean;
     readonly theme: Theme;
     readonly emphasisEnabled: boolean;
+    readonly onEmphasis?: (availability: EmphasisAvailability) => void;
     readonly zoomLimits: ViewOptions['limits'];
     readonly insets: ViewOptions['insets'];
     readonly registerKeyboardTarget: (path: string, focus: () => void) => () => void;
@@ -127,6 +129,7 @@ function PdfViewLease({ props, sourceState, handoff, awaitingPresentation, rebin
                         isVisible: () => alive && latest.current.isVisible,
                         isFocused: () => alive && latest.current.isVisible && latest.current.isFocused,
                         emphasisEnabled: () => latest.current.emphasisEnabled,
+                        onEmphasis: value => { if (alive && sequence.current === generation) latest.current.onEmphasis?.(value); },
                         onError: report, onUpdating: value => { if (alive && sequence.current === generation) setUpdating(value); }, signal: abort.signal });
                     if (!alive || abort.signal.aborted) { backdrop.dispose(); return; }
                     if (!currentSource(source)) {
@@ -293,6 +296,7 @@ function PdfEditingView({ props, onUnavailable }: { props: NativePdfViewerProps;
                     parameters: { visible: value.isVisible, focused: value.isFocused, theme: value.theme, inverted: invertedRef.current },
                     isVisible: () => latest.current.isVisible, isFocused: () => latest.current.isVisible && latest.current.isFocused,
                     emphasisEnabled: () => latest.current.emphasisEnabled, onUpdating: setUpdating,
+                    onEmphasis: availability => latest.current.onEmphasis?.(availability),
                     onPresented: () => setAwaitingPresentation(false), onError: value.onError, onNotice: notice, onNoticeCleared: clearNotice });
                 if (handoff.current === capturedHandoff) handoff.current = null;
                 return view;

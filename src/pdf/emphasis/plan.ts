@@ -3,6 +3,7 @@ import type { RawPageText } from '../engine/types';
 import { GENERATED, INVISIBLE, LINE_HYPHEN, OUTSIDE, UNICODE_ERROR, character, differentLine, strongRtl } from '../text/types';
 import { emphasisGlyphCell } from './cell';
 import { EmphasisInkIndex } from './collision';
+import type { Rect } from '../../platform/types';
 import type { EmphasisCell, EmphasisPoint } from './composite';
 
 export interface EmphasisPlan {
@@ -10,6 +11,11 @@ export interface EmphasisPlan {
     eligibleGlyphs: number;
     objectIndexes: Int32Array;
     cells: EmphasisCell[];
+    /** Page-space boxes the composite never copies into: each nonselected glyph's ink near a cell, grown by its
+     * stroke and one device pixel, so a suffix or a neighbouring line is never thickened or overprinted. */
+    guards: Rect[];
+    /** The device scale the guards' pixel was measured at; the composite refuses any other. */
+    deviceScale: number;
 }
 interface GlyphCluster { first: number; end: number; token: number; ambiguous: boolean }
 interface Candidate { token: number; glyphs: number[]; objects: number[]; cells: EmphasisCell[] }
@@ -55,7 +61,7 @@ export function buildEmphasisPlan(raw: RawPageText, options: { locale: string; d
             selection[i] = range.from <= offsets[i] && range.to >= offsets[i + 1] ? 1 : 2;
         }
     }
-    if (!ranges.length) return { candidates: 0, eligibleGlyphs: 0, objectIndexes: new Int32Array(), cells: [] };
+    if (!ranges.length) return { candidates: 0, eligibleGlyphs: 0, objectIndexes: new Int32Array(), cells: [], guards: [], deviceScale: options.deviceScale };
     const candidateTokens = new Set<number>();
     for (let i = 0; i < n; i++) if (selection[i] && tokens[i] >= 0) candidateTokens.add(tokens[i]);
 
@@ -145,14 +151,13 @@ export function buildEmphasisPlan(raw: RawPageText, options: { locale: string; d
         if (!(raw.flags[i] & GENERATED) && !/\s/u.test(character(raw.codepoints[i])) && !finiteBox(i)) unknownObjects.add(raw.object[i]);
     }
     active = active.filter(candidate => !candidate.objects.some(object => unknownObjects.has(object)));
-    for (let pass = 0; pass < 16; pass++) {
-        const selected = new Set(active.flatMap(candidate => candidate.glyphs));
-        const remaining = active.filter(candidate => !candidate.cells.some(cell => index.overlaps(cell, selected)));
-        if (remaining.length === active.length) break;
-        active = remaining;
-        if (pass === 15) throw new RangeError('Emphasis collision plan did not settle');
-    }
+    // A prefix's cell runs to the next glyph's origin, and its neighbours' ink (the suffix, the lines above and
+    // below) lies within a stroke and a pixel of it on nearly every word: rejecting such words left 0 of 327 on a
+    // Times-Roman page, 0 of 61-107 per OpenStax Biology page and 2 of 491 on a Chrome-printed one, so Word emphasis
+    // was unavailable on all of them. The neighbour's reach is cut out of the cell instead.
+    const selected = new Set(active.flatMap(candidate => candidate.glyphs)), guards = new Map<number, Rect>();
+    for (const candidate of active) for (const cell of candidate.cells) index.guards(cell, selected, guards);
     return { candidates: candidateTokens.size, eligibleGlyphs: active.reduce((sum, candidate) => sum + candidate.cells.length, 0),
         objectIndexes: Int32Array.from(new Set(active.flatMap(candidate => candidate.objects))),
-        cells: active.flatMap(candidate => candidate.cells) };
+        cells: active.flatMap(candidate => candidate.cells), guards: [...guards.values()], deviceScale: options.deviceScale };
 }

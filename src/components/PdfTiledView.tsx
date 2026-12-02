@@ -230,6 +230,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const paneRef = useRef<ReturnType<typeof usePlatformPane<PdfMirrorPixels>> | null>(null);
     const thumbsRef = useRef<PdfThumbnailsHandle | null>(null);
     const scrollbar = useRef<PdfScrollbarHandle | null>(null);
+    const scrollDragging = useRef(false);
     const surfaceId = useId();
     const links = useRef<PdfLinkOverlay | null>(null);
     const loadedLinks = useRef(new Set<number>());
@@ -301,6 +302,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         },
         page: () => livePage.get(),
         focus: () => { if (host && !host.contains(document.activeElement)) host.focus({ preventScroll: true }); },
+        dragging: value => {
+            scrollDragging.current = value;
+            // The platform reads `isInteracting` only in a frame: one is owed when the drag ends, or the view stayed moving.
+            if (!value) paneRef.current?.current?.invalidate('pdf-scroll-drag-end');
+        },
     }), [constraint, filePath, host, livePage, updateCamera]);
 
     useEffect(() => {
@@ -718,7 +724,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 revealMotion.current = null;
                 if (motion.correction) correctReveal(motion.correction.page, motion.correction.box, motion.revision);
             }
-        }, isInteracting: () => revealMotion.current !== null,
+        }, isInteracting: () => revealMotion.current !== null || scrollDragging.current,
         setInputEnabled: () => {},
         cancelViewWork: () => {
             if (sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }

@@ -218,6 +218,7 @@ function BoardPdfScrollbar({ lease, pages }: { lease: NativeViewLease; pages: nu
             return { offset: camera.y - bounds.minY, range: bounds.maxY - bounds.minY, extent: viewport.height / camera.z };
         },
         scrollTo: offset => { if (lease.isCurrent()) lease.scrollTo(lease.camera.bounds.minY + offset); },
+        dragging: active => lease.setScrollDragging(active),
         page: () => lease.getNavigationSnapshot().page,
         focus: from => {
             const target = boardInteraction(from);

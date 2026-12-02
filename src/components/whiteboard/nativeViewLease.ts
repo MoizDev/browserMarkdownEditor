@@ -101,6 +101,8 @@ export interface NativeViewLease extends BoardViewLease<object> {
     jump(page: number): void;
     /** Moves the view's top to `y` (world units), as a scrollbar does: a user's navigation, ending any glide. */
     scrollTo(y: number): void;
+    /** A scrollbar thumb drag is moving the view, as a contact on the board is (`PdfScrollPort.dragging`). */
+    setScrollDragging(active: boolean): void;
     /** Called for each frame the platform writes, after its camera is final (a scrollbar follows the picture). */
     subscribeFrame(listener: () => void): () => void;
     zoomBy(factor: number): void;
@@ -175,7 +177,7 @@ export function createNativeViewLease(options: {
     const token = Object.freeze(sourceToken ? { ...sourceToken } : { vaultEpoch: identity.vaultActivation, documentId: identity.documentId,
         session: identity.session, bytesGeneration: identity.bytesGeneration });
     const viewLease = ++serial, listeners = new Set<(change?: string) => void>(), frameListeners = new Set<() => void>();
-    let parameters = { ...options.parameters }, disposed = false, platformPane: PlatformPane | null = null;
+    let parameters = { ...options.parameters }, disposed = false, platformPane: PlatformPane | null = null, scrollDragging = false;
     let viewCommands: ((id: string) => boolean) | null = null;
     let readonlyOutline: ReturnType<typeof createSelectionHandles> | null = null;
     let inputPermitted = true;
@@ -499,7 +501,7 @@ export function createNativeViewLease(options: {
         paneId, viewLease,
         captureRegion, captureBlob,
         readSheetId: () => runtime.selection.getSnapshot().sheet,
-        ports: { consumeInput: timestamp => navigation.consumeInput(timestamp), isInteracting: () => navigation.isInteracting(),
+        ports: { consumeInput: timestamp => navigation.consumeInput(timestamp), isInteracting: () => navigation.isInteracting() || scrollDragging,
             setInputEnabled: enabled => navigation.setInputEnabled(enabled && inputPermitted && sourceCurrent() && parameters.visible),
             cancelViewWork: reason => navigation.cancelViewWork(reason),
             writeOverlays: frame => { refreshViewport(); recordViewport(); if (presentedFrame === frame.frameId) presentedView = { ...frame.view,
@@ -592,6 +594,12 @@ export function createNativeViewLease(options: {
             if (disposed || !Number.isFinite(y)) return;
             markUserNavigation(); platformPane?.cancelMotion();
             camera.setCamera({ ...camera.camera, y }); cameraOwner.changed();
+        },
+        setScrollDragging(active) {
+            if (disposed || scrollDragging === active) return;
+            scrollDragging = active;
+            // Read only in a frame: the end of a drag is owed one, or the view stayed moving.
+            if (!active) platformPane?.invalidate('scroll-drag-end');
         },
         subscribeFrame(listener) { frameListeners.add(listener); return () => frameListeners.delete(listener); },
         zoomBy(factor) {

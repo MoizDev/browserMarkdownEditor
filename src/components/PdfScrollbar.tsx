@@ -9,6 +9,10 @@ export interface PdfScrollPort {
     /** Null while the view has no size or camera yet. */
     read(): PdfScrollState | null;
     scrollTo(offset: number): void;
+    /** A thumb drag is moving the view (from its first move until it ends), as a contact on the pages is: its first step is
+     *  often many pages, which the camera alone takes for a jump and holds the old picture for, a refused frame at every
+     *  drag's start. A press that only jumps (Option-click) stays a jump. */
+    dragging?(active: boolean): void;
     /** The page the view shows now (0-based), for the bubble beside the thumb. */
     page(): number;
     /** Keyboard focus to the view's surface, so keys scroll on from where a drag left the view. */
@@ -37,7 +41,7 @@ const CONTROLS_CLEARANCE = 56;
 // `origin` is the track's top in client px, measured at the press: read on every move, it forced a style and layout
 // pass after each thumb write. The track cannot move under a held pointer.
 type Gesture =
-    | { kind: 'drag'; pointer: number; origin: number; grab: number }
+    | { kind: 'drag'; pointer: number; origin: number; grab: number; moved: boolean }
     | { kind: 'page'; pointer: number; origin: number; direction: 1 | -1; y: number; timer: number };
 
 interface Props {
@@ -152,6 +156,7 @@ export default function PdfScrollbar({ port, pageCount, controls, ref }: Props) 
             if (!active) return;
             if (active.kind === 'page' && active.timer) window.clearTimeout(active.timer);
             gesture.current = null;
+            if (active.kind === 'drag' && active.moved) latest.current.port.dragging?.(false);
             element.classList.remove('is-dragging');
             if (element.hasPointerCapture(active.pointer)) element.releasePointerCapture(active.pointer);
         };
@@ -175,10 +180,10 @@ export default function PdfScrollbar({ port, pageCount, controls, ref }: Props) 
             // The thumb is grabbed across the bar's whole width, as a macOS knob is: by its 6px element alone, a press
             // in the 14px bar beside it paged a screenful instead.
             if (y >= layout.top && y <= layout.top + layout.height) {
-                begin({ kind: 'drag', pointer: event.pointerId, origin, grab: y - layout.top });
+                begin({ kind: 'drag', pointer: event.pointerId, origin, grab: y - layout.top, moved: false });
             } else if (event.altKey) {
                 // Option-click jumps to the spot, as on macOS, and keeps the thumb in hand for a drag from there.
-                begin({ kind: 'drag', pointer: event.pointerId, origin, grab: layout.height / 2 });
+                begin({ kind: 'drag', pointer: event.pointerId, origin, grab: layout.height / 2, moved: false });
                 scrollToThumb(y - layout.height / 2);
             } else {
                 const direction = y < layout.top ? -1 : 1;
@@ -193,8 +198,10 @@ export default function PdfScrollbar({ port, pageCount, controls, ref }: Props) 
             const active = gesture.current;
             if (!active || active.pointer !== event.pointerId) return;
             const y = event.clientY - active.origin;
-            if (active.kind === 'drag') scrollToThumb(y - active.grab);
-            else active.y = y;
+            if (active.kind === 'drag') {
+                if (!active.moved) { active.moved = true; latest.current.port.dragging?.(true); }
+                scrollToThumb(y - active.grab);
+            } else active.y = y;
         };
         const up = (event: PointerEvent) => {
             event.stopPropagation();

@@ -104,7 +104,9 @@ come back to either.
   stops the frame's uploads, never its raster requests; previews get an upload grant (2 a frame) and visible sharp tiles the
   rest grant (`REST_EXACT_UPLOAD_BYTES`, 8 tiles) at rest or below 1 viewport/s. canvas2d gets the same through
   `host.imageReady(image, urgent)` (`rendering-platform`). While moving, a page shows ONE level: its preview until its visible
-  sharp tiles are all in (no sharp/soft checkerboard). A view is sharp once every visible exact tile is drawn, moving or not.
+  sharp tiles are all in (no sharp/soft checkerboard); canvas2d draws the admitted ones BENEATH the opaque preview meanwhile,
+  because it makes an image resident only by drawing it (hidden, the same 8 were admitted every frame and none stuck: sharp 134 ms
+  after a fling's stop against WebGL2's 0). A view is sharp once every visible exact tile is drawn, moving or not.
 - **Memory**: previews not planned are kept least recently used first up to `PREVIEW_KEEP_GPU_BYTES` (48 MiB) /
   `PREVIEW_KEEP_CPU_BYTES` (12 MiB, canvas2d: its whole CPU pool is ~70 MB), so a page seen this session comes back at once; previews are page visits for
   PDFium (~1.1 MB each until the document closes), so look-ahead stays short. They are the layer's own idle room: a preview AHEAD

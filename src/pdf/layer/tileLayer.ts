@@ -183,6 +183,7 @@ export class PdfTileLayer implements Layer {
     private readonly bridgeFailed = new Set<string>();
     private settledOrder: Entry[] | null = null;
     private readonly drawScratch: Entry[] = [];
+    private readonly drawScratchRest: Entry[] = [];
     private drawMemo: { view: ViewState; order: Entry[] | null; device: GfxDevice | null; rasterScale: number; revision: number; version: number; exactLast: boolean;
         unready: boolean } | null = null;
     private readonly coverScratch = new Map<number, Rect[]>();
@@ -239,6 +240,9 @@ export class PdfTileLayer implements Layer {
     /** canvas2d: the last `drawable` left in a bitmap this frame could not admit, because the hold rule still held it: that
      * frame is refused ('2d-prepare-required'), so it is not a shown picture. */
     private drewUnadmitted = false;
+    /** canvas2d: how many of the last `drawable`'s entries, at its start, are sharp tiles drawn beneath their page's preview. */
+    private underlay = 0;
+    private readonly underScratch: boolean[] = [];
 
     // Motion is the frozen view's: the platform derives it from the camera itself, whatever moved it (wheel, keys, a glide, the
     // board's wheel pan), so every host and backend agrees on when a view moves and how fast.
@@ -748,10 +752,12 @@ export class PdfTileLayer implements Layer {
         }
         const tiles = this.drawable(view, current, null, rasterScale, true);
         this.tapeFinerReplaced(tiles, rasterScale);
-        for (const entry of tiles) {
+        for (let index = 0; index < tiles.length; index++) {
+            const entry = tiles[index];
             if (!entry.bitmap) continue;
             const { source, destination } = this.quad(entry.request, stack.rects[entry.request.page], view);
-            this.markQuad(destination, coarserThan(entry.request.scale.scale, rasterScale));
+            // Beneath the page's preview, a sharp tile is not what the picture shows.
+            if (index >= this.underlay) this.markQuad(destination, coarserThan(entry.request.scale.scale, rasterScale));
             this.host.drawTexturedQuad(ctx, entry.bitmap, source, destination,
                 { opacity: 1, sampling: 'linear', ...(__BME_BENCH__ ? {
                     coverage: scaleDiffers(entry.request.scale.scale, rasterScale) ? 'standin' as const : 'current' as const,
@@ -1543,11 +1549,12 @@ export class PdfTileLayer implements Layer {
         const out = this.drawScratch;
         // A reused memo had no unready entry, so this is also its answer.
         this.drewUnadmitted = false;
-        if (!current) { out.length = 0; return out; }
+        if (!current) { out.length = 0; this.underlay = 0; return out; }
         const memo = this.drawMemo;
         if (memo && memo.view === view && memo.order === this.settledOrder && memo.device === device && memo.rasterScale === rasterScale &&
             memo.revision === this.contentRevision && memo.version === this.drawVersion && memo.exactLast === exactLast && !memo.unready) return out;
         out.length = 0;
+        this.underlay = 0;
         const viewport = { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z };
         this.settledOrder ??= [...this.entries.values()].filter(entry => entry.settled)
             .sort((a, b) => a.request.scale.scale - b.request.scale.scale);
@@ -1606,6 +1613,10 @@ export class PdfTileLayer implements Layer {
         // While moving, a page shows one level: its preview until its visible sharp tiles are all in, then the sharp tiles. Mixed, a
         // page swept past as a checkerboard of sharp and soft squares.
         const stack = this.latestView === view ? this.latestDemand?.stack : undefined;
+        const under = this.underScratch;
+        under.length = out.length;
+        under.fill(false);
+        let underlay = 0;
         if (view.moving && exact !== undefined && stack) {
             let previewed: Set<number> | null = null;
             for (let i = 0; i < out.length; i++) if (!hidden[i] && ready[i] && out[i].request.level === 'low') (previewed ??= new Set()).add(out[i].request.page);
@@ -1618,14 +1629,33 @@ export class PdfTileLayer implements Layer {
                     if (!hidden[i] && ready[i] && entry.request.page === page && !scaleDiffers(entry.request.scale.scale, exact)) sharp.push(rect(entry.request));
                 }
                 if (!sharp.length || covers(area, sharp)) continue;
+                let previews: Rect[] | null = null;
                 for (let i = 0; i < out.length; i++) {
-                    if (out[i].request.page !== page || scaleDiffers(out[i].request.scale.scale, exact)) continue;
+                    const entry = out[i];
+                    if (entry.request.page !== page || scaleDiffers(entry.request.scale.scale, exact)) continue;
+                    // canvas2d makes an image resident only by drawing it, and admits ~8 a frame: hidden here, the same few
+                    // were admitted every frame and never stuck, so a page could not turn sharp until the view rested (sharp
+                    // 134 ms after a fling's stop, 0 on WebGL2, which uploads in prepare). An admitted tile is drawn beneath
+                    // the page's opaque preview instead: uploaded, not shown.
+                    if (!device && !hidden[i] && ready[i]) {
+                        previews ??= out.filter((other, k) => !hidden[k] && ready[k] && other.request.page === page && other.request.level === 'low')
+                            .map(other => rect(other.request));
+                        const box = clipped(rect(entry.request), viewport);
+                        if (box && covers(box, previews)) { under[i] = true; underlay++; auditCount('pdf-page', 'draw:page-level-under'); continue; }
+                    }
                     hidden[i] = true; auditCount('pdf-page', 'draw:page-level-held');
                 }
             }
         }
         let j = 0;
-        for (let i = 0; i < out.length; i++) if (!hidden[i]) out[j++] = out[i];
+        if (underlay) {
+            // Beneath every other tile, so the page's preview covers them; the rest keep their order.
+            const rest = this.drawScratchRest;
+            rest.length = 0;
+            for (let i = 0; i < out.length; i++) if (under[i]) out[j++] = out[i]; else if (!hidden[i]) rest.push(out[i]);
+            for (const entry of rest) out[j++] = entry;
+            this.underlay = underlay;
+        } else for (let i = 0; i < out.length; i++) if (!hidden[i]) out[j++] = out[i];
         out.length = j;
         this.drawMemo = { view, order: this.settledOrder, device, rasterScale, revision: this.contentRevision, version: this.drawVersion, exactLast, unready };
         return out;

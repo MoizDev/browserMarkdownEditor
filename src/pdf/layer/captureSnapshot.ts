@@ -97,7 +97,7 @@ export function createPdfCaptureSnapshot(source: PdfCaptureSource, request: Capt
                     if (!reservation) return 'incomplete';
                     const key = makeTileKey(content, grid, tile);
                     const tileRequest: PdfTileRequest = { key, text: tileKeyString(key), page, tile, scale,
-                        level: 'exact', priority: 'visible-hole', distance: 0 };
+                        level: 'exact', priority: 'visible-hole', rank: 2, urgent: false, distance: 0 };
                     let bitmap: ImageBitmap | null = null;
                     try {
                         bitmap = await lease.document.producer.render(tileRequest, combined);

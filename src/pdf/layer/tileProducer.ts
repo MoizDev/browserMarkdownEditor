@@ -24,7 +24,7 @@ function abortError(signal: AbortSignal): unknown {
 }
 
 function priority(request: PdfTileRequest, focused: boolean): Priority {
-    return request.priority === 'prefetch' ? 2 : focused ? 0 : 1;
+    return request.priority === 'prefetch' && !request.urgent ? 2 : focused ? 0 : 1;
 }
 
 function uniformColour(pixels: ArrayBuffer): Uint8Array | null {

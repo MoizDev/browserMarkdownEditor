@@ -9,13 +9,24 @@ export interface PooledTexture {
     readonly bytes: number;
 }
 
-const FREE_TEXTURE_LIMIT = 32;
+// Textures let go by tiles wait here for the next tile of their size; few, since a resting view trims the pool and the governor's
+// evictGpu takes it first.
+const FREE_TEXTURE_LIMIT = 8;
 
 export class PdfTexturePool {
     private readonly free: PooledTexture[] = [];
     private freeBytes = 0;
 
     constructor(private readonly allocator: MemoryAllocator) {}
+
+    /** A free texture of exactly this size on this device, or null; never allocates. */
+    take(device: GfxDevice, width: number, height: number): PooledTexture | null {
+        const index = this.free.findIndex(item => item.device === device && item.width === width && item.height === height);
+        if (index < 0) return null;
+        const [item] = this.free.splice(index, 1);
+        this.freeBytes -= item.bytes;
+        return item;
+    }
 
     acquire(device: GfxDevice, width: number, height: number): PooledTexture | null {
         const index = this.free.findIndex(item => item.device === device && item.width === width && item.height === height);

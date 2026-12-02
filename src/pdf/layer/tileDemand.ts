@@ -1,6 +1,6 @@
 import {
     createTileGrid, exactScale, intersectingTiles, lowCoveragePlan, makeTileKey,
-    movingScale, pageAt, renderTokenKey, tileKeyString, tilePrefetchRegion,
+    movingScale, pageAt, previewLevelScale, renderTokenKey, tileKeyString, tilePrefetchRegion, wholePageTile,
 } from '../../platform/render';
 import type {
     PageStack, RasterTile, Rect, RenderToken, TileContentIdentity, TileDemandClass, TileKey, TileScale,
@@ -15,6 +15,11 @@ export interface PdfTileRequest {
     readonly scale: TileScale;
     readonly level: 'low' | 'motion' | 'exact';
     readonly priority: TileDemandClass;
+    /** Order of issue (`PdfRequestRank`). */
+    readonly rank: PdfRequestRank;
+    /** Sent at the pool's wanted priority (0/1) even when off screen: a preview the motion reaches soon is the only thing that will
+     * cover its page. Prefetch priority 2 is preempted and backed off by the pool. */
+    readonly urgent: boolean;
     readonly distance: number;
 }
 
@@ -35,6 +40,8 @@ export interface PdfDemandInput {
     readonly motionScaleOverride?: TileScale;
     readonly velocity: Readonly<{ x: number; y: number }>;
     readonly direction: Readonly<{ x: number; y: number }>;
+    /** A zoom is still changing: moving tiles take the quantized motion levels. */
+    readonly zooming?: boolean;
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
 
@@ -55,63 +62,126 @@ function intersection(a: Readonly<Rect>, b: Readonly<Rect>): Rect | null {
     return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
 }
 
+// Page previews: one engine request per page at about a quarter of the exact scale, longest side at most PREVIEW_MAX_EDGE. Measured
+// on the 820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview (the page's first touch,
+// its load and JPEG, is the cost) and is ~3x sharper, against 87 ms for its 30 exact tiles.
+const PREVIEW_DIVISOR = 4;
+export const PREVIEW_MAX_EDGE = 1024;
+// The pages the camera reaches within PREVIEW_LOOKAHEAD_S at its own velocity are planned; those within PREVIEW_URGENT_S outrank the
+// sharp tiles on screen. Planned only a viewport ahead, a preview landed a median 123 ms after its page was already on screen.
+export const PREVIEW_LOOKAHEAD_S = 0.6;
+const PREVIEW_URGENT_S = 0.4;
+// A page the view will have left before a preview could land is not asked for: asked anyway, most of a one-worker pool's previews
+// arrived for pages already gone (30 of 53 cancelled).
+const PREVIEW_LATENCY_S = 0.1;
+const PREVIEW_AHEAD_REST_VIEWPORTS = 1.5, PREVIEW_BEHIND_VIEWPORTS = 0.5, PREVIEW_URGENT_MIN_VIEWPORTS = 0.5;
+export const PREVIEW_AHEAD_MAX_VIEWPORTS = 12;
+const PREVIEW_MAX_PAGES = 16;
+// No sharp tile is started while the view crosses more than this many viewports a second: nothing drawn at that speed is seen
+// sharp, and each start takes a worker from the previews that are (flings50: ~48 tiles a page were rastered and thrown away).
+export const FULL_RES_MAX_VIEWPORTS_PER_S = 3;
+
+/** Ranks, lowest first: a visible page with nothing on it, then the previews the motion reaches soon, then the sharp tiles on
+ * screen, then the other previews, then sharp tiles ahead. */
+export type PdfRequestRank = 0 | 1 | 2 | 3 | 4;
+
 export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     const { stack, viewport } = input;
     if (!stack.rects.length || viewport.width <= 0 || viewport.height <= 0) return { requests: [] };
-    const motionScale = input.moving ? input.motionScaleOverride ?? movingScale(input.rasterScale, input.previousMotionScale) : undefined;
+    // A pure scroll rasters at the exact scale, so the tiles it draws are the ones the rest keeps; only a zoom still changing takes
+    // the quantized motion levels (exact scale for pans: sharp at the stop 267–301 → 0–117 ms, and 1.22x fewer pixels per tile).
+    const motionScale = input.moving && input.zooming
+        ? input.motionScaleOverride ?? movingScale(input.rasterScale, input.previousMotionScale) : undefined;
     // The key encodes the scale's float bits, and one zoom recomputes it with noise (1.4379084967320261 vs ...255):
     // each variant keyed a new tile and re-rastered identical pixels. Twelve significant digits is far below a texel.
     const scale = motionScale ?? exactScale(Number(input.rasterScale.toPrecision(12)));
-    const prefetch = tilePrefetchRegion(viewport, input.velocity, false, input.direction);
-    const lowRegion = tilePrefetchRegion(viewport, input.velocity, true, input.direction);
+    const speed = input.moving ? Math.abs(input.velocity.y) : 0;
+    const down = input.direction.y >= 0;
     const documentToken = renderTokenKey(input.token);
     const centreX = viewport.x + viewport.width / 2, centreY = viewport.y + viewport.height / 2;
-    const pages: Array<{ index: number; distance: number }> = [];
-    let first = pageAt(stack, lowRegion.y);
-    if (first < 0) return { requests: [], motionScale };
-    for (; first < stack.rects.length; first++) {
-        const rect = stack.rects[first];
-        if (rect.y >= lowRegion.y + lowRegion.height) break;
-        if (!intersection(rect, lowRegion) || rect.width <= 0 || rect.height <= 0) continue;
-        pages.push({ index: first, distance: Math.abs(rect.y + rect.height / 2 - centreY) });
-    }
-    pages.sort((a, b) => a.distance - b.distance || a.index - b.index);
     const requests: PdfTileRequest[] = [];
-    const add = (page: number, region: Readonly<Rect>, levelScale: TileScale, level: PdfTileRequest['level']) => {
+    const contentOf = (page: number): TileContentIdentity => ({
+        documentToken, sourceRole: input.source, pageOrRegion: String(page),
+        contentRevision: pdfVariantRevision(input.variant === 'plain' ? 'plain' : input.pageVariant?.(page) ?? input.variant,
+            input.fontEpoch ?? 0), colourVersion: 0, tileSchema: 1,
+    });
+    const classOf = (page: number, world: Readonly<Rect>): TileDemandClass => {
+        const visible = intersection(world, viewport);
+        return !visible ? 'prefetch' : input.covered(page, visible) ? 'visible-exact' : 'visible-hole';
+    };
+    const add = (page: number, region: Readonly<Rect>, levelScale: TileScale, level: PdfTileRequest['level'], rankOf: (priority: TileDemandClass) => PdfRequestRank) => {
         const rect = stack.rects[page];
         const grid = createTileGrid(rect, levelScale);
-        const content: TileContentIdentity = {
-            documentToken, sourceRole: input.source, pageOrRegion: String(page),
-            contentRevision: pdfVariantRevision(input.variant === 'plain' ? 'plain' : input.pageVariant?.(page) ?? input.variant,
-                input.fontEpoch ?? 0), colourVersion: 0, tileSchema: 1,
-        };
+        const content = contentOf(page);
         for (const tile of intersectingTiles(grid, region)) {
             const worldTile = { x: tile.clip.left, y: tile.clip.top,
                 width: tile.clip.right - tile.clip.left, height: tile.clip.bottom - tile.clip.top };
-            const visible = intersection(worldTile, viewport);
-            const priority: TileDemandClass = !visible ? 'prefetch' :
-                input.covered(page, visible) ? 'visible-exact' : 'visible-hole';
+            const priority = classOf(page, worldTile);
             const key = makeTileKey(content, grid, tile);
-            requests.push({ key, text: tileKeyString(key), page, tile, scale: levelScale, level, priority,
+            const rank = rankOf(priority);
+            requests.push({ key, text: tileKeyString(key), page, tile, scale: levelScale, level, priority, rank, urgent: rank <= 1,
                 distance: Math.hypot(worldTile.x + worldTile.width / 2 - centreX, worldTile.y + worldTile.height / 2 - centreY) });
         }
     };
-    for (const { index } of pages) {
-        const area = intersection(stack.rects[index], prefetch);
-        if (area) add(index, area, scale, motionScale ? 'motion' : 'exact');
+
+    // Previews along the camera's path.
+    const ahead = Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS,
+        Math.max(viewport.height * PREVIEW_AHEAD_REST_VIEWPORTS, speed * PREVIEW_LOOKAHEAD_S));
+    const behind = viewport.height * PREVIEW_BEHIND_VIEWPORTS;
+    const urgent = Math.max(viewport.height * PREVIEW_URGENT_MIN_VIEWPORTS, speed * PREVIEW_URGENT_S);
+    const top = down ? viewport.y - behind : viewport.y - ahead;
+    const bottom = down ? viewport.y + viewport.height + ahead : viewport.y + viewport.height + behind;
+    const lowRegion = { x: viewport.x, y: top, width: viewport.width, height: bottom - top };
+    const previewPages: Array<{ index: number; gap: number }> = [];
+    for (let index = Math.max(0, pageAt(stack, top)); index < stack.rects.length; index++) {
+        const rect = stack.rects[index];
+        if (rect.y >= bottom) break;
+        if (rect.y + rect.height <= top || rect.width <= 0 || rect.height <= 0) continue;
+        const remaining = down ? rect.y + rect.height - viewport.y : viewport.y + viewport.height - rect.y;
+        if (speed > 0 && remaining < speed * PREVIEW_LATENCY_S) continue;
+        const onScreen = rect.y < viewport.y + viewport.height && rect.y + rect.height > viewport.y;
+        const gap = onScreen ? 0 : down ? rect.y - (viewport.y + viewport.height) : viewport.y - (rect.y + rect.height);
+        previewPages.push({ index, gap: gap < 0 ? viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS - gap : gap });
     }
-    for (const { index } of pages.slice(0, 12)) {
+    previewPages.sort((a, b) => a.gap - b.gap || a.index - b.index);
+    const previewRank = (priority: TileDemandClass, gap: number): PdfRequestRank =>
+        priority === 'visible-hole' ? 0 : priority === 'prefetch' && gap <= urgent ? 1 : 3;
+    for (const { index, gap } of previewPages.slice(0, PREVIEW_MAX_PAGES)) {
         const rect = stack.rects[index];
         const low = lowCoveragePlan(rect.width, rect.height, input.fitWidthZoom, input.nominalDpr);
-        if (low.scale.scale >= scale.scale) continue;
-        const area = low.tiledRegions ? intersection(rect, lowRegion) : rect;
-        if (area) add(index, area, low.scale, 'low');
+        if (low.tiledRegions) {
+            // A page far longer than wide (a receipt, a scroll) previews only the part near the view, in tiles.
+            const area = intersection(rect, lowRegion);
+            if (area && low.scale.scale < scale.scale) add(index, area, low.scale, 'low', priority => previewRank(priority, gap));
+            continue;
+        }
+        const previewScale = previewLevelScale(scale.scale, Math.max(rect.width, rect.height), PREVIEW_DIVISOR, PREVIEW_MAX_EDGE);
+        if (previewScale.scale >= scale.scale) continue;
+        const tile = wholePageTile(rect, previewScale);
+        const key: TileKey = Object.freeze({ ...contentOf(index), rasterScaleToken: `${previewScale.token}:page`, ...tile.interior });
+        const priority = classOf(index, rect);
+        const rank = previewRank(priority, gap);
+        requests.push({ key, text: tileKeyString(key), page: index, tile, scale: previewScale, level: 'low', priority, rank,
+            urgent: rank <= 1, distance: gap });
     }
-    requests.sort((a, b) => {
-        const rank = (request: PdfTileRequest) => request.priority === 'visible-hole' ?
-            (request.level === 'low' ? 0 : 1) : request.priority === 'visible-exact' ? 2 : 3;
-        return rank(a) - rank(b) || a.distance - b.distance || a.page - b.page ||
-            a.tile.row - b.tile.row || a.tile.column - b.tile.column;
-    });
+
+    // Sharp tiles: on screen and a little ahead, unless the view moves too fast for them to be seen.
+    if (speed < FULL_RES_MAX_VIEWPORTS_PER_S * viewport.height) {
+        const prefetch = tilePrefetchRegion(viewport, input.velocity, false, input.direction);
+        const pages: Array<{ index: number; distance: number }> = [];
+        for (let index = Math.max(0, pageAt(stack, prefetch.y)); index < stack.rects.length; index++) {
+            const rect = stack.rects[index];
+            if (rect.y >= prefetch.y + prefetch.height) break;
+            if (!intersection(rect, prefetch) || rect.width <= 0 || rect.height <= 0) continue;
+            pages.push({ index, distance: Math.abs(rect.y + rect.height / 2 - centreY) });
+        }
+        pages.sort((a, b) => a.distance - b.distance || a.index - b.index);
+        for (const { index } of pages) {
+            const area = intersection(stack.rects[index], prefetch);
+            if (area) add(index, area, scale, motionScale ? 'motion' : 'exact', priority => priority === 'prefetch' ? 4 : 2);
+        }
+    }
+    requests.sort((a, b) => a.rank - b.rank || a.distance - b.distance || a.page - b.page ||
+        a.tile.row - b.tile.row || a.tile.column - b.tile.column);
     return { requests, motionScale };
 }

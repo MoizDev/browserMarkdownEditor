@@ -13,7 +13,8 @@ export type { TileKey, TileScale, TileGrid, RasterTile, TileContentIdentity } fr
 export type { TileDemand, TileDemandClass } from './tiles/demand';
 export { createPlatformMirrors } from './createPlatformMirrors';
 export { createMirrorVersionBridge } from './mirrorBridge';
-export { renderTokenKey, createTileGrid, intersectingTiles, makeTileKey, tileKeyString, exactScale, movingScale, lowCoveragePlan } from './tiles/geometry';
+export { renderTokenKey, createTileGrid, intersectingTiles, makeTileKey, tileKeyString, exactScale, movingScale, lowCoveragePlan,
+    previewLevelScale, wholePageTile } from './tiles/geometry';
 export { tilePrefetchRegion } from './tiles/demand';
 export { pageStack, pageAt } from './pageStack';
 export { pagePresentation, cameraForPagedPosition, pagedPosition, fitWidthZ, pagedConstraint } from './camera';

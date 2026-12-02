@@ -43,6 +43,8 @@ interface ImageUse {
     resident: boolean;
     admission: FrameBudget | null;
     admittedFrame?: number;
+    /** The frame an urgent grant admitted it in: drawn then even past the upload deadline. */
+    grantedFrame?: number;
     /** The last frame a draw asked for this image: only those are admitted ahead of their draw. */
     wantedFrame?: number;
 }
@@ -93,6 +95,9 @@ const tileSize = POLICY.tileInteriorPixels;
 const gutter = POLICY.tileGutterTexels;
 const maxImagePixels = (tileSize + 2 * gutter) ** 2;
 const wholeImagePixels = (POLICY.mediaTileInteriorPixels + 2 * gutter) ** 2;
+// Per frame, images a layer's picture waits on (`imageReady(image, true)`) are admitted over the upload allowance up to this many
+// bytes: at ~4 MiB a frame a resting PDF page's 30 tiles took ~480–530 ms to land on canvas2d against WebGL2's ~270.
+const URGENT_ADMIT_BYTES = 8 * maxImagePixels * 4;
 
 function sameToken(a: FrameToken | null, b: FrameToken): boolean {
     return !!a && a.vaultEpoch === b.vaultEpoch && a.documentId === b.documentId && a.bytesGeneration === b.bytesGeneration &&
@@ -156,6 +161,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
     private scene: Snapshot | null = null;
     private budget: FrameBudget | null = null;
     private nativeUploadUsed = false;
+    private urgentBytes = 0;
     private activeKey = '';
     private serial = 0;
     private generation = allocateSurfaceGeneration();
@@ -195,7 +201,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             markIncomplete: () => undefined,
             drawTexturedQuad: this.quad.bind(this) as PaneCompositor['resources']['drawTexturedQuad'],
             drawTexturedQuads: this.quads.bind(this) as PaneCompositor['resources']['drawTexturedQuads'],
-            imageReady: (image: DrawableImage) => this.imageReady(image) });
+            imageReady: (image: DrawableImage, urgent?: boolean) => this.imageReady(image, urgent) });
     }
 
     get surfaceGeneration(): number { return this.generation; }
@@ -269,7 +275,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         const view = frame.view;
         if (this.scene?.view !== view || budget.cameraEpoch !== view.epoch || !sameToken(this.options.currentToken(), budget.token)) return;
         if (!this.healthy()) return;
-        this.budget = budget; this.nativeUploadUsed = false;
+        this.budget = budget; this.nativeUploadUsed = false; this.urgentBytes = URGENT_ADMIT_BYTES;
         this.isolationBounds = null; this.isolationDepth = 0; this.maskDepth = 0;
         this.externalTargets = 0; this.multiply = false; this.admittedDepth = 0;
         const key = this.key(this.scene!, frame);
@@ -1004,7 +1010,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             this.drawImage(buffer, crop.image, { x: left - crop.rect.x, y: top - crop.rect.y, width: right - left, height: bottom - top }, dest);
         }
     }
-    private imageReady(image: DrawableImage): boolean {
+    private imageReady(image: DrawableImage, urgent = false): boolean {
         const back = this.buffers.get('back');
         if (!back || !(image instanceof ImageBitmap)) return !!back;
         if (image.width * image.height > wholeImagePixels) return true;
@@ -1024,6 +1030,11 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             try {
                 if (!use.lease) use.lease = this.reserveGpu(use.bytes);
                 if (use.lease && budget.claimUpload(use.bytes)) { use.admission = budget; return true; }
+                if (use.lease && urgent && this.urgentBytes >= use.bytes) {
+                    this.urgentBytes -= use.bytes; use.admission = budget; use.grantedFrame = budget.frameId;
+                    auditCount('compositor2d', 'image:urgent-grant');
+                    return true;
+                }
             } finally { this.busy--; }
         }
         if (made || use.lease) this.options.invalidate('2d-image-admission');
@@ -1043,7 +1054,8 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             buffer.images.set(source, use);
         }
         if (this.budget) use.wantedFrame = this.budget.frameId;
-        if (!use.resident && (!use.admission || use.admission.frameId !== this.budget?.frameId || !this.mayUpload(use.admission))) {
+        if (!use.resident && (!use.admission || use.admission.frameId !== this.budget?.frameId ||
+            !this.mayUpload(use.admission) && use.grantedFrame !== use.admission.frameId)) {
             this.missing = true; return;
         }
         const bytes = use.resident ? 0 : use.bytes;

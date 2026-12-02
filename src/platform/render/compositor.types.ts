@@ -96,7 +96,9 @@ export interface LayerHost {
     drawTexturedQuad(ctx: CanvasRenderingContext2D, image: DrawableImage, sourceRect: Readonly<Rect>, destRect: Readonly<Rect>, options: TexturedQuadOptions): void;
     drawTexturedQuads(pass: GpuPass, texture: TextureHandle, quads: readonly TexturedQuadSpec[], options: TexturedQuadOptions): void;
     drawTexturedQuads(ctx: CanvasRenderingContext2D, image: DrawableImage, quads: readonly TexturedQuadSpec[], options: TexturedQuadOptions): void;
-    imageReady(image: DrawableImage): boolean;
+    /** `urgent`: the layer's picture waits on this image (a visible page at rest, a page's only preview); it may be admitted over
+     * the frame's upload allowance, from a bounded per-frame grant (canvas2d only; a device uploads in the layer's own prepare). */
+    imageReady(image: DrawableImage, urgent?: boolean): boolean;
 }
 
 export interface CompositorResources {
@@ -111,7 +113,7 @@ export interface CompositorResources {
     drawTexturedQuad(ctx: CanvasRenderingContext2D, image: DrawableImage, sourceRect: Readonly<Rect>, destRect: Readonly<Rect>, options: TexturedQuadOptions): void;
     drawTexturedQuads(pass: GpuPass, texture: TextureHandle, quads: readonly TexturedQuadSpec[], options: TexturedQuadOptions): void;
     drawTexturedQuads(ctx: CanvasRenderingContext2D, image: DrawableImage, quads: readonly TexturedQuadSpec[], options: TexturedQuadOptions): void;
-    imageReady?(image: DrawableImage): boolean;
+    imageReady?(image: DrawableImage, urgent?: boolean): boolean;
 }
 
 export interface CompositorAppearance {

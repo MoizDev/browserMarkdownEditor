@@ -453,7 +453,7 @@ The bar across the top of a notebook is its paper:
 - **Delete last page** removes the last one. An empty page just goes; one with writing on it asks first, because that writing goes with it.
 - **Page thumbnails** opens a strip of pages down the left, showing what is written on each; click one to go there.
 - **Invert page colours** turns the paper black and the writing light, for working at night. It only changes how the notebook looks on screen; a PDF exported from it is still printed on white.
-- The **page box** shows the page you are on; type a number and press \`Enter\` to jump. The pages follow a scroll at once, however hard you swipe: a page not drawn yet shows as blank paper for a moment and fills in as it lands, and a jump (\`End\`, a page number, a zoom key) keeps the picture you had for at most a moment rather than going blank.
+- The **page box** shows the page you are on; type a number and press \`Enter\` to jump. The pages follow a scroll at once, however hard you swipe: during a fast swipe a page shows a slightly soft picture of itself (or, if even that has not arrived, blank paper for a moment) and turns sharp as the scroll slows and stops, and a jump (\`End\`, a page number, a zoom key) keeps the picture you had for at most a moment rather than going blank.
 
 The bar always stays one row. In a narrow pane (several panes side by side, say) the paper settings move behind the **⋯** button at the bar's end, then the thumbnails and invert buttons too; the page box always stays on the bar. Click **⋯** to open them; \`Escape\` or a click elsewhere closes it. A PDF you are writing on does the same with its thumbnails and invert buttons.
 

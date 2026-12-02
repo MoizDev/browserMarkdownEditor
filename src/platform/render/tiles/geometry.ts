@@ -185,6 +185,30 @@ export function* intersectingTiles(grid: TileGrid, region: Readonly<Rect>): Gene
     }
 }
 
+/** The quantized level nearest `exact / divisor` (rounded up) whose raster of a page with this longest side fits `maxEdge`. */
+export function previewLevelScale(exact: number, longest: number, divisor: number, maxEdge: number): TileScale {
+    positive(exact); positive(longest); positive(divisor); positive(maxEdge);
+    let level = Math.ceil(POLICY.movingTileLevelsPerOctave * Math.log2(exact / divisor));
+    while (longest * levelScale(level).scale > maxEdge) level--;
+    return levelScale(level);
+}
+
+/** One raster tile spanning a whole page at `scale`: a page preview rendered in ONE engine request. Its interior may exceed
+ * `tileInteriorPixels` (the engine accepts up to its own `maxTileEdge`); the gutter is the usual one texel. */
+export function wholePageTile(page: Readonly<Rect>, scale: TileScale): RasterTile {
+    validateTileRect(page);
+    const width = Math.ceil(page.width * scale.scale), height = Math.ceil(page.height * scale.scale);
+    integer(width); integer(height);
+    if (!width || !height) throw new RangeError('Tile domain underflow');
+    const gutter = POLICY.tileGutterTexels;
+    const edges = Object.freeze({ left: page.x, top: page.y, right: page.x + width / scale.scale, bottom: page.y + height / scale.scale });
+    const clip = Object.freeze({ left: page.x, top: page.y, right: page.x + page.width, bottom: page.y + page.height });
+    const textureWidth = width + 2 * gutter, textureHeight = height + 2 * gutter;
+    return Object.freeze({ column: 0, row: 0, interior: Object.freeze({ x: 0, y: 0, width, height }), edges, clip,
+        textureUV: Object.freeze({ left: gutter / textureWidth, top: gutter / textureHeight,
+            right: (gutter + width) / textureWidth, bottom: (gutter + height) / textureHeight }), textureWidth, textureHeight });
+}
+
 export function makeTileKey(content: TileContentIdentity, grid: TileGrid, tile: RasterTile): TileKey {
     return Object.freeze({ ...content, rasterScaleToken: grid.scale.token, ...tile.interior });
 }

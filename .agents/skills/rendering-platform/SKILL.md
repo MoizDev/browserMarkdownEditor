@@ -121,9 +121,11 @@ draws differently because a GPU exists.
 - `host.uniforms(bytes)` / `uniformsInto` are valid only during `drawGpu` (the encoder's fenced ring).
   `drawTexturedQuad(s)` take source texels including gutters and a device-pixel destination, on either backend; in an
   offscreen pass the destination is that pass's pixels (mapped against the surface, a CPU raster laid into a tile shrank).
-  `paintWorld`/`paintPage` install the common transform and page clip for 2D. `host.imageReady(image)` (2D) says
+  `paintWorld`/`paintPage` install the common transform and page clip for 2D. `host.imageReady(image, urgent?)` (2D) says
   whether a draw needs an upload not admitted this frame: draw a stand-in instead, because a canvas2d frame that
-  misses an image is not presented at all.
+  misses an image is not presented at all. `urgent` (the picture waits on it: a visible page at rest, a page's only preview)
+  admits it over the frame's allowance from a per-frame grant (`URGENT_ADMIT_BYTES`, 8 tiles): at ~4 MiB a frame a resting
+  page took ~500 ms to land on canvas2d. Only images a draw asked for in the last two frames are pre-admitted in prepare.
 - `critical` (scheduling: prepared first, uploads granted first) and `holdsFrame` (presentation: an incomplete frame is held
   back, the old picture staying; defaults to `critical`) are separate hooks on the definition. Both compositors refuse only
   for a holding layer (`CompositorLayer.holdsFrame`; canvas2d dropped the hook once and held on ANY incomplete layer).

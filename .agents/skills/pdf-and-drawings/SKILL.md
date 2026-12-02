@@ -65,7 +65,28 @@ come back to either.
 
 ## PDF tiles (`pdf/layer/`)
 
-- A tile owns its own pooled GPU texture (`texturePool.ts`); its CPU bitmap lease is released once GPU-resident.
+- **What is asked, in what order** (`tileDemand.ts` `planPdfTileDemand`). Two tiers: **page previews**, ONE engine request per
+  page at about exact/4 (longest side ≤ `PREVIEW_MAX_EDGE` 1024; `wholePageTile`, key `level:N:page`; a page longer than 16:1
+  keeps tiled low previews), and **sharp tiles** at the exact scale. A pure scroll rasters at the exact scale; the quantized
+  motion levels are only for a zoom still changing (`zooming`, 300 ms after its last step): at a motion level every tile was
+  re-rastered at rest. Previews are planned for the visible pages and the pages the camera reaches within 0.6 s at its own
+  velocity (`ViewState.velocity`; 1.5 viewports ahead at rest, 12 at most), skipping a page that leaves before a preview could
+  land. Ranks: a visible page with nothing on it → previews reached within 0.4 s → visible sharp tiles → other previews → sharp
+  tiles ahead. A preview the motion reaches soon is `urgent`: sent at priority 0/1, never the pool's preempted priority 2, and
+  its CPU bytes asked as need, not prefetch. No sharp tile starts above `FULL_RES_MAX_VIEWPORTS_PER_S` (3). Measured on the
+  820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview and is ~3x sharper.
+- **Issuing** (`tileLayer.ts` `prepare`): `RASTERS_IN_FLIGHT` (8) moving or not (3/4 left the layer full in ~90% of prepares);
+  an in-flight preview whose page is on screen or still ahead is never cancelled by a window that flapped; a refused upload
+  stops the frame's uploads, never its raster requests; previews get an upload grant (2 a frame) and visible sharp tiles the
+  rest grant (`REST_EXACT_UPLOAD_BYTES`, 8 tiles) at rest or below 1 viewport/s. canvas2d gets the same through
+  `host.imageReady(image, urgent)` (`rendering-platform`). While moving, a page shows ONE level: its preview until its visible
+  sharp tiles are all in (no sharp/soft checkerboard). A view is sharp once every visible exact tile is drawn, moving or not.
+- **Memory**: previews not planned are kept least recently used first up to `PREVIEW_KEEP_GPU_BYTES` (48 MiB) /
+  `PREVIEW_KEEP_CPU_BYTES` (12 MiB, canvas2d: its whole CPU pool is ~70 MB), so a page seen this session comes back at once; previews are page visits for
+  PDFium (~1.1 MB each until the document closes), so look-ahead stays short. At rest, sharp tiles no plan wants and more than
+  a viewport from the view are dropped (`trimAtRest`; a fling left ~162 MB resident at rest).
+- A tile owns a GPU texture taken from the layer's pool (`texturePool.ts` `take`/`release`, at most 8 free, cleared at rest);
+  its CPU bitmap lease is released once GPU-resident.
   `evictGpu` clears the free pool, then off-view and other-scale tiles, farthest first; a tile on screen or drawn by
   the last prepared frame stays. `releaseGpu` releases every page texture at once.
 - An opaque one-colour tile (blank page: the producer scans every raster, `pdfTileUniformColour`) is, on a device, a

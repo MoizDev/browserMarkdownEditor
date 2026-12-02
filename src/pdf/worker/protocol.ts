@@ -1,5 +1,4 @@
 import type { PageGeometry } from '../../platform/types';
-import type { PdfiumJbig2Regions } from '../engine/pdfium/imageRegions.types';
 import type { MainMessage, WorkerMessage } from '../../platform/workers/envelope';
 import type { PdfFontId } from '../fonts/catalogue';
 import type { PdfInkInspection } from '../writing/inkInspection.types';
@@ -61,6 +60,8 @@ export type PageTileArgs = PageArgs & TileVariant & {
     profileKey: string;
     annotations: boolean;
     forms: boolean;
+    /** Set by the pool only: the reply also carries the page's image regions (`imageRegions`), read before drawing. */
+    withRegions?: true;
 };
 export type PageTileResult = PageTileArgs & {
     pixels: ArrayBuffer;
@@ -103,7 +104,6 @@ export interface PdfEngineOps {
     'page.links': { args: PageArgs; result: RawPdfLink[] };
     'page.emphasisProbe': { args: PageProbeArgs; result: PageProbeResult };
     'page.complexity': { args: PageArgs; result: PageComplexity };
-    'page.imageRegions': { args: PageArgs; result: PdfiumJbig2Regions };
     'page.release': { args: PageArgs; result: Record<string, never> };
     'doc.outline': { args: { docKey: PdfDocKey }; result: RawOutlineNode[] };
     'doc.attachment': { args: { docKey: PdfDocKey; index: number; maxBytes: number }; result: ArrayBuffer };

@@ -255,11 +255,15 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             'page.tile': serial(async (value, ctx) => {
                 const { args, key, item } = lookup(value), page = pageNumber(args.page, item), request = args as unknown as PageTileArgs;
                 if (!backend || (request.variant !== 'plain' && request.variant !== 'emphasis') || typeof request.profileKey !== 'string') throw bad('RangeError', 'Invalid PDF tile');
-                const pageGeometry = geometry(key, item, page, ctx), start = performance.now();
+                const start = performance.now(), pageGeometry = geometry(key, item, page, ctx);
                 const req = { page, scale: request.scale, rect: request.rect, annotations: request.annotations, forms: request.forms };
                 const bounds = { rect: req.rect, maxTileEdge: binding.engine.limits.maxTileEdge, maxTileBytes: binding.engine.limits.maxTileBytes };
                 const hooks = { signal: ctx.signal, heartbeat: () => ctx.heartbeat(), cooperate: () => ctx.slice() };
-                const off = await runPdfRenderJob(item.doc.render(req), bounds, hooks);
+                if (request.withRegions !== undefined && request.withRegions !== true) throw bad('RangeError', 'Invalid PDF tile');
+                const regions = request.withRegions ? item.doc.imageRegions(page) : undefined;
+                // load: the page made ready to draw (loaded, its regions, geometry and complexity read): a page's first touch.
+                const job = item.doc.render(req), loadMs = performance.now() - start;
+                const off = await runPdfRenderJob(job, bounds, hooks);
                 let pixels = off.pixels, emphasisResult: { eligibleGlyphs: number; changedPixels: number } | undefined;
                 if (request.variant === 'emphasis') {
                     const raw = rawPage(item, page, false);
@@ -281,7 +285,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                     emphasisResult = { eligibleGlyphs: plan.eligibleGlyphs, changedPixels };
                 }
                 ctx.transfer(pixels); return { ...request, pixels, w: off.w, h: off.h, heapBytes: backend.heapBytes(),
-                    ms: { load: 0, render: performance.now() - start, copy: 0 }, ...(emphasisResult ? { emphasisResult } : {}) };
+                    ms: { load: loadMs, render: off.renderMs, copy: off.copyMs }, ...(emphasisResult ? { emphasisResult } : {}), ...(regions ? { imageRegions: regions } : {}) };
             }),
             'page.emphasisProbe': serial(async (value, ctx) => {
                 const { args, key, item } = lookup(value), page = pageNumber(args.page, item);
@@ -327,7 +331,6 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             'page.geometry': serial((value, ctx) => { const { args, key, item } = lookup(value); return geometry(key, item, pageNumber(args.page, item), ctx); }),
             'page.links': serial((value, ctx) => { const { args, key, item } = lookup(value), page = pageNumber(args.page, item); geometry(key, item, page, ctx); return item.doc.links(page); }),
             'page.complexity': serial(value => { const { args, item } = lookup(value); return item.doc.complexity(pageNumber(args.page, item)); }),
-            'page.imageRegions': serial(value => { const { args, item } = lookup(value); return item.doc.imageRegions(pageNumber(args.page, item)); }),
             'page.release': serial(value => { const { args, item } = lookup(value), page = pageNumber(args.page, item); item.raw.delete(page); item.loaded.delete(page); item.doc.releasePage(page); item.clone?.releasePage(page); return {}; }),
             'doc.outline': serial(value => { const { item } = lookup(value); return item.doc.outline({ maxDepth: 64, maxNodes: 20_000 }); }),
             'doc.inspectNotebook': serial(async (value, ctx) => {

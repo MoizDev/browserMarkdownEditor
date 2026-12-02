@@ -47,15 +47,8 @@ come back to either.
 - A dead native instance (abort, e.g. the render role's 1 GiB cap, or a trap) is `WorkerDied`, never `EngineBroken`:
   the worker client crashes and respawns a worker that replies so, blaming only the culprit request (bystanders carry
   it as `cause` and are requeued unblamed). Wasm memory never shrinks, so a slot is weighed against its BASELINE, the
-  worker's heap after each one-time document cost (open; the structure tree, read whole at a document's first TEXT read;
-  emphasis clone), which any replacement pays again (`pool/routing.ts`): busy, it drains (no new work, retired once idle)
-  at baseline + 256 MiB, never past 768; past 512 it serves only documents its worker reports paid (`settledDocs`); idle,
-  it is retired only for what a fresh worker would not pay again; a worker is grown only if what the document's workers
-  hold fits the budget with room to grow, and not before one of them has finished a page (`roomFor`). A slot's engine figures (heap, baseline, drain) are forgotten only when its generation changes (`syncGeneration`), never on an error's name: a request that expired still queued leaves its engine running.
-  A preempted job waits for its worker to rest before it goes back.
-  A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
-  (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
-  is requeued through `openOn`.
+  worker's heap after each one-time document cost it paid (open; the structure tree, read whole at a document's first
+  TEXT read; emphasis clone), which any replacement pays again (`pool/routing.ts`).
 - **Drawing never reads the structure tree.** A page's language matters only to a non-embedded font whose substitute
   depends on it (`pdfFontDependsOnLanguage`), so a source is "checked" (each page's language looked up, as before) only
   once the font bridge is asked for such a font: unchecked, it maps none and the operation reruns on a checked document
@@ -64,6 +57,26 @@ come back to either.
   The tree-walk language check yields nothing on a multi-page book anyway: PDFium's per-page tree lists other pages'
   kids as null, so `uniformPageLanguage` bails (only single-page tagged PDFs get a language). Proof of pixel identity:
   tagged ja/zh-Hant/zh-HK/ko/none PDFs with non-embedded Calibri + SourceHanSans, in the app, before/after.
+- **Routing** (`pool.ts` `pick`): text and side work (`TEXT_OPS`: text, find, links, probes, outline, attachments,
+  Annotate's inspections) goes to ONE text worker per document, never a page's home while another worker is live (idle,
+  it may take a wanted tile when every drawing worker is full). A page's first job goes to the least busy drawing worker
+  that has OPENED the document (warm-first: a new worker is pre-opened, `preopen`), its later jobs to that worker for
+  `HOME_MS` (it still has the page loaded: `PDF_PAGE_WINDOW` = 3 pages either side). A page's image regions come with its
+  tiles until one has brought them (`withRegions`; no separate round trip, no tile waits for another's). Hashed homes made one worker draw 90-97% of a fling's tiles.
+- **Replacement is make-before-break** (`replace`): busy past baseline + 256 MiB (min 512, max 640: 128 under the hard
+  line, room for the replacement to open), a fresh worker opens what the old one serves (a text worker's also reads the
+  structure) while the old one draws on, then the old one drains (no new work, retired once idle); past 768 it drains at
+  once; past 512 it takes on no new document cost (`admits`). It may run beside maxWorkers. Drained first, a replacement
+  took 1.9-3.6 s to its first tile: the 2 s frozen pictures of the 1- and 2-worker profiles. Idle workers are shed for
+  memory only at REST (no wanted work for 1 s), drawing workers first and most reclaimable first, replaced at once while
+  their document is in use; a shown document's text worker is kept through rests and the budget (re-reading the tree is
+  1.6 s). Drawing workers (80-115 MiB each after a 50-page fling) get the budget less the text workers' heap, never under 192 MiB (`drawingBudget`); a worker is
+  grown only if what the document's drawing workers hold fits that, and not before one has finished a page (`roomFor`).
+  A slot's engine figures (heap, baseline, drain) are forgotten only when its generation changes (`syncGeneration`), never on an error's name: a request that expired still queued leaves its engine running.
+  A preempted job waits for its worker to rest before it goes back.
+  A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
+  (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
+  is requeued through `openOn`.
 - Share opens, font and region work across waiters; keep priority-zero close and bounded page windows. Recovery is
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus

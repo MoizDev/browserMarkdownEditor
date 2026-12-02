@@ -20,8 +20,8 @@ export function extractPdfiumText(runtime: PdfiumRuntime, page: number, textPage
     const textMatrix = new Float32Array(n * 6), fontSize = new Float32Array(n), object = new Int32Array(n).fill(-1);
     const objectHandles: number[] = [], objectIds = new Map<number, number>();
     const modes: number[] = [], fills: number[] = [], mcids: number[] = [], objectFonts: number[] = [];
-    const sourceFontSizes: number[] = [], opacities: number[] = [], transparency: number[] = [];
-    const fontNames: string[] = [], fontAscents: number[] = [], fontDescents: number[] = [];
+    const sourceFontSizes: number[] = [], opacities: number[] = [], transparency: number[] = [], objectType3: number[] = [];
+    const fontNames: string[] = [], fontAscents: number[] = [], fontDescents: number[] = [], fontType3: boolean[] = [];
     const fontIds = new Map<number, number>();
     let truncated = count > n;
     const pageHasTransparency = runtime.call('FPDFPage_HasTransparency', page) !== 0;
@@ -34,6 +34,12 @@ export function extractPdfiumText(runtime: PdfiumRuntime, page: number, textPage
             if (fontNames.length >= Math.min(limits.maxFonts, 512)) { truncated = true; return 0xffff; }
             const length = runtime.call('FPDFText_GetFontInfo', textPage, characterIndex, 0, 0, scratch) >>> 0;
             let name = '';
+            // The engine has no font-type call, and Type 3 glyphs are drawn from their own content streams, which PDFium
+            // draws ignoring the text render mode, so Word emphasis's stroke cannot change one pixel of them. A Type 3 font
+            // is the only embedded font with neither a /BaseFont (a one-byte name: its terminator) nor descriptor /Flags,
+            // both required of every other embedded font. Measured: every font on all 820 pages of the Oxford biology
+            // textbook reads so; none of the Type 1, TrueType, CID TrueType, CID Type 0C and Type 1C fonts of six other books.
+            const type3 = length === 1 && runtime.call('FPDFFont_GetIsEmbedded', handle) === 1 && runtime.call('FPDFFont_GetFlags', handle) === 0;
             if (length > 0 && length <= 4096) {
                 name = withPdfiumMemory(runtime, length, pointer => {
                     const returned = runtime.call('FPDFText_GetFontInfo', textPage, characterIndex, pointer, length, scratch) >>> 0;
@@ -47,7 +53,7 @@ export function extractPdfiumText(runtime: PdfiumRuntime, page: number, textPage
             if (runtime.call('FPDFFont_GetAscent', handle, 1, scratch)) ascent = safeFloat(heapView(runtime, scratch, 4).getFloat32(0, true));
             if (runtime.call('FPDFFont_GetDescent', handle, 1, scratch)) descent = safeFloat(heapView(runtime, scratch, 4).getFloat32(0, true));
             const id = fontNames.length;
-            fontIds.set(handle, id); fontNames.push(name); fontAscents.push(ascent); fontDescents.push(descent);
+            fontIds.set(handle, id); fontNames.push(name); fontAscents.push(ascent); fontDescents.push(descent); fontType3.push(type3);
             return id;
         };
         const objectIndex = (handle: number, characterIndex: number): number => {
@@ -73,7 +79,8 @@ export function extractPdfiumText(runtime: PdfiumRuntime, page: number, textPage
             if (runtime.call('FPDFTextObj_GetFontSize', handle, scratch)) sourceSize = safeFloat(heapView(runtime, scratch, 4).getFloat32(0, true));
             sourceFontSizes.push(sourceSize);
             const font = runtime.call('FPDFTextObj_GetFont', handle) >>> 0;
-            objectFonts.push(fontIndex(font, characterIndex));
+            const fontId = fontIndex(font, characterIndex);
+            objectFonts.push(fontId); objectType3.push(fontType3[fontId] ? 1 : 0);
             return id;
         };
         for (let i = 0; i < n; i++) {
@@ -121,7 +128,7 @@ export function extractPdfiumText(runtime: PdfiumRuntime, page: number, textPage
         const raw: RawPageText = { n, truncated, codepoints, flags, loose, tight, origin, matrix, textMatrix, fontSize, object,
             objects: { renderMode: Uint8Array.from(modes), fill: Uint32Array.from(fills), mcid: Int32Array.from(mcids),
                 font: Uint16Array.from(objectFonts), sourceFontSize: Float32Array.from(sourceFontSizes),
-                opacity: Float32Array.from(opacities), hasTransparency: Uint8Array.from(transparency) },
+                opacity: Float32Array.from(opacities), hasTransparency: Uint8Array.from(transparency), type3: Uint8Array.from(objectType3) },
             fontNames, fontAscent: Float32Array.from(fontAscents), fontDescent: Float32Array.from(fontDescents) };
         return { raw, objectHandles };
     });

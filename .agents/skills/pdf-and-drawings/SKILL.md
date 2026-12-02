@@ -181,6 +181,9 @@ come back to either.
   reject a word because a neighbour reaches its cell: a cell runs to the next glyph's origin, so that rejected 327 of
   327 words on a Times page and left every page of OpenStax Biology unavailable. Text the stroke cannot thicken (Type 3
   glyphs, as in the Oxford textbook; text under a scan) changes no pixel, and the probe says so (`no-visible-change`).
+  A page whose every thickened object is Type 3 (`objects.type3`: embedded, no /BaseFont, no /Flags, `pdfium/text.ts`) is
+  answered `type3-glyphs` from its text, unrendered (it was ~3 full-page renders per resting page there); fonts may only
+  ever answer "unavailable": "supported" always needs the render proof. `pdf-emphasis:probe:*` audit counters count both.
   Annotate's header toggle reads the same per-page verdict, reported by its backdrop (`onEmphasis`).
 
 ## Source, authority and lifetime

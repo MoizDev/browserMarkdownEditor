@@ -15,7 +15,7 @@ export interface PageProbeArgs extends EmphasisSpec {
     profileKey: string;
     maxPixels: number;
 }
-export type ProbeReason = 'no-text' | 'no-eligible-prefixes' | 'ambiguous-glyphs' | 'no-visible-change';
+export type ProbeReason = 'no-text' | 'no-eligible-prefixes' | 'ambiguous-glyphs' | 'type3-glyphs' | 'no-visible-change';
 export interface ProbeGeometry {
     profile: typeof EMPHASIS_PROBE_PROFILE;
     scale: number;

@@ -104,7 +104,8 @@ export interface RawPageText extends ProjectableRawPageText {
         sourceFontSize: Float32Array;
         opacity: Float32Array;
         hasTransparency: Uint8Array;
-        type3?: Uint8Array;
+        /** 1 where the object's font is Type 3, whose glyphs no stroke changes (`pdfium/text.ts`). */
+        type3: Uint8Array;
     };
     struct?: NonNullable<ProjectableRawPageText['struct']> & {
         actualText?: Array<[mcid: number, text: string]>;

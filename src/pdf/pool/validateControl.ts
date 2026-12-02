@@ -94,12 +94,14 @@ export function validatePdfProbe(value: unknown, args: PageProbeArgs): PageProbe
     const capability = o.capability;
     if (capability !== 'supported' && capability !== 'unavailable') invalidPdfReply();
     const reason = o.reason === undefined ? undefined : text(o.reason, 64);
-    if (reason !== undefined && reason !== 'no-text' && reason !== 'no-eligible-prefixes' && reason !== 'ambiguous-glyphs' && reason !== 'no-visible-change') invalidPdfReply();
-    if (eligibleGlyphs > 0 && candidates === 0 || rendered !== (eligibleGlyphs > 0) ||
+    if (reason !== undefined && reason !== 'no-text' && reason !== 'no-eligible-prefixes' && reason !== 'ambiguous-glyphs' && reason !== 'type3-glyphs' &&
+        reason !== 'no-visible-change') invalidPdfReply();
+    if (eligibleGlyphs > 0 && candidates === 0 || rendered !== (eligibleGlyphs > 0 && reason !== 'type3-glyphs') ||
         capability === 'supported' && (!changedPixels || !rendered || reason !== undefined) ||
         capability === 'unavailable' && (changedPixels !== 0 || reason === undefined) ||
         reason === 'no-text' && (candidates !== 0 || eligibleGlyphs !== 0) ||
         (reason === 'no-eligible-prefixes' || reason === 'ambiguous-glyphs') && eligibleGlyphs !== 0 ||
+        reason === 'type3-glyphs' && eligibleGlyphs === 0 ||
         reason === 'no-visible-change' && !rendered || rendered && reason !== undefined && reason !== 'no-visible-change' ||
         !rendered && reason === 'no-visible-change') invalidPdfReply();
     return { complete: true, candidates, eligibleGlyphs, changedPixels, capability,

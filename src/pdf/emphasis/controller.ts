@@ -1,6 +1,7 @@
 import type { PdfPoolDocument } from '../pool/types';
 import { getPdfFontEpoch, subscribePdfFontEpoch } from '../fonts/profiles';
 import { validatePdfProbe } from '../pool/validateControl';
+import { auditCount } from '../../platform/render/renderAudit';
 import { EMPHASIS_ALGORITHM, EMPHASIS_MAX_PROBE_PIXELS, EMPHASIS_REVISION, EMPHASIS_STROKE_EM } from './profile';
 import type { EmphasisSpec, PageProbeResult } from './types';
 
@@ -31,6 +32,7 @@ const REASONS: Record<NonNullable<PageProbeResult['reason']>, string> = {
     'no-text': 'This page has no text to emphasize; a scanned page is a picture of its words.',
     'no-eligible-prefixes': 'No word on this page can be emphasized safely: its text is see-through, outlined, overlapping or right-to-left.',
     'ambiguous-glyphs': 'This page’s letters overlap in ways that cannot be emphasized safely.',
+    'type3-glyphs': 'This page’s letters are Type 3 glyphs, small drawings rather than font outlines, which cannot be thickened.',
     'no-visible-change': 'Thickening this page’s letters changes nothing on screen: the PDF draws them in a way that cannot be thickened, such as Type 3 glyphs or text under a scanned image.',
 };
 
@@ -82,11 +84,16 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         let promise: Promise<PageProbeResult>;
         try { promise = document.probe(args, { priority: priority(page), signal: controller.signal }); }
         catch { remember(page, { error: true }); notify(); queueMicrotask(pump); return; }
-        const current: Flight = { page, epoch: currentEpoch, controller, promise };
+        const current: Flight = { page, epoch: currentEpoch, controller, promise }, started = performance.now();
         flight = current;
         void promise.then(value => {
             if (flight !== current || controller.signal.aborted || disposed || document.closed || epoch !== currentEpoch) return;
-            try { remember(page, { result: validatePdfProbe(value, { ...args, docKey: document.docKey }) }); }
+            try {
+                const result = validatePdfProbe(value, { ...args, docKey: document.docKey });
+                // A rendered probe is three full-page renders; one decided from the page's text renders nothing.
+                auditCount('pdf-emphasis', result.probe.rendered ? 'probe:rendered' : 'probe:from-text', 1, { ms: Math.round(performance.now() - started) });
+                remember(page, { result });
+            }
             catch { remember(page, { error: true }); }
         }, () => {
             if (flight === current && !controller.signal.aborted && !disposed && !document.closed && epoch === currentEpoch) remember(page, { error: true });

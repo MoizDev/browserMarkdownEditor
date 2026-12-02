@@ -26,7 +26,7 @@ export function validateRawPdfText(raw: RawPageText, geometry: PageGeometry): vo
         raw.origin.length !== 2 * n || raw.matrix.length !== 4 * n || raw.textMatrix.length !== 6 * n || raw.fontSize.length !== n || raw.object.length !== n ||
         objects > MAX_OBJECTS || raw.objects.fill.length !== objects || raw.objects.mcid.length !== objects || raw.objects.font.length !== objects ||
         raw.objects.sourceFontSize.length !== objects || raw.objects.opacity.length !== objects || raw.objects.hasTransparency.length !== objects ||
-        raw.fontNames.length > MAX_FONTS || raw.fontAscent.length !== raw.fontNames.length || raw.fontDescent.length !== raw.fontNames.length ||
+        raw.objects.type3.length !== objects || raw.fontNames.length > MAX_FONTS || raw.fontAscent.length !== raw.fontNames.length || raw.fontDescent.length !== raw.fontNames.length ||
         raw.fontNames.some(name => typeof name !== 'string' || name.length > 128)) invalid();
     for (let i = 0; i < n; i++) {
         if (!validBox(raw.loose, i * 4, geometry.width, geometry.height) || !validBox(raw.tight, i * 4, geometry.width, geometry.height) ||
@@ -36,7 +36,7 @@ export function validateRawPdfText(raw: RawPageText, geometry: PageGeometry): vo
         for (let j = 0; j < 6; j++) if (!Number.isFinite(raw.textMatrix[i * 6 + j])) invalid();
     }
     for (let i = 0; i < objects; i++) if (!Number.isFinite(raw.objects.sourceFontSize[i]) || !Number.isFinite(raw.objects.opacity[i]) ||
-        raw.objects.opacity[i] < 0 || raw.objects.opacity[i] > 1 || raw.objects.hasTransparency[i] > 2) invalid();
+        raw.objects.opacity[i] < 0 || raw.objects.opacity[i] > 1 || raw.objects.hasTransparency[i] > 2 || raw.objects.type3[i] > 1) invalid();
     for (let i = 0; i < raw.fontNames.length; i++) if (!Number.isFinite(raw.fontAscent[i]) || !Number.isFinite(raw.fontDescent[i])) invalid();
     if (raw.struct) {
         const structure = raw.struct;

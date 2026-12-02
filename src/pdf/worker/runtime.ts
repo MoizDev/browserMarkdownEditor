@@ -148,6 +148,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             [plain.objects.renderMode, clone.objects.renderMode], [plain.objects.fill, clone.objects.fill],
             [plain.objects.font, clone.objects.font], [plain.objects.sourceFontSize, clone.objects.sourceFontSize],
             [plain.objects.opacity, clone.objects.opacity], [plain.objects.hasTransparency, clone.objects.hasTransparency],
+            [plain.objects.type3, clone.objects.type3],
             [plain.fontAscent, clone.fontAscent], [plain.fontDescent, clone.fontDescent],
         ];
         if (plain.n !== clone.n || plain.truncated || clone.truncated ||
@@ -297,9 +298,16 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 if (!planned.ok) throw new PdfEngineError(planned.error.name, planned.error.message);
                 const p = planned.geometry, raw = rawPage(item, page, false);
                 const plan = buildEmphasisPlan(raw, { locale: typeof args.locale === 'string' ? args.locale : 'en', deviceScale: p.scale });
-                const probe = { ...p, rendered: plan.eligibleGlyphs > 0 };
                 if (!plan.eligibleGlyphs) return { complete: true, candidates: plan.candidates, eligibleGlyphs: 0, changedPixels: 0,
-                    capability: 'unavailable', reason: raw.n ? 'no-eligible-prefixes' : 'no-text', probe };
+                    capability: 'unavailable', reason: raw.n ? 'no-eligible-prefixes' : 'no-text', probe: { ...p, rendered: false } };
+                // A page whose every thickened word is Type 3 glyphs is decided from its text: the proof's three renders
+                // (plain, the clone's check, stroked) can only find no change there, and on the Oxford textbook, all Type 3,
+                // they were ~3 full-page renders per page the view rests on, emphasis on or off, sharing the 1-worker
+                // profile's only worker with drawing, and the first opened the ~83 MB emphasis clone. Any other page still
+                // proves its change by rendering: "unavailable" is the only answer read from fonts.
+                if (plan.objectIndexes.every(object => raw.objects.type3[object] === 1)) return { complete: true, candidates: plan.candidates,
+                    eligibleGlyphs: plan.eligibleGlyphs, changedPixels: 0, capability: 'unavailable', reason: 'type3-glyphs', probe: { ...p, rendered: false } };
+                const probe = { ...p, rendered: true };
                 const req = { page, scale: p.scale, rect: { x: 0, y: 0, w: p.w, h: p.h }, annotations: true, forms: true };
                 const bounds = { rect: req.rect, maxTileEdge: binding.engine.limits.maxTileEdge, maxTileBytes: binding.engine.limits.maxTileBytes };
                 const hooks = { signal: ctx.signal, heartbeat: () => ctx.heartbeat(), cooperate: () => ctx.slice() };

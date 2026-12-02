@@ -27,7 +27,7 @@ export function buildEmphasisPlan(raw: RawPageText, options: { locale: string; d
         raw.origin.length !== 2 * n || raw.tight.length !== 4 * n || raw.loose.length !== 4 * n ||
         raw.matrix.length !== 4 * n || raw.textMatrix.length !== 6 * n || raw.fontSize.length !== n ||
         obj.fill.length !== objectCount || obj.font.length !== objectCount || obj.mcid.length !== objectCount ||
-        obj.sourceFontSize.length !== objectCount || obj.opacity.length !== objectCount || obj.hasTransparency.length !== objectCount ||
+        obj.sourceFontSize.length !== objectCount || obj.opacity.length !== objectCount || obj.hasTransparency.length !== objectCount || obj.type3.length !== objectCount ||
         raw.fontAscent.length !== raw.fontNames.length || raw.fontDescent.length !== raw.fontNames.length ||
         !Number.isFinite(options.deviceScale) || options.deviceScale <= 0) throw new RangeError('Incomplete emphasis metadata');
 

@@ -93,6 +93,21 @@ export function pdfFontLanguage(language: string): string | undefined {
     return region && REGION_LANGUAGE[region];
 }
 
+const HANGUL = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff\uffa0-\uffdc]/u;
+const KANA = /[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f\u{1b000}-\u{1b16f}]/u;
+const CJK = /[\u2e80-\u2fdf\u3000-\u303f\u3100-\u312f\u31a0-\u31bf\u3200-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff65\u{20000}-\u{3ffff}]/u;
+/** The language, keyed as `pdfFontLanguage`'s, that text in non-embedded fonts reads as by its script alone, for a page
+ * whose tags pick no region (none, `en`, or two regions): undefined when it holds no CJK. PDFium maps a font of an
+ * Identity-ordered CID font with the charset it gives a Latin one, so a family naming no region (Arial Unicode MS) got the
+ * Latin-only Noto Sans there and every ideograph, kana and hangul was drawn blank. Hangul picks Korean, the one payload
+ * that has it (and kana, and 8,138 ideographs); kana Japanese; anything else CJK is ambiguous Chinese: Simplified,
+ * whose payload holds 20,976 of the 20,992 URO ideographs and the kana as well. */
+export function pdfScriptLanguage(text: string): string | undefined {
+    if (HANGUL.test(text)) return 'ko';
+    if (KANA.test(text)) return 'ja';
+    return CJK.test(text) ? 'zh' : undefined;
+}
+
 // One language of each kind `languageRegion` tells apart (none, Japanese, Korean, Simplified, Traditional, Hong Kong):
 // resolvePdfFont reads the language only through that region, so a font resolving alike under all six resolves alike
 // under every language a page can carry.

@@ -147,6 +147,31 @@ function pageLanguage(runtime: PdfiumRuntime, page: number, hasForms: boolean, i
     return regions.values().next().value;
 }
 
+/** The page's text in non-embedded fonts from the first character a CJK font could be needed for (U+1100) up, for a page
+ * whose language picks no region: what its substitutes must still be able to draw. undefined if the text cannot be read.
+ * Read once per page and source (the hint is kept); measured on this engine: 0.9 ms for a 5,172-character page of Latin
+ * text in a non-embedded Arial, 0.1 ms for a 560-character one, against no cost at all for a book that embeds its fonts. */
+function nonEmbeddedWideText(runtime: PdfiumRuntime, page: number): string | undefined {
+    const textPage = runtime.call('FPDFText_LoadPage', page) >>> 0;
+    if (!textPage) return undefined;
+    try {
+        const count = runtime.call('FPDFText_CountChars', textPage);
+        if (!Number.isSafeInteger(count) || count < 0 || count > 200_000) return undefined;
+        const embedded = new Map<number, boolean>(), chars: string[] = [];
+        for (let i = 0; i < count && chars.length < 65_536; i++) {
+            const unicode = runtime.call('FPDFText_GetUnicode', textPage, i) >>> 0;
+            if (unicode < 0x1100 || unicode > 0x10ffff) continue;
+            const object = runtime.call('FPDFText_GetTextObject', textPage, i) >>> 0;
+            const font = object ? runtime.call('FPDFTextObj_GetFont', object) >>> 0 : 0;
+            if (!font) continue;
+            let own = embedded.get(font);
+            if (own === undefined) { own = runtime.call('FPDFFont_GetIsEmbedded', font) !== 0; embedded.set(font, own); }
+            if (!own) chars.push(String.fromCodePoint(unicode));
+        }
+        return chars.join('');
+    } finally { if (!runtime.aborted) runtime.call('FPDFText_ClosePage', textPage); }
+}
+
 function openFailure(runtime: PdfiumRuntime, access: PdfiumFileAccess): PdfEngineError {
     if (access.failed) return sourceUnreadable(access);
     const code = runtime.call('FPDF_GetLastError');
@@ -234,7 +259,7 @@ class PdfiumDocument implements BackendDoc {
     private admitLanguage(index: number, page: LoadedPage): void {
         const state = languagesOf(this.source), { hints } = state;
         if (!hints.has(index)) {
-            const language = pageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, {
+            let language = pageLanguage(this.runtime, page.handle, this.documentInfo.hasForms, {
                 key: tag => this.fonts.languageKey(tag),
                 catalog: () => {
                     if (state.catalog === undefined) throw new PdfLanguagePendingError(async () => { state.catalog ??= await readCatalogLanguage(this.source); });
@@ -242,6 +267,13 @@ class PdfiumDocument implements BackendDoc {
                 },
                 onStructure: () => { this.structureRead = true; },
             });
+            // With no region known, the text's own script picks one: drawn with none, CJK in a family naming no region
+            // (Arial Unicode MS) got the Latin-only face and every ideograph was blank, on untagged pages, `en` ones and
+            // pages mixing two regions alike. Latin-only text keeps no language, so its pixels never change.
+            if (language === undefined) {
+                const text = nonEmbeddedWideText(this.runtime, page.handle);
+                language = text ? this.fonts.scriptLanguage(text) : undefined;
+            }
             this.checkAccess(); hints.set(index, language ?? null);
             while (hints.size > 256) hints.delete(hints.keys().next().value!);
         }

@@ -59,7 +59,10 @@ come back to either.
   them; reading them as damage once gave no multi-page book a language), else the catalog's /Lang (`catalogLanguage.ts`,
   read once per source, off the native chain: `PdfLanguagePendingError`, which the worker awaits and reruns). Languages
   compare by the region they pick (`pdfFontLanguage`: `ja` = `ja-JP`); only two regions conflict (English words or
-  untagged text follow the page's one region); a page with no such text (`ANY_LANGUAGE`) restarts nothing. The bridge
+  untagged text follow the page's one region); a page with no such text (`ANY_LANGUAGE`) restarts nothing. A page
+  whose tags pick NO region (none, `en`, two regions) takes one from its non-embedded text's script (`pdfScriptLanguage`,
+  read from a text page only then): PDFium maps an Identity-ordered CID font with a Latin charset, so Arial Unicode MS
+  got Latin-only Noto Sans and every ideograph was blank; Latin-only text stays without a language. The bridge
   names each face by family AND payload (`fontBridge.ts`): PDFium caches faces by that name while any document on the
   worker uses them, so a family's first substitute stuck to every later document.
 - **Routing** (`pool.ts` `pick`): text and side work (`TEXT_OPS`: text, find, links, probes, outline, attachments,
@@ -90,7 +93,8 @@ come back to either.
   bounded; Retry is source-scoped (`retryPdfPool`). Never inflate credits/caps to hide a refusal.
 - Fonts are the 14 pinned payloads in `vendor/pdf-fonts` (`pdf/fonts/catalogue.ts`). Profiles hash approved ids plus
   actual SHAs; a font epoch change revokes models, tiles, find, selection and capture. Known charset beats a
-  conflicting language; ambiguous Chinese uses SC; two regions on one page, or none known, stay unknown.
+  conflicting language, a CJK family beats both; with no region known, hangul picks KR (the only payload with it),
+  kana JP, other CJK (ambiguous Chinese) SC; a page with no CJK text in non-embedded fonts stays without a region.
 - `pdf-lib` is allowed only in lazy metadata/writer work, never reader startup.
 
 ## PDF tiles (`pdf/layer/`)

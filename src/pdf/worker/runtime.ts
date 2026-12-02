@@ -1,7 +1,7 @@
 import { serve } from '../../platform/workers/serve';
 import type { WorkerContext } from '../../platform/workers/serve';
 import { PDF_PAGE_WINDOW, PdfEngineError, PdfFontPendingError, PdfLanguagePendingError } from '../engine/types';
-import { PDF_FONT_CATALOGUE, pdfFontDependsOnLanguage, pdfFontLanguage, resolvePdfFont } from '../fonts/catalogue';
+import { PDF_FONT_CATALOGUE, pdfFontDependsOnLanguage, pdfFontLanguage, pdfScriptLanguage, resolvePdfFont } from '../fonts/catalogue';
 import type { PdfFontId } from '../fonts/catalogue';
 import type { BackendDoc, PdfBackend, RawPageText } from '../engine/types';
 import { loadPdfiumBackend } from '../engine/pdfiumBackend';
@@ -232,7 +232,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
                 backend = await loadPdfiumBackend({ wasm, glueUrl: binding.glueUrl, abi: binding.abi, role: args.role,
                     buildId: args.buildId, artifactSha256: args.artifactSha256 });
                 const info = backend.init({ wasm, assetBase: args.assetBase, limits: args.limits, fonts: { request: spec => { const id = resolvePdfFont(spec); return id ? fonts.get(id) : undefined; },
-                    dependsOnLanguage: pdfFontDependsOnLanguage, languageKey: pdfFontLanguage } });
+                    dependsOnLanguage: pdfFontDependsOnLanguage, languageKey: pdfFontLanguage, scriptLanguage: pdfScriptLanguage } });
                 initBytes = baselineBytes = backend.heapBytes();
                 return { ...info, initMs: performance.now() - started, heapBytes: backend.heapBytes() };
             }),

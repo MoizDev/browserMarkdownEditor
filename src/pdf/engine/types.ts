@@ -50,6 +50,8 @@ export interface FontProvider {
     dependsOnLanguage(spec: FontSpec): boolean;
     /** The language standing for every language whose substitutes are all the same as `language`'s (undefined: as with none). */
     languageKey(language: string): string | undefined;
+    /** The language, keyed, that this text reads as by its script alone (undefined: one that needs no region). */
+    scriptLanguage(text: string): string | undefined;
 }
 export interface BackendEnv {
     wasm?: WebAssembly.Module;

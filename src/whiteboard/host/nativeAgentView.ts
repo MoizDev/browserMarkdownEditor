@@ -1,5 +1,5 @@
 import type { Camera, Rect, Viewport } from '../../platform/types';
-import { pagedPosition, type ViewportInsets } from '../../platform/render/camera';
+import { pageInView, pagedPosition, type ViewportInsets } from '../../platform/render/camera';
 import { pageAt } from '../../platform/render/pageStack';
 import type { SheetId } from '../model/ids';
 import { boardPageStack } from '../model/pages';
@@ -36,6 +36,7 @@ export function snapshotNativeAgentView(runtime: BoardRuntime, input: NativeAgen
     } else {
         const stack = boardPageStack(doc.host), position = stack && pagedPosition(camera, viewport, stack, input.insets);
         if (!stack || !position || (doc.host.kind !== 'notebook' && doc.host.kind !== 'pdf-ink')) return null;
+        const shownPage = pageInView(camera, viewport, stack, input.insets);
         const visiblePages: number[] = [];
         const first = Math.max(0, pageAt(stack, region.y)), last = Math.min(stack.rects.length - 1, pageAt(stack, region.y + region.height));
         for (let index = first; index <= last; index++) {
@@ -44,12 +45,12 @@ export function snapshotNativeAgentView(runtime: BoardRuntime, input: NativeAgen
                 && page.y < region.y + region.height && page.y + page.height > region.y) visiblePages.push(index + 1);
         }
         if (doc.host.kind === 'pdf-ink') {
-            view = { kind: 'pdf-annotate', surface: 'annotation', pageCount: stack.rects.length, page: position.page + 1,
+            view = { kind: 'pdf-annotate', surface: 'annotation', pageCount: stack.rects.length, page: shownPage + 1,
                 offset: position.offset, zoom: position.zoom, visiblePages, selectedText: null,
                 inverted: input.inverted ?? false, selectedShapeIds };
         } else {
             const paper = doc.host.paper;
-            view = { kind: 'notebook', pageCount: stack.rects.length, page: position.page + 1, offset: position.offset,
+            view = { kind: 'notebook', pageCount: stack.rects.length, page: shownPage + 1, offset: position.offset,
                 zoom: position.zoom, visiblePages, paper: `${paper.ruling} · ${paper.size} · ${paper.orientation}`, selectedShapeIds };
         }
     }

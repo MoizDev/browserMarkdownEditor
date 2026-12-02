@@ -1,4 +1,4 @@
-import { fitWidthZ, pageAt, pageStack } from '../../platform/render';
+import { fitWidthZ, pageAt, pageInView, pageStack } from '../../platform/render';
 import type { Camera, Rect, RenderToken, ViewState } from '../../platform/render';
 import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capture';
 import type { CompositorBackend } from '../../platform/render/compositor.types';
@@ -23,6 +23,9 @@ import { tiledPoolAdapter } from './poolAdapter';
 import { pdfSessionCapturer } from './sessionCapture';
 import { retainPdfFocus } from './startup';
 import type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
+
+const NO_INSETS = Object.freeze({ left: 0, right: 0, top: 0, bottom: 0 });
+
 export type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
 interface ViewLease { visible: boolean; focused: boolean; enabled: boolean; motion: PdfEmphasisMotion; pages: number[]; focusPage: number }
 interface Owner {
@@ -177,7 +180,8 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         const top = view.camera.y, bottom = top + view.viewport.height / view.camera.z;
         const pages: number[] = [];
         for (let page = Math.max(0, pageAt(stack, top)); page < stack.rects.length && stack.rects[page].y < bottom; page++) pages.push(page);
-        lease.pages = pages; lease.focusPage = pages[0] ?? -1;
+        lease.pages = pages;
+        lease.focusPage = pages.length ? pageInView(view.camera, view.viewport, stack, options.insets ?? NO_INSETS) : -1;
         const camera = view.camera, jumped = !lastCamera || lastCamera.x !== camera.x || lastCamera.y !== camera.y || lastCamera.z !== camera.z;
         lastCamera = camera;
         if (view.moving) {
@@ -188,7 +192,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         return { token, source: 'original', variant: lease.enabled ? 'emphasis' : 'plain',
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
-            rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, { left: 0, right: 0, top: 0, bottom: 0 }),
+            rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, NO_INSETS),
             nominalDpr: Math.min(view.viewport.dpr, 2) };
     } });
     let unsubscribeTransition: (() => void) | undefined;

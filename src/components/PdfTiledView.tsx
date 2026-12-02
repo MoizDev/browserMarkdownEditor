@@ -6,7 +6,7 @@ import PdfTiledRotateControls from './PdfTiledRotateControls';
 import PdfScrollbar, { type PdfScrollbarHandle, type PdfScrollPort } from './PdfScrollbar';
 import PdfCapabilitiesNotice from './PdfCapabilitiesNotice';
 import { assertPdfCaptureAllowed, assertPdfCopyAllowed, assertPdfRenderAllowed, PDF_ENCRYPTED_READ_ONLY, tiledPdfCapabilities } from '../utils/pdfCapabilities';
-import { cameraForPagedPosition, fitWidthZ, pageAt, pagePresentation, pageStack, pagedConstraint, pagedPosition } from '../platform/render';
+import { cameraForPagedPosition, fitWidthZ, pageAt, pageInView, pagePresentation, pageStack, pagedConstraint, pagedPosition } from '../platform/render';
 import type { PageStack } from '../platform/render';
 import type { Camera, PlatformPaneOptions, Rect, Viewport, ViewState } from '../platform/render';
 import type { PlatformPresentation } from '../platform/render/attachPlatformPane.types';
@@ -260,13 +260,14 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         if (!initialized.current || turning()) return;
         const pos = pagedPosition(camera.current, viewport.current, stack, INSETS);
         if (!pos) return;
-        livePage.set(pos.page);
+        const shown = pageInView(camera.current, viewport.current, stack, INSETS);
+        livePage.set(shown);
         scrollbar.current?.sync();
         writePdfViewPos(filePath, pos, false);
         if (positionFlush.current) clearTimeout(positionFlush.current);
         positionFlush.current = setTimeout(flushPdfViewPositions, 400);
         zoomPercent.set(Math.round(pos.zoom * 100));
-        thumbsRef.current?.setCurrentPage(pos.page);
+        thumbsRef.current?.setCurrentPage(shown);
     }, [filePath, stack, turning, livePage, zoomPercent]);
 
     const clamp = useCallback((next: Camera): Camera => {
@@ -341,7 +342,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         const target = stack.rects[Math.max(0, Math.min(stack.rects.length - 1, index))];
         if (!target) return;
         recordPdfNavigation(filePath, 'user-navigation');
-        updateCamera({ ...camera.current, y: target.y });
+        // The page lands below the top inset, where opening, Home and Annotate's own jump put it: against the pane's top
+        // edge, the 16 px above the anchor were page, and ⌘E then showed that page 16 px up, its top under Annotate's bar.
+        updateCamera({ ...camera.current, y: target.y - INSETS.top / camera.current.z });
     }, [filePath, stack, updateCamera]);
 
     const capturePictures = useCallback((wanted: ReadonlySet<number>, applied: (page: number) => number): Map<number, PdfPagePicture> => {
@@ -679,12 +682,13 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             })
                 .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
         }
-        pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? first : -1, active.current.isVisible, pdfEmphasisMotion(view, settled));
+        const shown = Math.max(first, pageInView(view.camera, view.viewport, stack, INSETS));
+        pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? shown : -1, active.current.isVisible, pdfEmphasisMotion(view, settled));
         for (const index of loadedLinks.current) if (!visible.has(index)) { links.current?.removePage(index); loadedLinks.current.delete(index); }
         for (const [index, task] of linkTasks.current) if (!visible.has(index)) { task.abort(); linkTasks.current.delete(index); }
         thumbsRef.current?.setPaused(!settled);
         // After the emphasis call, so the capabilities this pushes read the page as being checked rather than unchecked.
-        if (settled) setSettledPage(first);
+        if (settled) setSettledPage(shown);
     }, [pdf, session, stack, updateTextMirrorView]);
 
     const services = useMemo<Omit<PlatformPaneOptions<PdfMirrorPixels>, 'documentToken' | 'initialVisible' | 'initialFocused' | 'layers'>>(() => ({
@@ -806,7 +810,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 if (restored) {
                     camera.current = clamp(restored); initialized.current = true;
                     const opened = pagedPosition(camera.current, next, stack, INSETS);
-                    const openedPage = opened?.page ?? pos.page;
+                    const openedPage = opened ? pageInView(camera.current, next, stack, INSETS) : pos.page;
                     livePage.set(openedPage); setSettledPage(openedPage); thumbsRef.current?.setCurrentPage(openedPage);
                     if (opened) zoomPercent.set(Math.round(opened.zoom * 100));
                     if (!paperShown.current) {
@@ -947,7 +951,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 visiblePages.push(index + 1);
             }
             const selected = selectedText().trim();
-            return { kind: 'pdf', surface: 'original', pageCount: pdf.pages.length, page: position.page + 1,
+            return { kind: 'pdf', surface: 'original', pageCount: pdf.pages.length,
+                page: Math.max(0, pageInView(camera.current, viewport.current, stack, INSETS)) + 1,
                 offset: position.offset, zoom: position.zoom, visiblePages,
                 selectedText: selected ? selected.length > 20_000 ? `${selected.slice(0, 20_000)}…` : selected : null,
                 inverted: getPdfInverted() };

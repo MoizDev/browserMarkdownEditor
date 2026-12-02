@@ -24,7 +24,7 @@ type PdfMediaReader = NonNullable<ViewOptions['readPdfMedia']>;
 export interface NativePdfViewerSource {
     getSnapshot(): {
         readonly source: { readonly source: { readonly token: Readonly<{ documentId: string; session: number; vaultEpoch: number; bytesGeneration: number }> }; isCurrent(): boolean; createBackdrop(options: {
-            readOnly: boolean; isVisible(): boolean; isFocused(): boolean; emphasisEnabled(): boolean;
+            readOnly: boolean; isVisible(): boolean; isFocused(): boolean; emphasisEnabled(): boolean; insets?: ViewOptions['insets'];
             onError(error: unknown): void; onUpdating?(updating: boolean): void; onEmphasis?(availability: EmphasisAvailability): void; signal?: AbortSignal;
         }): Promise<Omit<NativePdfBackdrop, 'assertCaptureCurrent' | 'sourceToken' | 'isCurrentSource'>> };
         readonly status: 'ready' | 'rebinding' | 'read-only' | 'failed';
@@ -125,7 +125,7 @@ function PdfViewLease({ props, sourceState, handoff, awaitingPresentation, rebin
                 if (state.status !== 'ready') { report(new Error(state.reason ?? 'The PDF source is unavailable.')); return; }
                 const source = state.source, generation = ++sequence.current;
                 try {
-                    const backdrop = await source.createBackdrop({ readOnly: true,
+                    const backdrop = await source.createBackdrop({ readOnly: true, insets: { left, right, top, bottom },
                         isVisible: () => alive && latest.current.isVisible,
                         isFocused: () => alive && latest.current.isVisible && latest.current.isFocused,
                         emphasisEnabled: () => latest.current.emphasisEnabled,

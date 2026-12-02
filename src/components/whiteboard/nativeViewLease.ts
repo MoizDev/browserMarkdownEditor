@@ -5,7 +5,7 @@ import { recordBoardPresentation } from './debugStats';
 import { encodeTiledPngInWorker } from '../../whiteboard/export/pngWorkerClient';
 import type { PlatformLayerDefinition, PlatformPane, PlatformPresentation } from '../../platform/render/attachPlatformPane.types';
 import type { Camera } from '../../platform/types';
-import { cameraForPagedPosition, fitWidthZ, pagedPosition, surfaceToWorld, type CameraController, type ViewportInsets, type ZoomLimits } from '../../platform/render/camera';
+import { cameraForPagedPosition, fitWidthZ, pageInView, pagedPosition, surfaceToWorld, type CameraController, type ViewportInsets, type ZoomLimits } from '../../platform/render/camera';
 import type { Rect, ViewState } from '../../platform/types';
 import type { RenderToken } from '../../platform/render/types';
 import { createPlatformCapturer } from '../../platform/render/captureRuntime';
@@ -542,7 +542,7 @@ export function createNativeViewLease(options: {
     const getNavigationSnapshot = () => {
         const stack = boardPageStack(board.doc.host);
         const pos = stack ? pagedPosition(camera.camera, camera.viewport, stack, insets) : null;
-        const page = pos?.page ?? 0, zoom = pos?.zoom ?? camera.camera.z;
+        const page = stack && pos ? pageInView(camera.camera, camera.viewport, stack, insets) : 0, zoom = pos?.zoom ?? camera.camera.z;
         if (page !== navigationSnapshot.page || zoom !== navigationSnapshot.zoom) navigationSnapshot = { page, zoom };
         return navigationSnapshot;
     };

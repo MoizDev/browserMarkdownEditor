@@ -79,16 +79,39 @@ export function fitWidthZ(viewport: Viewport, stack: Readonly<PageStack>, insets
     return stack.width > 0 ? Math.max(0, viewport.width - insets.left - insets.right) / stack.width : 0;
 }
 
+// A position is anchored at the top of what the insets leave uncovered, both ways: Original and Annotate share one stored
+// position but not their top inset (16 vs 104 px of chrome), and anchored at the camera's own top edge, a switch from
+// Annotate back to Original put the line Annotate showed under its chrome at Original's top, 88 px off where it had been.
 export function pagedPosition(camera: Camera, viewport: Viewport, stack: Readonly<PageStack>, insets: ViewportInsets): PagedPosition | null {
     const fit = fitWidthZ(viewport, stack, insets);
-    const page = pageAt(stack, camera.y);
-    if (!fit || page < 0) return null;
+    if (!fit || !(camera.z > 0)) return null;
+    const anchor = camera.y + insets.top / camera.z, page = pageAt(stack, anchor);
+    if (page < 0) return null;
     const rect = stack.rects[page];
     return {
         page,
-        offset: rect.height > 0 ? clamp((camera.y - rect.y) / rect.height, 0, 1) : 0,
+        offset: rect.height > 0 ? clamp((anchor - rect.y) / rect.height, 0, 1) : 0,
         zoom: camera.z / fit,
     };
+}
+
+/**
+ * The page a person would call "the page I'm on": of the pages in the part of the view the insets leave uncovered, the one
+ * that fills most of it, the earlier on a tie (Chrome's viewer compares the two topmost pages the same way). Every page
+ * number shown (page box, scrollbar bubble, thumbnails) and the page the view rests on follow it, never the page under
+ * the camera's top edge: Annotate's 104 px of chrome put that edge 40.6 world units into the page above the one just
+ * jumped to on the textbook at fit width, so page 300 in Original read 299 in Annotate and typing 820 there read 819.
+ * `pagedPosition`'s page is the anchor a position is restored from, which a sliver of the page above can still hold.
+ */
+export function pageInView(camera: Camera, viewport: Viewport, stack: Readonly<PageStack>, insets: ViewportInsets): number {
+    if (!stack.rects.length || !(camera.z > 0)) return -1;
+    const top = camera.y + insets.top / camera.z, bottom = camera.y + (viewport.height - insets.bottom) / camera.z;
+    let best = pageAt(stack, top), most = 0;
+    for (let page = best; page < stack.rects.length && stack.rects[page].y < bottom; page++) {
+        const rect = stack.rects[page], shown = Math.min(bottom, rect.y + rect.height) - Math.max(top, rect.y);
+        if (shown > most) { best = page; most = shown; }
+    }
+    return best;
 }
 
 export function cameraForPagedPosition(position: PagedPosition, viewport: Viewport, stack: Readonly<PageStack>,
@@ -104,7 +127,7 @@ export function cameraForPagedPosition(position: PagedPosition, viewport: Viewpo
     const z = fit * clamp(position.zoom, limits.min, limits.max);
     return {
         x: centerWorldX - (insets.left + (viewport.width - insets.left - insets.right) / 2) / z,
-        y: rect.y + offset * rect.height - (offset === 0 ? insets.top / z : 0),
+        y: rect.y + offset * rect.height - insets.top / z,
         z,
     };
 }

@@ -2,6 +2,7 @@ import type { PageGeometry } from '../../platform/types';
 import type { PlatformLayerDefinition, Rect } from '../../platform/render';
 import type { CompositorBackend } from '../../platform/render/compositor.types';
 import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capture';
+import type { ViewportInsets } from '../../platform/render/camera';
 import type { MemoryAllocator } from '../../platform/render/memoryGovernor';
 import type { PdfPool } from '../pool/types';
 import type { WriterSource } from '../writing/protocol';
@@ -17,6 +18,8 @@ export interface PdfInkBackdropOptions {
     emphasisEnabled(): boolean;
     onError(error: unknown): void;
     onUpdating?(updating: boolean): void;
+    /** What the board's chrome covers of the view, so the page the view rests on is the one its page box names (`pageInView`). */
+    insets?: ViewportInsets;
     /** The Word emphasis toggle's availability on the page the view rests on, each time it changes. */
     onEmphasis?(availability: EmphasisAvailability): void;
     signal?: AbortSignal;

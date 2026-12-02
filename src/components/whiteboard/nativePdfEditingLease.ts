@@ -45,7 +45,7 @@ export async function createNativePdfEditingLease(options: {
             && outer.vaultActivation === token.vaultEpoch && outer.bytesGeneration === token.bytesGeneration;
     };
     if (!current()) throw new DOMException('PDF source changed', 'AbortError');
-    const backdrop = await source.createBackdrop({ readOnly: false, isVisible: options.isVisible, isFocused: options.isFocused,
+    const backdrop = await source.createBackdrop({ readOnly: false, isVisible: options.isVisible, isFocused: options.isFocused, insets: options.insets,
         emphasisEnabled: options.emphasisEnabled, signal, onError: options.onError,
         onUpdating(value) { if (!signal.aborted && current()) options.onUpdating(value); },
         onEmphasis(value) { if (!signal.aborted && current()) options.onEmphasis?.(value); } });

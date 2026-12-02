@@ -146,6 +146,10 @@ come back to either.
   50-page fling: 135 such dispatches against 451 tiles, almost all preempted. What depends on the page and goes to the
   pane or App (status, quality, capabilities) follows the page the view RESTS on (`settledPage`); the page box and zoom
   percentage read stores (`pdfLiveValue.ts`), not view state (the view rendered 701 times and App 123 in that fling).
+  "The page" is `pageInView` (`platform/render/camera.ts`) in every view and indicator (page box, bubble, thumbnails, the
+  agent's page, the resting page): the page filling most of the view below its insets. `pagedPosition` is only the anchor
+  a position restores from, read and placed at the top of the uncovered area both ways (Original's 16 px inset, Annotate's
+  104 px, one shared stored position); read at the camera's edge, Annotate named the page above the one jumped to.
 - The emphasis controller notifies only when a verdict, `enabled` or the font epoch changes (never per visible-page
   change or probe start), and while Word emphasis is off probes only the page the view rests on, for the toggle's
   availability and reason; Annotate's backdrop reports that toggle only at rest too. Each probe renders on the emphasis clone (~83 MB of worker baseline on the 190 MB textbook).

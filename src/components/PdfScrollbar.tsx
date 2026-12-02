@@ -172,7 +172,9 @@ export default function PdfScrollbar({ port, pageCount, controls, ref }: Props) 
             if (!layout) return;
             const origin = rail.getBoundingClientRect().top, y = event.clientY - origin;
             element.setPointerCapture(event.pointerId);
-            if (event.target === thumb.current) {
+            // The thumb is grabbed across the bar's whole width, as a macOS knob is: by its 6px element alone, a press
+            // in the 14px bar beside it paged a screenful instead.
+            if (y >= layout.top && y <= layout.top + layout.height) {
                 begin({ kind: 'drag', pointer: event.pointerId, origin, grab: y - layout.top });
             } else if (event.altKey) {
                 // Option-click jumps to the spot, as on macOS, and keeps the thumb in hand for a drag from there.
@@ -227,7 +229,7 @@ export default function PdfScrollbar({ port, pageCount, controls, ref }: Props) 
     }, [geometry, sync]);
 
     // Hidden by visibility, never `display: none`: the track's height is what decides whether there is anything to show.
-    return <div ref={root} className="pdf-scrollbar is-hidden" role="scrollbar" aria-orientation="vertical" aria-controls={controls || undefined}
+    return <div ref={root} className="pdf-scrollbar is-hidden" role="scrollbar" aria-label="Page position" aria-orientation="vertical" aria-controls={controls || undefined}
         aria-valuemin={1} aria-valuemax={pageCount}>
         <div ref={track} className="pdf-scrollbar-track"><div ref={thumb} className="pdf-scrollbar-thumb" /></div>
         <div ref={bubble} className="pdf-scrollbar-bubble" aria-hidden="true" />

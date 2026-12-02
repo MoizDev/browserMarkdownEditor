@@ -158,6 +158,8 @@ come back to either.
   `scrollTop` precision, and a rail's scroll events echo into the camera. Its thumb is a function of the camera (Original:
   `persist`; Annotate: `lease.subscribeFrame`), a drag sets the camera from the pointer, and its pointer events stop at it
   (`textInput.ts` captures the content's pointer). Annotate forwards a wheel over it to the board's interaction root.
+  The thumb is hit across the bar's whole width; while held the bar stacks above the find bar and the board chrome (its
+  page bubble), and Annotate's board chrome sits 16px from the edge beside it, as Original's controls do.
 - `drawnPageRects()` lists pages painted at least once at the current source and layout; a board over the PDF claims
   only those as opaque (`board-gpu-path`).
 - PDF Text uses the same source and pool without mounting Original's compositor. Word emphasis stays in the original

@@ -1,9 +1,12 @@
 /* The thumb crosses both the pane's background and, zoomed in, the white (or inverted) page itself, so it is a mid grey
-   that reads on either, where the app's 10% scrollbar tint vanished over a page. Width and radius follow the app's
+   that reads on the pane, where the app's 10% scrollbar tint vanished over a page, ringed in the theme's background as a
+   macOS knob is ringed: over a page of the opposite tone the fill is 199 on 255 (dark theme, white page) or 55 on 0 (light
+   theme, inverted page), and a 35% ring hardly showed (177 on 255; 109 at 65%). Width and radius follow the app's
    scrollbars (6px, 3px), widening a little under the pointer as macOS's do. */
 .pdf-scrollbar {
     --pdf-scrollbar-thumb: color-mix(in srgb, var(--text-muted) 55%, transparent);
     --pdf-scrollbar-thumb-active: color-mix(in srgb, var(--text-muted) 85%, transparent);
+    --pdf-scrollbar-ring: color-mix(in srgb, var(--background-primary) 65%, transparent);
     position: absolute;
     top: 0;
     right: 0;
@@ -15,6 +18,13 @@
     cursor: default;
 }
 .pdf-scrollbar.is-hidden { visibility: hidden; pointer-events: none; }
+/* While held, above whatever floats over the pages, for the page bubble: the find bar (14) and a document notice (15) in
+   Original, the board chrome (5) in Annotate; under them, the bubble was hidden by the find bar near the top and, at
+   1512x982, by the Styles panel from page 75 to 215 of the 820-page book. */
+.pdf-scrollbar.is-dragging { z-index: 16; }
+/* Annotate's board chrome keeps clear of the bar as Original's controls do (16px from the edge, 2px short of the bar): at
+   its own 8px, the Styles panel and the zoom pill ended 0.5px from the thumb, over the bar's left 6px. */
+.board-viewer-host:has(> .pdf-scrollbar) .board-chrome-overlay { right: 16px; }
 .pdf-scrollbar-track {
     position: absolute;
     top: 2px;
@@ -30,7 +40,7 @@
     height: 32px;
     border-radius: 3px;
     background: var(--pdf-scrollbar-thumb);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--background-primary) 35%, transparent);
+    box-shadow: 0 0 0 1px var(--pdf-scrollbar-ring);
     will-change: transform;
     transition: width 120ms ease, border-radius 120ms ease, background-color 120ms ease;
 }

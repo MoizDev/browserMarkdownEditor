@@ -15,6 +15,10 @@ export interface ViewState {
     viewport: Viewport;
     epoch: number;
     moving: boolean;
+    /** The camera's own motion over the last ~100 ms, in world units per second, whatever moved it (a frozen frame's view only). */
+    velocity?: Readonly<{ x: number; y: number }>;
+    /** The sign of the camera's last move on each axis, kept once it stops (a frozen frame's view only). */
+    direction?: Readonly<{ x: number; y: number }>;
 }
 
 export interface Rect {

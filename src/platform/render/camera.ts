@@ -239,6 +239,11 @@ export function wheelDelta(sample: WheelSample, viewport: Viewport): Point {
         : { x: sample.deltaX * unit, y: sample.deltaY * unit };
 }
 
+/** How long a camera that changed in two frames counts as moving after its last change: a trackpad momentum fling and held keys
+ * (33 ms repeat) move it every frame or two, so a gap under this is still the same motion. */
+export const CAMERA_MOTION_WINDOW_MS = 100;
+const STILL: Readonly<Point> = Object.freeze({ x: 0, y: 0 });
+
 export class CameraController {
     private cameraValue: Readonly<Camera>;
     private viewportValue: Readonly<Viewport>;
@@ -247,9 +252,15 @@ export class CameraController {
     private resizeReference: Readonly<Viewport>;
     private constraint: CameraConstraint;
     private epoch = 0;
+    private hostMoving = false;
     private moving = false;
     private frameId = -1;
     private frameState: ViewState | null = null;
+    private readonly trail: { t: number; x: number; y: number }[] = [];
+    private changedAt = -Infinity;
+    private steps = 0;
+    private stepSmall = false;
+    private directionValue: Readonly<Point> = Object.freeze({ x: 0, y: 0 });
 
     constructor(camera: Camera, viewport: Viewport, constraint: CameraConstraint) {
         validateViewport(viewport);
@@ -299,10 +310,19 @@ export class CameraController {
         this.publishCamera(next);
     }
 
-    setMoving(moving: boolean): void {
-        if (this.moving === moving) return;
-        this.moving = moving;
-        this.epoch++;
+    /** What the host and the scheduler know is moving the camera (a contact, a fling, a glide, a zoom animation). The frame's
+     * `moving` also counts the camera's own recent motion (`beginFrame`), so a host that moves the camera without saying so
+     * (a wheel, keys, the board's wheel pan) still moves. */
+    setMoving(moving: boolean): void { this.hostMoving = moving; }
+
+    /** When the camera's own motion ends if nothing moves it again: the scheduler frames the pane then, so the layers see the
+     * resting view. Null while the camera is not moving by itself. */
+    stillAt(now = performance.now()): number | null {
+        return this.cameraMoving(now) ? this.changedAt + CAMERA_MOTION_WINDOW_MS : null;
+    }
+
+    private cameraMoving(now: number): boolean {
+        return (this.steps >= 2 || this.stepSmall) && now - this.changedAt < CAMERA_MOTION_WINDOW_MS;
     }
 
     panBy(delta: Point): void {
@@ -356,8 +376,36 @@ export class CameraController {
         if (frameId === this.frameId && this.frameState) return this.frameState;
         const ideal = constrainCamera(this.cameraValue, this.viewportValue, this.constraint);
         this.publishCamera(ideal);
-        const travelling = this.moving && this.lastIdeal !== null &&
-            (ideal.x !== this.lastIdeal.x || ideal.y !== this.lastIdeal.y || ideal.z !== this.lastIdeal.z);
+        const now = performance.now();
+        const previous = this.lastIdeal;
+        const changed = previous !== null && (ideal.x !== previous.x || ideal.y !== previous.y || ideal.z !== previous.z);
+        if (changed) {
+            this.steps = now - this.changedAt < CAMERA_MOTION_WINDOW_MS ? this.steps + 1 : 1;
+            // A move after a rest starts a new trail one frame back: the rest sample may be seconds old, and a velocity taken
+            // across it would read the start of a fling as almost still.
+            if (this.steps === 1) { this.trail.length = 0; this.trail.push({ t: now - 1000 / 60, x: previous.x, y: previous.y }); }
+            this.changedAt = now;
+            const viewport = this.viewportValue;
+            this.stepSmall = ideal.z === previous.z && Math.abs(ideal.x - previous.x) * ideal.z < viewport.width / 2 &&
+                Math.abs(ideal.y - previous.y) * ideal.z < viewport.height / 2;
+            const dx = Math.sign(ideal.x - previous.x), dy = Math.sign(ideal.y - previous.y);
+            if (dx || dy) this.directionValue = Object.freeze({ x: dx || this.directionValue.x, y: dy || this.directionValue.y });
+        }
+        // Two camera changes within the window are motion, whatever made them, and so is one step of under half a viewport (the
+        // first wheel event of a fling: held as a jump, canvas2d's first frame of every swipe stalled 56 ms). A larger single
+        // change is a jump (End, a page link, PageDown, a zoom key), which stays a resting view so it may hold its old picture
+        // briefly instead of flashing paper. Measured (flings50 in
+        // Annotate, the 820-page book): the board's wheel pan never said it was moving, so every frame with a page not yet drawn
+        // was held back and the picture froze for 2.2 s, then jumped 23 pages.
+        const moving = this.hostMoving || this.cameraMoving(now);
+        if (moving !== this.moving) { this.moving = moving; this.epoch++; }
+        const trail = this.trail;
+        if (changed || trail.length === 0 || trail[trail.length - 1].t !== now) trail.push({ t: now, x: ideal.x, y: ideal.y });
+        while (trail.length > 2 && now - trail[1].t >= CAMERA_MOTION_WINDOW_MS) trail.shift();
+        const first = trail[0], span = now - first.t;
+        const velocity = moving && span > 0 && span <= 2 * CAMERA_MOTION_WINDOW_MS
+            ? Object.freeze({ x: (ideal.x - first.x) / span * 1000, y: (ideal.y - first.y) / span * 1000 }) : STILL;
+        const travelling = this.moving && changed;
         this.lastIdeal = ideal;
         const next = travelling ? ideal : snapCamera(ideal, this.snapViewport(), this.constraint.bounds(ideal, this.viewportValue));
         validateCamera(next, this.viewportValue);
@@ -365,7 +413,8 @@ export class CameraController {
         // fractional scroll alternate raw→snapped every frame (epoch +2), cancelling CPU bands
         // forever after quality reduction changed the device-pixel phase.
         this.frameId = frameId;
-        this.frameState = Object.freeze({ camera: Object.freeze({ ...next }), viewport: this.viewportValue, epoch: this.epoch, moving: this.moving });
+        this.frameState = Object.freeze({ camera: Object.freeze({ ...next }), viewport: this.viewportValue, epoch: this.epoch, moving: this.moving,
+            velocity, direction: this.directionValue });
         return this.frameState;
     }
 

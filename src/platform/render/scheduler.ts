@@ -229,6 +229,8 @@ interface PaneEntry {
     inflight: { submission: ScheduledSubmission; inputAt: number | null }[];
     pendingInputAt: number | null;
     motion: Motion | null;
+    /** When the camera's own motion ends (`CameraController.stillAt`): the pane is framed then so its layers see the rest. */
+    stillAt: number | null;
     binding: FrameToken | null;
     damage: DamageAccumulator;
     spareDamage: DamageAccumulator | null;
@@ -354,7 +356,7 @@ export class FrameScheduler {
         window.removeEventListener('pageshow', this.pageShown);
         window.removeEventListener('pagehide', this.pageHidden);
         for (const entry of [...this.panes.values()]) {
-            entry.wakes.clear();
+            entry.wakes.clear(); entry.stillAt = null;
             this.cancelMotion(entry);
             if (!this.suspended) this.call(entry, () => entry.pane.suspend('stopped'));
         }
@@ -365,7 +367,7 @@ export class FrameScheduler {
         if (this.panes.has(pane.paneId)) throw new Error('A visible pane is already registered');
         const entry: PaneEntry = {
             pane, layers: Object.freeze([...pane.layers]), reasons: new Set(['show']), wakes: new Map(), focused: pane.focused,
-            inputPriority: false, renderable: false, dormantNotified: false, optionalBytes: 0, presentMs: 0, inflight: [], pendingInputAt: null, motion: null, binding: null,
+            inputPriority: false, renderable: false, dormantNotified: false, optionalBytes: 0, presentMs: 0, inflight: [], pendingInputAt: null, motion: null, stillAt: null, binding: null,
             damage: new DamageAccumulator(), spareDamage: null, fullDamage: true, foregroundAnswers: new Map(), layerSnapshots: null, presented: null,
             lastFrame: -1, revisionValues: [], revisionKey: '[]',
         };
@@ -468,7 +470,7 @@ export class FrameScheduler {
         if (!this.running || this.suspended || this.inFrame) return false;
         for (const entry of this.panes.values()) {
             if (!entry.renderable) continue;
-            if (entry.inputPriority || entry.motion || entry.reasons.size) return false;
+            if (entry.inputPriority || entry.motion || entry.stillAt !== null || entry.reasons.size) return false;
             try { if (entry.pane.isInteracting()) return false; }
             catch { return false; }
         }
@@ -536,7 +538,7 @@ export class FrameScheduler {
         this.panes.delete(entry.pane.paneId);
         forgetPaneMotion(entry.pane.paneId);
         entry.reasons.clear();
-        entry.wakes.clear();
+        entry.wakes.clear(); entry.stillAt = null;
         this.cancelMotion(entry);
         this.acknowledgements = this.acknowledgements.filter(ack => ack.entry !== entry);
         try { entry.pane.suspend('unregistered'); }
@@ -611,7 +613,7 @@ export class FrameScheduler {
 
     private presentCause(entry: PaneEntry, reasons: readonly string[]): string {
         if (reasons.includes('input')) return 'input';
-        if (entry.motion !== null || entry.pane.isInteracting()) return 'camera';
+        if (entry.motion !== null || entry.stillAt !== null || entry.pane.isInteracting()) return 'camera';
         if (reasons.includes('deadline')) return 'wake';
         if (reasons.length) return `invalidate:${reasons[0]}`;
         const layer = entry.layers.find(candidate => candidate.needsFrame());
@@ -706,7 +708,7 @@ export class FrameScheduler {
                     const metrics = entry.pane.metrics.current;
                     entry.renderable = !!token && result?.kind !== 'failed' && metrics?.kind === 'ready' && metrics.tags.deviceGeneration === token.deviceGeneration;
                     if (!entry.renderable || !token || !this.live(entry)) {
-                        entry.wakes.clear();
+                        entry.wakes.clear(); entry.stillAt = null;
                         this.cancelMotion(entry);
                         if (result?.kind === 'failed' && token && this.live(entry) && entry.layers.some(layer => layer.needsFrame())) {
                             queueMicrotask(() => { if (this.live(entry)) this.mark(entry, 'metrics-retry'); });
@@ -726,9 +728,7 @@ export class FrameScheduler {
             for (const { entry } of ready) {
                 this.call(entry, () => {
                     this.advanceMotion(entry, timestamp);
-                    const moving = entry.motion !== null || entry.pane.isInteracting();
-                    entry.pane.camera.setMoving(moving);
-                    recordPaneMotion(entry.pane.paneId, moving);
+                    entry.pane.camera.setMoving(entry.motion !== null || entry.pane.isInteracting());
                 });
             }
             const frozen: Array<{ entry: PaneEntry; reasons: readonly string[]; batch: DamageBatch; cause: string; geometry: number; token: FrameToken; view: ViewState }> = [];
@@ -740,7 +740,11 @@ export class FrameScheduler {
                         entry.renderable = false;
                         return;
                     }
-                    frozen.push({ entry, reasons, batch, cause, geometry: metrics.tags.geometryGeneration, token, view: entry.pane.camera.beginFrame(frameId) });
+                    const view = entry.pane.camera.beginFrame(frameId);
+                    recordPaneMotion(entry.pane.paneId, view.moving);
+                    const stillAt = entry.pane.camera.stillAt();
+                    entry.stillAt = stillAt;
+                    frozen.push({ entry, reasons, batch, cause, geometry: metrics.tags.geometryGeneration, token, view });
                 });
             }
             const work: FrameWork[] = [];
@@ -810,7 +814,7 @@ export class FrameScheduler {
                     prepareOvershootMs = Math.max(prepareOvershootMs, this.prepare(item, layers[i], prepareDeadline, false, meter, criticalPending, 'single'));
                 }
             }
-            const quiet = work.every(item => !item.hadInput && item.entry.motion === null && !item.entry.pane.isInteracting());
+            const quiet = work.every(item => !item.hadInput && !item.frame.view.moving);
             const backgroundCap = quiet ? this.intervalMs * QUIET_BACKGROUND_FRACTION : meter.sliceMs;
             const backgroundStart = performance.now();
             const backgroundEnd = performance.now() + Math.min(backgroundCap, Math.max(meter.sliceMs, started + this.intervalMs - presentReserve - performance.now()));
@@ -1195,6 +1199,10 @@ export class FrameScheduler {
                 if (deadline <= now) { entry.wakes.delete(layer); entry.reasons.add('deadline'); entry.fullDamage = true; }
                 else earliest = Math.min(earliest, deadline);
             }
+            if (entry.stillAt !== null) {
+                if (entry.stillAt <= now) { entry.stillAt = null; entry.reasons.add('camera-still'); }
+                else earliest = Math.min(earliest, entry.stillAt);
+            }
         }
         if (this.wakeTimer !== null && this.wakeDeadline === earliest) return;
         this.clearWakeTimer();
@@ -1333,7 +1341,7 @@ export class FrameScheduler {
             this.cancelFrame();
             this.clearWakeTimer();
             for (const entry of [...this.panes.values()]) {
-                entry.wakes.clear();
+                entry.wakes.clear(); entry.stillAt = null;
                 this.cancelMotion(entry);
                 this.call(entry, () => entry.pane.suspend(reason));
             }
@@ -1352,7 +1360,7 @@ export class FrameScheduler {
         this.retainedReleased = false;
         this.lastTimestamp = null;
         this.options.windowVisibility(true, persisted);
-        for (const entry of this.panes.values()) { entry.wakes.clear(); entry.reasons.add('resume-geometry'); entry.fullDamage = true; }
+        for (const entry of this.panes.values()) { entry.wakes.clear(); entry.stillAt = null; entry.reasons.add('resume-geometry'); entry.fullDamage = true; }
         this.refreshWakeTimer();
         this.ensureFrame();
     }

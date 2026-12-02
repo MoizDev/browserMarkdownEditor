@@ -1,12 +1,12 @@
 import type { Layer, PlatformLayerDefinition, Rect, ViewState } from '../../platform/render';
-import type { PdfDemandInput, PdfTileRequest } from './tileDemand';
+import type { PdfTileRequest, PdfViewDemand } from './tileDemand';
 import { PdfTileLayer } from './tileLayer';
 import type { PdfLayerMirror, PdfTileProducer } from './tileLayer';
 import type { PdfVersionBridge } from './versionBridge';
 
 export function pdfPageLayerDefinition(options: {
     producer: PdfTileProducer;
-    demand(view: ViewState): Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>;
+    demand(view: ViewState): PdfViewDemand;
     isCurrent(): boolean;
     onError(error: unknown, request: PdfTileRequest | null): void;
     mirror?: PdfLayerMirror;
@@ -25,6 +25,7 @@ export function pdfPageLayerDefinition(options: {
         cpuWorkingSet: (layer, viewport) => asTileLayer(layer).cpuWorkingSet(viewport),
         cpuEvict: (layer, bytes) => asTileLayer(layer).cpuEvict(bytes),
         critical: (layer, view) => asTileLayer(layer).critical(view),
+        holdsFrame: (layer, view) => asTileLayer(layer).holdsFrame(view),
         coverage: (layer, frame, backend) => asTileLayer(layer).coverage(frame.view, backend !== 'canvas2d'),
     };
     return { definition, current: () => current, drawnPageRects: () => current?.drawnPageRects() ?? [] };

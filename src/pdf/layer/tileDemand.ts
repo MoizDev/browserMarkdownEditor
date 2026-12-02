@@ -38,6 +38,11 @@ export interface PdfDemandInput {
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
 
+/** What a host knows of its document and view; motion is the frozen view's own (`ViewState.moving`, `velocity`, `direction`). */
+export type PdfViewDemand = Omit<PdfDemandInput, 'covered' | 'previousMotionScale' | 'moving' | 'velocity' | 'direction'>;
+/** One frame's demand: the host's, with the view's motion. */
+export type PdfFrameDemand = Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>;
+
 export interface PdfDemandSet {
     readonly requests: readonly PdfTileRequest[];
     readonly motionScale?: TileScale;

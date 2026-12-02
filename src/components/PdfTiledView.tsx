@@ -214,8 +214,6 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const camera = useRef<Camera>({ x: 0, y: 0, z: 1 });
     const viewport = useRef<Viewport>({ width: 0, height: 0, dpr: 1 });
     const initialized = useRef(false);
-    const interacting = useRef(false);
-    const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
     const positionFlush = useRef<ReturnType<typeof setTimeout> | null>(null);
     const paneRef = useRef<ReturnType<typeof usePlatformPane<PdfMirrorPixels>> | null>(null);
     const thumbsRef = useRef<PdfThumbnailsHandle | null>(null);
@@ -225,8 +223,6 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const thumbnailTasks = useRef(new Set<AbortController>());
     const active = useRef({ isVisible, isFocused });
     active.current = { isVisible, isFocused };
-    const velocity = useRef({ x: 0, y: 0 });
-    const previousInput = useRef({ x: 0, y: 0, time: 0 });
     const documentId = session.token.documentId;
     const turning = useCallback(() => pdfRotationActive(documentId), [documentId]);
     const frameView = useRef<ViewState | null>(null);
@@ -263,17 +259,13 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             y: Math.max(bounds.minY, Math.min(bounds.maxY, provisional.y)) };
     }, [constraint]);
 
-    const updateCamera = useCallback((next: Camera, moving = false) => {
+    // Motion is the platform's, read from the camera itself (two changes within 100 ms move the view, its velocity is the camera's):
+    // a settle timer here held every wheel and key move 'moving' for 180 ms after the last one, which delayed sharp tiles by as much.
+    const updateCamera = useCallback((next: Camera) => {
         if (turning()) return;
         camera.current = clamp(next);
-        interacting.current = moving;
         persist();
         paneRef.current?.current?.invalidate('pdf-camera');
-        if (settle.current) clearTimeout(settle.current);
-        if (moving) settle.current = setTimeout(() => {
-            interacting.current = false; velocity.current = { x: 0, y: 0 };
-            paneRef.current?.current?.invalidate('pdf-camera-settled');
-        }, 180);
     }, [clamp, persist, turning]);
 
     useEffect(() => {
@@ -541,7 +533,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const locate = useCallback((clientX: number, clientY: number) => {
         if (!contentHost) return null;
         const bounds = contentHost.getBoundingClientRect();
-        const view = frameView.current ?? { camera: camera.current, viewport: viewport.current, epoch: 0, moving: interacting.current };
+        const view = frameView.current ?? { camera: camera.current, viewport: viewport.current, epoch: 0, moving: false };
         const sx = clientX - bounds.left, sy = clientY - bounds.top;
         const index = pageAt(stack, view.camera.y + sy / view.camera.z);
         const box = stack.rects[index];
@@ -604,8 +596,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             pageVariant: index => pdf.emphasis.variant(index).variant, fontEpoch: profile.current.fontEpoch, geometryDigest,
             viewport: { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2), moving: view.moving,
-            velocity: velocity.current, direction: velocity.current }),
+            nominalDpr: Math.min(view.viewport.dpr, 2) }),
         });
     }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration]);
     useEffect(() => {
@@ -657,7 +648,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 revealMotion.current = null;
                 if (motion.correction) correctReveal(motion.correction.page, motion.correction.box, motion.revision);
             }
-        }, isInteracting: () => interacting.current || revealMotion.current !== null,
+        }, isInteracting: () => revealMotion.current !== null,
         setInputEnabled: () => {},
         cancelViewWork: () => {
             for (const task of linkTasks.current.values()) task.abort();
@@ -776,13 +767,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 const box = host.getBoundingClientRect();
                 const x = event.clientX - box.left, y = event.clientY - box.top;
                 const z = constraint.clampZoom(old.z * Math.exp(-event.deltaY * 0.002), viewport.current);
-                updateCamera({ z, x: old.x + x / old.z - x / z, y: old.y + y / old.z - y / z }, true);
+                updateCamera({ z, x: old.x + x / old.z - x / z, y: old.y + y / old.z - y / z });
             } else {
-                const now = performance.now(), dt = Math.max(1, now - previousInput.current.time) / 1000;
-                const dx = event.deltaX / old.z, dy = event.deltaY / old.z;
-                velocity.current = { x: dx / dt, y: dy / dt }; previousInput.current = { x: dx, y: dy, time: now };
                 recordPdfNavigation(filePath, 'user-scroll');
-                updateCamera({ ...old, x: old.x + dx, y: old.y + dy }, true);
+                updateCamera({ ...old, x: old.x + event.deltaX / old.z, y: old.y + event.deltaY / old.z });
             }
         };
         const keydown = (event: KeyboardEvent) => {
@@ -810,7 +798,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                     event.key === 'PageDown' ? viewport.current.height * 0.85 : event.key === 'PageUp' ? -viewport.current.height * 0.85 : 0;
                 if (!delta) return;
                 recordPdfNavigation(filePath, 'user-scroll');
-                updateCamera({ ...old, y: old.y + delta / old.z }, true);
+                updateCamera({ ...old, y: old.y + delta / old.z });
             }
             event.preventDefault();
         };
@@ -835,12 +823,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 const start = distance(before), end = distance(after);
                 if (start > 0 && end > 0) {
                     const z = constraint.clampZoom(old.z * end / start, viewport.current);
-                    updateCamera({ z, x: old.x + a.x / old.z - b.x / z, y: old.y + a.y / old.z - b.y / z }, true);
+                    updateCamera({ z, x: old.x + a.x / old.z - b.x / z, y: old.y + a.y / old.z - b.y / z });
                 }
             } else {
                 const dx = (previous.x - event.clientX) / old.z, dy = (previous.y - event.clientY) / old.z;
-                velocity.current = { x: dx * 60, y: dy * 60 };
-                updateCamera({ ...old, x: old.x + dx, y: old.y + dy }, true);
+                updateCamera({ ...old, x: old.x + dx, y: old.y + dy });
             }
             recordPdfNavigation(filePath, 'user-scroll');
         };
@@ -931,7 +918,6 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         window.addEventListener('pagehide', flushPdfViewPositions);
         return () => {
             window.removeEventListener('pagehide', flushPdfViewPositions);
-            if (settle.current) clearTimeout(settle.current);
             if (positionFlush.current) clearTimeout(positionFlush.current);
             flushPdfViewPositions();
         };

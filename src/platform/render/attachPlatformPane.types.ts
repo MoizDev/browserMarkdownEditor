@@ -24,7 +24,12 @@ export interface PlatformLayerDefinition {
     cpuEvict?(layer: Layer, bytes: number): void;
     readonly liveInput?: boolean;
     readonly foregroundCpu?: boolean;
+    /** Scheduling: the layer's prepare runs first and its uploads are granted before optional work. */
     critical(layer: Layer, view: ViewState): boolean;
+    /** Presentation: an incomplete frame is held back (the previous picture stays) while this is true; `critical` when absent.
+     * Kept apart from `critical` because a layer that must never freeze the picture (a moving PDF shows paper where no tile has
+     * landed) still needs its uploads first. */
+    holdsFrame?(layer: Layer, view: ViewState): boolean;
     benchmarkDomain?(layer: Layer, frame: ScheduledFrame): readonly Readonly<Rect>[];
     coverage(layer: Layer, frame: ScheduledFrame, backend: CompositorBackend): LayerCoverage;
 }

@@ -43,6 +43,8 @@ interface ImageUse {
     resident: boolean;
     admission: FrameBudget | null;
     admittedFrame?: number;
+    /** The last frame a draw asked for this image: only those are admitted ahead of their draw. */
+    wantedFrame?: number;
 }
 interface Crop {
     readonly rect: Rect;
@@ -222,6 +224,8 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             ids.add(binding.id); objects.add(binding.layer); chrome ||= binding.group === 'chrome';
             return Object.freeze({ id: binding.id, layer: binding.layer, group: binding.group,
                 isolation: effect ? Object.freeze({ ...effect }) : undefined, coverage: binding.coverage.bind(binding),
+                // Dropped here, every incomplete layer held canvas2d's frame: a moving PDF froze for 550 ms and jumped 7 pages.
+                ...(binding.holdsFrame ? { holdsFrame: binding.holdsFrame.bind(binding) } : {}),
                 ...(__BME_BENCH__ && binding.benchmarkDomain ? { benchmarkDomain: binding.benchmarkDomain.bind(binding) } : {}) });
         }));
         this.changed();
@@ -291,14 +295,18 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
                     use = { ...use, version: key, resident: false, admission: null };
                     buffer.images.set(use.source, use);
                 }
-                if (!use.resident) waiting.push([buffer, use]);
+                // Only what the last frames drew: a tile scrolled past stays in the buffer's uses until pruned, and each was asked
+                // again every frame (measured: ~7,500 refused upload claims in one 50-page fling).
+                if (!use.resident && use.wantedFrame !== undefined && use.wantedFrame >= budget.frameId - 2) waiting.push([buffer, use]);
             }
             waiting.sort((a, b) => (a[1].admittedFrame ?? -1) - (b[1].admittedFrame ?? -1));
             for (const [, use] of waiting) {
                 if (budget.shouldYield()) break;
                 if (!use.lease) use.lease = this.reserveGpu(use.bytes);
                 if (!use.lease && this.releaseStaleUses()) use.lease = this.reserveGpu(use.bytes);
-                if (use.lease && budget.claimUpload(use.bytes)) { use.admission = budget; use.admittedFrame = budget.frameId; }
+                if (!use.lease) continue;
+                if (!budget.claimUpload(use.bytes)) break;
+                use.admission = budget; use.admittedFrame = budget.frameId;
             }
         } finally { this.busy--; }
     }
@@ -441,9 +449,8 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         this.beginSources(key);
         const availability = snapshot.layers.map(binding => binding.coverage(frame, this.backend));
         const zooming = renderAuditEnabled() && this.zoomStep(frame.view.camera.z);
-        if (availability.some(item => !item.complete)) {
-            if (renderAuditEnabled()) auditPresent({ pane: this.options.paneId, frame: frame.frameId, rawTick: frame.timestamp, view: presentView(frame.view), backend: 'canvas2d',
-                layersComplete: false, canvas: null, standIns: 0, standInsRaster: 0, holes: 0, zooming, refusal: 'availability' });
+        if (availability.some((item, index) => !item.complete && snapshot.layers[index].holdsFrame?.(frame) !== false)) {
+            this.refused(frame, zooming, 'availability');
             return null;
         }
         this.missing = false;
@@ -455,7 +462,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             let documentToken: FrameToken | null = null;
             if (this.presentedKey !== paint) {
                 if (snapshot.appearance.inverted && snapshot.layers.some(layer => layer.group === 'document')) {
-                    if (!this.paintInverted(snapshot, frame, back, key, paint)) return null;
+                    if (!this.paintInverted(snapshot, frame, back, key, paint)) { this.refused(frame, zooming, '2d-inverting'); return null; }
                     shown = this.job!.paint;
                     documentToken = this.job!.drawnToken;
                     if (shown !== paint) this.options.invalidate('2d-paint-superseded');
@@ -463,7 +470,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
                     opaque(back.native, snapshot.appearance);
                     if (__BME_BENCH__ && benchmarkDomain) benchmarkCanvas?.managers.get(this)?.begin(back.native, benchmarkDomain.benchmarkPaintDomain(snapshot, frame));
                     this.paintBindings(snapshot.layers, back, snapshot, frame);
-                    if (this.missing) { this.options.invalidate('2d-prepare-required'); return null; }
+                    if (this.missing) { this.options.invalidate('2d-prepare-required'); this.refused(frame, zooming, '2d-prepare-required'); return null; }
                 }
             }
             if (!this.healthy()) return null;
@@ -504,6 +511,13 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
                 discard: () => { if (!done) release(); },
             };
         } finally { this.busy--; }
+    }
+
+    // canvas2d cancels a frame for its own reasons too (an image the frame could not admit, an inverted picture still being
+    // painted band by band): each is a refused present, or a kit counting refusals saw a stall with nothing refused.
+    private refused(frame: ScheduledFrame, zooming: boolean, refusal: string): void {
+        if (renderAuditEnabled()) auditPresent({ pane: this.options.paneId, frame: frame.frameId, rawTick: frame.timestamp, view: presentView(frame.view),
+            backend: 'canvas2d', layersComplete: false, canvas: null, standIns: 0, standInsRaster: 0, holes: 0, zooming, refusal });
     }
 
     private zoomStep(scale: number): boolean {
@@ -1002,6 +1016,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             use = { source: image, version: '', bytes: image.width * image.height * 4, resident: false, lease: null, admission: null };
             target.images.set(image, use);
         }
+        if (this.budget) use.wantedFrame = this.budget.frameId;
         if (use.resident || use.admission !== null && use.admission.frameId === this.budget?.frameId) return true;
         const budget = this.budget;
         if (budget && !budget.shouldYield()) {
@@ -1027,6 +1042,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             use = { source, version, bytes: extent.width * extent.height * 4, resident: false, lease: null, admission: null };
             buffer.images.set(source, use);
         }
+        if (this.budget) use.wantedFrame = this.budget.frameId;
         if (!use.resident && (!use.admission || use.admission.frameId !== this.budget?.frameId || !this.mayUpload(use.admission))) {
             this.missing = true; return;
         }

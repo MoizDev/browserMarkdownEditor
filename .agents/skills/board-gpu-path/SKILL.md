@@ -241,6 +241,10 @@ refusals wait once, sized (`awaitSizedCapacity`). Ruled paper also has a PDF wri
   admission is refused (no per-frame retry). The size waited for is the reservation that was refused, never the item's own
   bytes: the text atlas reports the page it was refused (`place` → `{ denied }`); a 2.9 KB glyph standing for a 4 MB page was
   woken by every unrelated release and framed at every vsync at rest.
+- **A board's wheel and key pans are motion** (`rendering-platform`, "Motion is the camera's"): the view is `moving` while
+  its camera changes, so `liveEviction()`, the composer's moving admission limit (2 positions a frame), deferred ink runs and
+  text stand-ins apply to a wheel pan exactly as to a drag, and a PDF backdrop under the board never holds a moving frame.
+  Before, only a contact counted, and a wheel fling over an annotated PDF held every frame its pages had not covered.
 - **What the view draws is not trim fodder.** `store.evict` takes on-view tiles of the current scale only while the composer
   draws live because the view MOVES (`liveEviction()`: `'moving'`); a settling view draws live only until those tiles land, and
   evicting them (as `live-covered`) cycled recovery trims and recomposes at rest for good (2,663 evictions per 10 s).

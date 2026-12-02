@@ -33,7 +33,8 @@ export interface CompositorLayer {
     readonly isolation?: CompositorIsolation;
     readonly benchmarkDomain?: (frame: ScheduledFrame) => readonly Readonly<Rect>[];
     coverage(frame: ScheduledFrame, backend: CompositorBackend): LayerCoverage;
-    critical?(frame: ScheduledFrame): boolean;
+    /** Whether a frame in which this layer is incomplete is held back; absent, it is (`PlatformLayerDefinition.holdsFrame`). */
+    holdsFrame?(frame: ScheduledFrame): boolean;
 }
 
 /** Canonical allocators stay bound to one pool; never reconstruct a ByteLease by id. */

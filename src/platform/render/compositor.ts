@@ -241,7 +241,7 @@ export class GpuCompositor implements PaneCompositor {
             return Object.freeze({ id: binding.id, layer: binding.layer, group: binding.group,
                 isolation: binding.isolation ? Object.freeze({ ...binding.isolation }) : undefined,
                 coverage: binding.coverage.bind(binding),
-                ...(binding.critical ? { critical: binding.critical.bind(binding) } : {}),
+                ...(binding.holdsFrame ? { holdsFrame: binding.holdsFrame.bind(binding) } : {}),
                 ...(__BME_BENCH__ && binding.benchmarkDomain ? { benchmarkDomain: binding.benchmarkDomain.bind(binding) } : {}) });
         }));
     }
@@ -379,7 +379,7 @@ export class GpuCompositor implements PaneCompositor {
                 if (verdict.staleVersion) anyStale = true;
                 if (verdict.complete) continue;
                 allComplete = false;
-                if (layer.critical?.(frame) === false) { if (renderAuditEnabled()) auditCount(layer.id, 'standin'); continue; }
+                if (layer.holdsFrame?.(frame) === false) { if (renderAuditEnabled()) auditCount(layer.id, 'standin'); continue; }
                 refuse = true;
                 if (renderAuditEnabled()) auditCount(layer.id, 'incomplete');
             }
@@ -456,7 +456,7 @@ export class GpuCompositor implements PaneCompositor {
             const deferred = this.#deferredBindings.size > 0;
             if (deferred) this.#options.invalidate('gpu-uniform-ring-deferred');
             let criticalDeferred = false;
-            for (const binding of this.#deferredBindings) if (binding === null || binding.critical?.(frame) !== false) { criticalDeferred = true; break; }
+            for (const binding of this.#deferredBindings) if (binding === null || binding.holdsFrame?.(frame) !== false) { criticalDeferred = true; break; }
             if (criticalDeferred) {
                 auditCount('compositor', 'refuse:uniform-ring');
                 this.#encodings.delete(encoder);

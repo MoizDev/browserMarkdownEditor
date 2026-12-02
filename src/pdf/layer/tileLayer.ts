@@ -7,7 +7,7 @@ import { covers, intersects } from './coverage';
 import { PdfTileCache } from './tileCache';
 import { createTileTexture, PdfTexturePool, type PooledTexture } from './texturePool';
 import { planPdfTileDemand } from './tileDemand';
-import type { PdfDemandInput, PdfTileRequest } from './tileDemand';
+import type { PdfDemandInput, PdfFrameDemand, PdfTileRequest, PdfViewDemand } from './tileDemand';
 import { getPdfFontEpoch, pdfMirrorProfilePrefix, pdfVariantRevision } from '../fonts/profiles';
 import { pdfDocKey } from '../worker/protocol';
 import { consumePdfTileArrival, forgetPdfTileArrival, isPdfTileUniform, pdfTileUniformColour } from '../pool/arrivalWindow';
@@ -82,7 +82,8 @@ interface QuadMark { readonly x: number; readonly y: number; readonly width: num
 const SLIVER = 1e-6;
 const PIECE_LIMIT = 64;
 
-function leavesUncovered(area: Readonly<Rect>, cover: readonly Readonly<Rect>[]): boolean {
+/** The parts of `area` no rect of `cover` reaches, or null past PIECE_LIMIT pieces (the caller then takes the whole area). */
+function uncoveredPieces(area: Readonly<Rect>, cover: readonly Readonly<Rect>[]): Rect[] | null {
     let pieces: Rect[] = [{ x: area.x, y: area.y, width: area.width, height: area.height }];
     for (const c of cover) {
         const next: Rect[] = [];
@@ -97,16 +98,24 @@ function leavesUncovered(area: Readonly<Rect>, cover: readonly Readonly<Rect>[])
             if (right - x1 > SLIVER) next.push({ x: x1, y: y0, width: right - x1, height: y1 - y0 });
         }
         pieces = next;
-        if (!pieces.length) return false;
-        if (pieces.length > PIECE_LIMIT) return true;
+        if (!pieces.length) return pieces;
+        if (pieces.length > PIECE_LIMIT) return null;
     }
-    return pieces.length > 0;
+    return pieces;
+}
+
+function leavesUncovered(area: Readonly<Rect>, cover: readonly Readonly<Rect>[]): boolean {
+    const pieces = uncoveredPieces(area, cover);
+    return pieces === null || pieces.length > 0;
 }
 
 const TILE_EDGE = 514;
 
 const ZOOM_GESTURE_GAP_MS = 150;
-const CAMERA_STILL_MS = 150;
+/** The longest a resting view keeps its old picture while the new one's pages are still missing (End, a page jump, a zoom key):
+ * long enough for a warm worker's first tiles, never so long that a worker being replaced leaves the old page up for seconds. */
+const HOLD_MAX_MS = 150;
+const STILL: Readonly<{ x: number; y: number }> = Object.freeze({ x: 0, y: 0 });
 const ZOOM_GESTURE_HOLD = 1;
 const ZOOM_GESTURE_HOLD_MAX_MS = 48;
 const ZOOM_GESTURE_HOLD_FROM_STEP = 3;
@@ -118,7 +127,7 @@ function drawableOn(entry: Entry, device: GfxDevice | null): boolean {
     return device ? entry.texture?.device === device || !!entry.bitmap : !!entry.bitmap;
 }
 
-function contentFamily(input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): string {
+function contentFamily(input: PdfFrameDemand): string {
     const { vaultEpoch, documentId, session } = input.token;
     return JSON.stringify([vaultEpoch, documentId, session, input.source, pdfVariantRevision(input.variant, input.fontEpoch ?? 0), input.geometryDigest]);
 }
@@ -190,7 +199,7 @@ export class PdfTileLayer implements Layer {
     private gestureSteps = 0;
     private drawVersion = 0;
     private presented = { version: -1, view: '', picture: 0, epoch: -1 };
-    private latestDemand: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'> | null = null;
+    private latestDemand: PdfFrameDemand | null = null;
     private latestView: ViewState | null = null;
     private mirrorJob: MirrorJob | null = null;
     private mirrorKey = '';
@@ -209,25 +218,17 @@ export class PdfTileLayer implements Layer {
     private readonly tileQuad: { source: Rect; destination: Rect } = {
         source: { x: 0, y: 0, width: 0, height: 0 }, destination: { x: 0, y: 0, width: 0, height: 0 } };
     private coverCache: { readonly device: GfxDevice | null; readonly boxes: ReadonlyMap<number, readonly Readonly<Rect>[]> } | null = null;
-    private seenCamera: Readonly<{ x: number; y: number; z: number }> | null = null;
-    private cameraMovedAt = -Infinity;
+    private holdSince: number | null = null;
+    private shownRects: readonly Readonly<Rect>[] = NO_BOXES;
 
-    private demand(view: ViewState): Omit<PdfDemandInput, 'covered' | 'previousMotionScale'> {
-        const input = this.viewDemand(view);
-        if (!input.moving || performance.now() - this.cameraMovedAt < CAMERA_STILL_MS) return input;
-        const seen = this.seenCamera, camera = view.camera;
-        if (!seen || seen.x !== camera.x || seen.y !== camera.y || seen.z !== camera.z) return input;
-        return { ...input, moving: false };
-    }
-    private noteCamera(view: ViewState): void {
-        const seen = this.seenCamera, camera = view.camera;
-        if (seen && seen.x === camera.x && seen.y === camera.y && seen.z === camera.z) return;
-        if (seen) this.cameraMovedAt = performance.now();
-        this.seenCamera = { x: camera.x, y: camera.y, z: camera.z };
+    // Motion is the frozen view's: the platform derives it from the camera itself, whatever moved it (wheel, keys, a glide, the
+    // board's wheel pan), so every host and backend agrees on when a view moves and how fast.
+    private demand(view: ViewState): PdfFrameDemand {
+        return { ...this.viewDemand(view), moving: view.moving, velocity: view.velocity ?? STILL, direction: view.direction ?? STILL };
     }
 
     constructor(private readonly host: LayerHost, private readonly producer: PdfTileProducer,
-        private readonly viewDemand: (view: ViewState) => Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>,
+        private readonly viewDemand: (view: ViewState) => PdfViewDemand,
         private readonly isCurrent: () => boolean,
         private readonly onError: (error: unknown, request: PdfTileRequest | null) => void,
         private readonly mirror?: PdfLayerMirror, private readonly bridge?: PdfVersionBridge | null) {
@@ -261,7 +262,6 @@ export class PdfTileLayer implements Layer {
             }
         }
         if (device) this.dropForeignTiles(device);
-        this.noteCamera(view);
         const input = this.demand(view);
         this.latestDemand = input;
         this.latestView = view;
@@ -544,6 +544,7 @@ export class PdfTileLayer implements Layer {
             start = end;
         }
         this.countStandIns(view);
+        this.noteShown(view, device);
     }
 
     private onScreen(request: PdfTileRequest): boolean {
@@ -642,6 +643,7 @@ export class PdfTileLayer implements Layer {
             consumePdfTileArrival(entry.bitmap);
         }
         this.countStandIns(view);
+        this.noteShown(view, null);
     }
 
     drawnPageRects(): readonly Rect[] {
@@ -722,7 +724,7 @@ export class PdfTileLayer implements Layer {
         return freed;
     }
 
-    private evictHiddenTextures(bytes: number, input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): number {
+    private evictHiddenTextures(bytes: number, input: PdfFrameDemand): number {
         const device = this.host.device();
         if (!device) return 0;
         const covered: Entry[] = [], idle: Entry[] = [];
@@ -748,7 +750,7 @@ export class PdfTileLayer implements Layer {
         return freed;
     }
 
-    private evictionRank(entry: Entry, input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): number {
+    private evictionRank(entry: Entry, input: PdfFrameDemand): number {
         const box = rect(entry.request), view = input.viewport;
         const offView = intersects(box, view) ? 0 : 1;
         const otherScale = scaleDiffers(entry.request.scale.scale, input.rasterScale) ? 1 : 0;
@@ -756,7 +758,7 @@ export class PdfTileLayer implements Layer {
         return offView * 1e12 + otherScale * 1e9 + Math.hypot(dx, dy);
     }
 
-    private evictableTile(entry: Entry, input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): boolean {
+    private evictableTile(entry: Entry, input: PdfFrameDemand): boolean {
         return !!entry.bitmap && !intersects(rect(entry.request), input.viewport) && entry.drawnFrame !== this.preparedFrame;
     }
 
@@ -822,6 +824,80 @@ export class PdfTileLayer implements Layer {
         const value = !this.coverage(view, !!this.host.device()).complete;
         this.criticalMemo = { view, revision: this.contentRevision, value };
         return value;
+    }
+
+    /** Whether a frame missing some of this layer's pages is held back (the last picture stays). A moving view never is: what has
+     * no tile yet shows as paper and the next frame fills it, where holding let the camera run on behind a frozen picture
+     * (measured, flings50 on the 820-page book: 138 of 276 frames refused, up to 2.3 s frozen, then a jump of 4 to 28 pages).
+     * At rest a frame is held only where it would put paper over pages the last picture showed (End, a page jump, a zoom key),
+     * and for at most HOLD_MAX_MS from the first frame held: then it presents with paper where nothing has landed. */
+    holdsFrame(view: ViewState): boolean {
+        if (this.disposed || !this.isCurrent()) return true;
+        if (!this.critical(view)) return false;
+        if (view.moving) { auditCount('pdf-page', 'hold:never-moving'); return false; }
+        if (!this.replacesShown(view)) { auditCount('pdf-page', 'hold:nothing-shown'); return false; }
+        return this.holding();
+    }
+
+    private holding(): boolean {
+        const now = performance.now();
+        if (this.holdSince === null) { this.holdSince = now; this.host.wakeAt(now + HOLD_MAX_MS); }
+        if (now - this.holdSince >= HOLD_MAX_MS) { auditCount('pdf-page', 'hold:expired'); return false; }
+        auditCount('pdf-page', 'hold');
+        return true;
+    }
+
+    /** Whether this view's paper (page area no tile covers) falls on screen where the last presented frame showed page content. */
+    private replacesShown(view: ViewState): boolean {
+        const shown = this.shownRects;
+        if (!shown.length) return false;
+        const input = this.demand(view), device = this.host.device();
+        const scratch: Rect = { x: 0, y: 0, width: 0, height: 0 };
+        for (const index of this.visiblePageIndices(input)) {
+            const page = input.stack.rects[index];
+            const area = clipped(page, input.viewport);
+            if (!area) continue;
+            const pieces = uncoveredPieces(area, this.pageCover(index, view, device)) ?? [area];
+            for (const piece of pieces) {
+                const box = projectInto(piece, page, view, scratch);
+                for (const rect of shown) {
+                    const width = Math.min(box.x + box.width, rect.x + rect.width) - Math.max(box.x, rect.x);
+                    const height = Math.min(box.y + box.height, rect.y + rect.height) - Math.max(box.y, rect.y);
+                    if (width > 1 && height > 1) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What covers a page in this view: drawable tiles, settled failures and the version bridge (as `coverage` counts them). */
+    private pageCover(page: number, view: ViewState, device: GfxDevice | null): readonly Readonly<Rect>[] {
+        const own = this.coverBoxes(device).get(page) ?? NO_BOXES;
+        const failed = this.failedBoxes(page);
+        const bridge = this.currentBridge(view).filter(item => item.entry.key.pageOrRegion === String(page) &&
+            (device ? this.bridgeTextures.get(item.entry.id)?.device === device : this.bridgeReady.has(item.entry.id))).map(item => item.pixels.world);
+        return failed.length || bridge.length ? [...own, ...failed, ...bridge] : own;
+    }
+
+    /** Remembers, in device pixels, the page content a presented frame showed (the frame's own view, never a capture's). */
+    private noteShown(view: ViewState, device: GfxDevice | null): void {
+        if (view !== this.latestView) return;
+        if (this.holdSince !== null) { this.holdSince = null; this.host.wakeAt(null); }
+        const input = this.latestDemand;
+        if (!input) { this.shownRects = NO_BOXES; return; }
+        const rects: Rect[] = [];
+        for (const index of this.visiblePageIndices(input)) {
+            const page = input.stack.rects[index];
+            const area = clipped(page, input.viewport);
+            if (!area) continue;
+            const cover = this.pageCover(index, view, device);
+            if (covers(area, cover)) { rects.push(project(area, page, view)); continue; }
+            for (const box of cover) {
+                const part = clipped(box, area);
+                if (part) rects.push(project(part, page, view));
+            }
+        }
+        this.shownRects = rects;
     }
 
     cpuWorkingSet(physical: Readonly<{ width: number; height: number }>): { mandatoryBytes: number; prefetchBytes: number } {
@@ -1059,7 +1135,7 @@ export class PdfTileLayer implements Layer {
         for (const entry of this.entries.values()) if (entry.texture && entry.texture.device !== device) this.releaseTile(entry);
     }
 
-    private evictTiles(bytes: number, input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): number {
+    private evictTiles(bytes: number, input: PdfFrameDemand): number {
         const candidates = [...this.entries.values()].filter(entry => entry.texture && this.evictableTile(entry, input))
             .map(entry => ({ entry, rank: this.evictionRank(entry, input) }))
             .sort((a, b) => b.rank - a.rank);
@@ -1138,7 +1214,7 @@ export class PdfTileLayer implements Layer {
         }
     }
 
-    private prepareMirror(view: ViewState, input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>,
+    private prepareMirror(view: ViewState, input: PdfFrameDemand,
         requests: readonly PdfTileRequest[], budget: FrameBudget): void {
         const mirror = this.mirror;
         const snapshot = mirror?.view(view);
@@ -1275,7 +1351,7 @@ export class PdfTileLayer implements Layer {
         return boxes;
     }
 
-    private visiblePageIndices(input: Omit<PdfDemandInput, 'covered' | 'previousMotionScale'>): readonly number[] {
+    private visiblePageIndices(input: PdfFrameDemand): readonly number[] {
         const result = this.pageScratch;
         result.length = 0;
         for (let index = Math.max(0, pageAt(input.stack, input.viewport.y)); index < input.stack.rects.length; index++) {
@@ -1348,6 +1424,9 @@ export class PdfTileLayer implements Layer {
                 unready = true;
                 const area = clipped(box, viewport);
                 if (area && boxes && covers(area, boxes)) { hidden[i] = true; auditCount('pdf-page', 'draw-unready-covered'); }
+                // A bitmap this frame could not admit cancels canvas2d's whole frame when drawn: that is a hold, so it follows the
+                // hold rule. Moving, or held past HOLD_MAX_MS, it is left out and paper (or a coarser tile) shows for a frame.
+                else if (view.moving || !this.holding()) { hidden[i] = true; auditCount('pdf-page', 'draw-unready-skipped'); }
             }
         }
         let j = 0;

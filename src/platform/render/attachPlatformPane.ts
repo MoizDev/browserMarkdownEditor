@@ -212,7 +212,13 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
     let freshTimer: ReturnType<typeof setTimeout> | null = null;
     const compositorLayers = (): readonly CompositorLayer[] => layerSet.compositorLayers.map(binding => ({
         ...binding,
-        critical: (frame: ScheduledFrame) => layerSet.definition(binding.layer)?.critical(binding.layer, frame.view) ?? true,
+        holdsFrame: (frame: ScheduledFrame) => {
+            // A fresh view's cover holds by itself (bounded by FRESH_VIEW_COVER_MS): the layer's own answer knows nothing of it.
+            if (freshLayers.has(binding.layer)) return true;
+            const definition = layerSet.definition(binding.layer);
+            if (!definition) return true;
+            return definition.holdsFrame ? definition.holdsFrame(binding.layer, frame.view) : definition.critical(binding.layer, frame.view);
+        },
         coverage: (frame: ScheduledFrame, backend: CompositorBackend) => {
             const coverage = binding.coverage(frame, backend);
             if (!freshLayers.has(binding.layer)) return coverage;

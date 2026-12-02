@@ -124,8 +124,15 @@ draws differently because a GPU exists.
   `paintWorld`/`paintPage` install the common transform and page clip for 2D. `host.imageReady(image)` (2D) says
   whether a draw needs an upload not admitted this frame: draw a stand-in instead, because a canvas2d frame that
   misses an image is not presented at all.
-- `host.markIncomplete(reason)` during encode: a critical layer's frame is refused (the old picture stays), others
-  present incomplete. `host.reportGpuError(e)` routes a device error to the pane's demotion path.
+- `critical` (scheduling: prepared first, uploads granted first) and `holdsFrame` (presentation: an incomplete frame is held
+  back, the old picture staying; defaults to `critical`) are separate hooks on the definition. Both compositors refuse only
+  for a holding layer (`CompositorLayer.holdsFrame`; canvas2d dropped the hook once and held on ANY incomplete layer).
+  Reusing `critical` to stop holds demotes the layer's uploads while moving. **A moving view never holds** (paper where no
+  tile has landed, the same on both backends): held, the camera ran on behind a frozen picture (flings50: 138 of 276 frames
+  refused, 2.3 s frozen, a 28-page jump). At rest a hold is bounded (the PDF's `HOLD_MAX_MS`, 150 ms from the first frame
+  held, with a wake at expiry) and only where the frame would put paper over what the last present showed. A fresh view's
+  cover (`beginFreshView`) holds by itself. `host.markIncomplete(reason)` during encode marks a draw incomplete under the same
+  rule. `host.reportGpuError(e)` routes a device error to the pane's demotion path.
 - `releaseGpu(reason)` is the only GPU teardown: idempotent, never touches CPU truth, undo or session mirrors.
   `evictGpu(bytes, frameId)` is the governor's partial trim: free least-recently-used, never what `frameId` uses,
   return bytes freed. A layer with `evictGpu` is never released whole by a trim; one without it is released whole
@@ -144,6 +151,13 @@ draws differently because a GPU exists.
   frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d's inverted picture is drawn band by band
   over several frames, so its composite names that frame per layer (`PresentedLayerRevision.token`), and that job's own
   `2d-*` continuation frames never supersede it (`compositor2d.ts` `encode`). Budget deferrals requeue; external waits wake on completion or a real deadline, never by polling frames.
+- **Motion is the camera's.** `ViewState.moving` is true while the host or scheduler says so (`isInteracting`, a fling, a
+  glide, a zoom animation) OR the camera itself changed in two frames within `CAMERA_MOTION_WINDOW_MS` (100 ms), or in one
+  step under half a viewport (`CameraController.beginFrame`); a larger single change (End, a page jump, a zoom key) is a
+  resting view. The frozen view carries the camera's own `velocity` (world units/s over the window) and sticky `direction`.
+  The scheduler frames the pane once when that motion ends (`stillAt`, cause `invalidate:camera-still`), so layers see the
+  rest without a settle timer of their own. Never read motion from input events: wheel deltas are spiky, keys set none, and
+  the board's wheel pan said nothing at all (Annotate froze 2.2 s per fling).
 - **Camera motion is the scheduler's.** `glideTo(target, ms)` is on `PlatformPane` and on the `ScheduledPaneLease`:
   the scheduler's own frame loop moves the camera, and each glide cancels the one before it. `animatePan(delta)` is a
   glide of a pan delta over `GLIDE_MS` (320 ms; the board's Space+arrow paging and its pan use it). Reduced motion, a
@@ -160,7 +174,9 @@ draws differently because a GPU exists.
   "discarded", the board composer asked for the next frame forever at rest. At rest a settled pane runs 0 frames.
 - Ask for a frame only for a cause. With the audit on, each present is named `present:<cause>` (`input`, `camera`,
   `wake`, `invalidate:<reason>`, `needsFrame:<layer>`); `none` is a fault. A frame whose picture is unchanged is named
-  `skipped:<cause>`: a pane framing at rest with nothing to present shows up only there.
+  `skipped:<cause>`: a pane framing at rest with nothing to present shows up only there. A refused present names its refusal
+  (`coverage`, canvas2d's `availability`, `2d-prepare-required`, `2d-inverting`): canvas2d's own cancellations count too, or a
+  kit saw a stall with nothing refused.
 - A layer passed over by the budget counts as changed. A layer's class (critical/optional) is read once as its
   prepare starts.
 - Page, committed ink and live stroke compose as ONE document-colour group, inverted once in dark view; chrome and

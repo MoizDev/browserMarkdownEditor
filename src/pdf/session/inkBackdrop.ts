@@ -155,7 +155,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, { left: 0, right: 0, top: 0, bottom: 0 }),
-            nominalDpr: Math.min(view.viewport.dpr, 2), moving: view.moving, velocity: { x: 0, y: 0 }, direction: { x: 0, y: 0 } };
+            nominalDpr: Math.min(view.viewport.dpr, 2) };
     } });
     let unsubscribeTransition: (() => void) | undefined;
     const observeTransition = () => {

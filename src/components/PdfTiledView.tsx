@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 export type { PdfTiledPresentation, PdfTiledSource, PdfTiledSourceFactory } from '../pdf/session/hostTypes';
-import PdfTiledPageField from './PdfTiledPageField';
+import PdfTiledPageField, { PdfTiledZoomValue } from './PdfTiledPageField';
+import { createPdfLiveValue } from './pdfLiveValue';
 import PdfTiledRotateControls from './PdfTiledRotateControls';
 import PdfCapabilitiesNotice from './PdfCapabilitiesNotice';
 import { assertPdfCaptureAllowed, assertPdfCopyAllowed, assertPdfRenderAllowed, PDF_ENCRYPTED_READ_ONLY, tiledPdfCapabilities } from '../utils/pdfCapabilities';
@@ -47,6 +48,10 @@ import './PdfTiledView.css';
 
 const INSETS = { left: 28, right: 28, top: 16, bottom: 0 };
 const LIMITS = { min: 0.4, max: 4 };
+// A resting view's own tiles come first: what a page needs beyond its pixels waits for every tile its plan asks for to be
+// drawn (at whatever quality memory allows), or this long. Asked at the rest frame, 4 link and text jobs took worker
+// places between the tiles re-rastered for the rest and delayed its sharp picture by 67 ms (118 → 301 ms after the stop).
+const SIDE_WORK_WAIT_MS = 400;
 const HIGHLIGHTS: PdfHighlightPalette = { find: [1, 0.82, 0.1, 0.35], current: [1, 0.55, 0.05, 0.6], selection: [0.3, 0.5, 1, 0.38] };
 let nextViewLease = 0;
 type RenderNotice = { message: string; error: boolean };
@@ -109,12 +114,17 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const [contentHost, setContentHost] = useState<HTMLDivElement | null>(null);
     const [overlay, setOverlay] = useState<HTMLDivElement | null>(null);
     const [lease] = useState(() => ++nextViewLease);
-    const [page, setPage] = useState(0);
-    const [zoom, setZoom] = useState(() => readPdfViewPos(filePath)?.zoom ?? 1);
-    const readQuality = useCallback(() => getPdfPageQuality(pdf.poolDocument.docKey, page), [pdf, page]);
+    const [livePage] = useState(() => createPdfLiveValue(0));
+    // The page the view rests on: its status, quality and capabilities (Word emphasis' reason among them) are pushed to
+    // the pane and App's tabs, which once changed for every page a fling crossed.
+    const [settledPage, setSettledPage] = useState(0);
+    const [zoomPercent] = useState(() => createPdfLiveValue(Math.round((readPdfViewPos(filePath)?.zoom ?? 1) * 100)));
+    const readQuality = useCallback(() => getPdfPageQuality(pdf.poolDocument.docKey, settledPage), [pdf, settledPage]);
     const pageQuality = useSyncExternalStore(subscribePdfPageQuality, readQuality, readQuality);
-    const readPageStatus = useCallback(() => getPdfPageStatus(pdf.poolDocument.docKey, page), [pdf, page]);
-    const pageStatus = useSyncExternalStore(subscribePdfPageStatus, readPageStatus, readPageStatus);
+    // Only whether the page is slow is shown; its status object changes as its tiles come and go (15 re-renders of the
+    // view in one fling, for a page the view had left).
+    const readPageSlow = useCallback(() => getPdfPageStatus(pdf.poolDocument.docKey, settledPage).state === 'slow', [pdf, settledPage]);
+    const pageSlow = useSyncExternalStore(subscribePdfPageStatus, readPageSlow, readPageSlow);
     const subscribeFont = useCallback((listener: () => void) => subscribePdfFontEpoch(pdf.poolDocument.docKey, listener), [pdf]);
     const readFontEpoch = useCallback(() => getPdfFontEpoch(pdf.poolDocument.docKey), [pdf]);
     const fontEpoch = useSyncExternalStore(subscribeFont, readFontEpoch, () => 0);
@@ -123,9 +133,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     profile.current = { fontEpoch, emphasisRevision, enabled: reading.emphasisEnabled };
     useEffect(() => { pdf.emphasis.setEnabled(reading.emphasisEnabled); }, [pdf, reading.emphasisEnabled]);
     useEffect(() => {
-        pdf.emphasis.setVisiblePages(isVisible ? [page] : [], isFocused ? page : -1, isVisible);
+        if (!isVisible) pdf.emphasis.setVisiblePages([], -1, false);
         return () => pdf.emphasis.setVisiblePages([], -1, false);
-    }, [pdf, page, isVisible, isFocused]);
+    }, [pdf, isVisible]);
     const [thumbs, setThumbs] = useState(readThumbnailsOpen);
     const [paper, setPaper] = useState<readonly { left: number; top: number; width: number; height: number }[] | null>(null);
     const paperShown = useRef(false);
@@ -202,13 +212,13 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             : pdf.poolDocument.info.repairStatus === 'repaired'
                 ? { phase: 'partial', message: 'This PDF required repair; editing is unavailable.' } : { phase: 'ready' });
         const nativeCapabilities: ReaderCapabilities = { surface: 'pdf-original',
-            emphasis: pdf.emphasis.capability(page).kind === 'active' ? { kind: 'toggle' }
-                : { kind: 'inactive', reason: pdf.emphasis.capability(page).reason ?? 'Word emphasis is unavailable on this page.' },
+            emphasis: pdf.emphasis.capability(settledPage).kind === 'active' ? { kind: 'toggle' }
+                : { kind: 'inactive', reason: pdf.emphasis.capability(settledPage).reason ?? 'Word emphasis is unavailable on this page.' },
             text: capabilities.copy === true ? 'available' : 'none', find: capabilities.copy === true,
             appearance: 'fixed', copy: capabilities.copy === true };
         onCapabilities(nativeCapabilities);
         reading.onReaderCapabilities(reading.identity, nativeCapabilities);
-    }, [capabilities, reading, session, pdf, page, emphasisRevision, pageQuality, isVisible, onCapabilities]);
+    }, [capabilities, reading, session, pdf, settledPage, emphasisRevision, pageQuality, isVisible, onCapabilities]);
     const constraint = useMemo(() => pagedConstraint(stack, LIMITS, INSETS), [stack]);
     const initial = useRef(readPdfViewPos(filePath));
     const camera = useRef<Camera>({ x: 0, y: 0, z: 1 });
@@ -221,6 +231,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const loadedLinks = useRef(new Set<number>());
     const linkTasks = useRef(new Map<number, AbortController>());
     const thumbnailTasks = useRef(new Set<AbortController>());
+    const sideWorkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const presentedBackend = useRef<PlatformPresentation['backend'] | null>(null);
     const active = useRef({ isVisible, isFocused });
     active.current = { isVisible, isFocused };
     const documentId = session.token.documentId;
@@ -246,10 +258,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         writePdfViewPos(filePath, pos, false);
         if (positionFlush.current) clearTimeout(positionFlush.current);
         positionFlush.current = setTimeout(flushPdfViewPositions, 400);
-        setPage(previous => previous === pos.page ? previous : pos.page);
-        setZoom(previous => Math.abs(previous - pos.zoom) < 0.001 ? previous : pos.zoom);
+        livePage.set(pos.page);
+        zoomPercent.set(Math.round(pos.zoom * 100));
         thumbsRef.current?.setCurrentPage(pos.page);
-    }, [filePath, stack, turning]);
+    }, [filePath, stack, turning, livePage, zoomPercent]);
 
     const clamp = useCallback((next: Camera): Camera => {
         const z = constraint.clampZoom(next.z, viewport.current);
@@ -546,7 +558,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         selection: selectionState, fileName: filePath.split('/').at(-1) ?? filePath, filePath,
         isVisible: isVisible && capabilities.copy === true, locate, pageSize: index => pdf.pages[index],
         keyboardAnchor: () => { const box = contentHost?.getBoundingClientRect();
-            return { x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + 24, page }; },
+            return { x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + 24, page: livePage.get() }; },
         searchVault: onSearchVault, findPdf: query => find.find.current?.openFind(query),
         readText: index => onOpenTextView(index), notice: onNotice });
     copyRef.current = copyMenu;
@@ -611,6 +623,41 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     }, [isVisible, bridge, transition, pageLayer]);
     const layers = useMemo(() => find.layer ? [pageLayer.definition, find.layer] : [pageLayer.definition], [pageLayer, find.layer]);
 
+    // The pages on screen and what each needs beyond its pixels: links, accessible text, Word emphasis probes and
+    // thumbnails. A view not yet settled only places what is already loaded and asks for nothing: a 50-page fling asked for
+    // ~49 link and ~43–66 text loads and 45–71 emphasis probes, almost all preempted, on the render worker its tiles waited for.
+    const pageWork = useCallback((view: ViewState, settled: boolean) => {
+        updateTextMirrorView(view, settled);
+        const top = view.camera.y, bottom = top + view.viewport.height / view.camera.z;
+        const first = Math.max(0, pageAt(stack, top)), visible = new Set<number>();
+        for (let index = first; index < stack.rects.length && stack.rects[index].y < bottom; index++) {
+            visible.add(index);
+            if (!settled || loadedLinks.current.has(index) || linkTasks.current.has(index)) continue;
+            const controller = new AbortController(); linkTasks.current.set(index, controller);
+            void pdf.links(index, controller.signal).then(result => {
+                if (!controller.signal.aborted && session.isCurrent() && active.current.isVisible) {
+                    links.current?.setPage(index, result); loadedLinks.current.add(index);
+                }
+            }).catch(error => {
+                if (controller.signal.aborted || !mounted.current || liveSession.current !== session ||
+                    !session.isCurrent() || pdf.poolDocument.closed || !active.current.isVisible ||
+                    isCancellation(error)) return;
+                // Links load in the background for every page shown, so a failure leaves the page without links until it
+                // is shown again, never a dialog: one stopped a scan whose pages abort PDFium at the first page shown
+                // ("This page could not be drawn", which the notice already says), and a request that met a replaced
+                // renderer fails before the page's status could say so.
+                links.current?.setPage(index, []); loadedLinks.current.add(index);
+            })
+                .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
+        }
+        pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? first : -1, active.current.isVisible, !settled);
+        for (const index of loadedLinks.current) if (!visible.has(index)) { links.current?.removePage(index); loadedLinks.current.delete(index); }
+        for (const [index, task] of linkTasks.current) if (!visible.has(index)) { task.abort(); linkTasks.current.delete(index); }
+        thumbsRef.current?.setPaused(!settled);
+        // After the emphasis call, so the capabilities this pushes read the page as being checked rather than unchecked.
+        if (settled) setSettledPage(first);
+    }, [pdf, session, stack, updateTextMirrorView]);
+
     const services = useMemo<Omit<PlatformPaneOptions<PdfMirrorPixels>, 'documentToken' | 'initialVisible' | 'initialFocused' | 'layers'>>(() => ({
         paneId: `pdf:${session.token.documentId}:${lease}`, viewLease: lease,
         session: { mirrors: mirror.mirrors, checkpoint: () => {}, captureRegion: (rect, maxSide, options) => {
@@ -651,6 +698,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         }, isInteracting: () => revealMotion.current !== null,
         setInputEnabled: () => {},
         cancelViewWork: () => {
+            if (sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }
             for (const task of linkTasks.current.values()) task.abort();
             linkTasks.current.clear();
             for (const task of thumbnailTasks.current) task.abort();
@@ -681,49 +729,37 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             setFailedOnScreen(previous => previous.length === failed.length && previous.every((index, at) => index === failed[at])
                 ? previous : failed.length ? failed : NO_PAGES);
             links.current?.setView(frame.view, stack.rects);
-            updateTextMirrorView(frame.view);
             onFindView(frame.view);
-            const top = frame.view.camera.y, bottom = top + frame.view.viewport.height / frame.view.camera.z;
-            const visible = new Set<number>();
-            for (let index = Math.max(0, pageAt(stack, top)); index < stack.rects.length; index++) {
-                if (stack.rects[index].y >= bottom) break;
-                visible.add(index);
-                if (loadedLinks.current.has(index) || linkTasks.current.has(index)) continue;
-                const controller = new AbortController(); linkTasks.current.set(index, controller);
-                void pdf.links(index, controller.signal).then(result => {
-                    if (!controller.signal.aborted && session.isCurrent() && active.current.isVisible) {
-                        links.current?.setPage(index, result); loadedLinks.current.add(index);
-                    }
-                }).catch(error => {
-                    if (controller.signal.aborted || !mounted.current || liveSession.current !== session ||
-                        !session.isCurrent() || pdf.poolDocument.closed || !active.current.isVisible ||
-                        isCancellation(error)) return;
-                    // Links load in the background for every page shown, so a failure leaves the page without links until it
-                    // is shown again, never a dialog: one stopped a scan whose pages abort PDFium at the first page shown
-                    // ("This page could not be drawn", which the notice already says), and a request that met a replaced
-                    // renderer fails before the page's status could say so.
-                    links.current?.setPage(index, []); loadedLinks.current.add(index);
-                })
-                    .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
-            }
-            pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? Math.max(0, pageAt(stack, top)) : -1, active.current.isVisible);
-            for (const index of loadedLinks.current) if (!visible.has(index)) { links.current?.removePage(index); loadedLinks.current.delete(index); }
-            for (const [index, task] of linkTasks.current) if (!visible.has(index)) { task.abort(); linkTasks.current.delete(index); }
+            // `moving` ends 100 ms after the camera's last change, with a frame drawn then (CameraController.stillAt), and
+            // each tile landing after it frames the pane again. Settled is the layer's coverage, not the pane's `sharp`, which
+            // also needs full quality: at a 256 MiB budget it never came and every rest waited out SIDE_WORK_WAIT_MS (links
+            // 574 ms after the stop, the tiles drawn at 252).
+            const view = frame.view, coverage = view.moving ? null : pageLayer.current()?.coverage(view, presentedBackend.current !== 'canvas2d');
+            const settled = !!coverage?.complete && coverage.sharp;
+            if ((view.moving || settled) && sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }
+            if (!view.moving && !settled && !sideWorkTimer.current) sideWorkTimer.current = setTimeout(() => {
+                sideWorkTimer.current = null;
+                const last = frameView.current;
+                if (last && !last.moving && active.current.isVisible && session.isCurrent()) pageWork(last, true);
+            }, SIDE_WORK_WAIT_MS);
+            pageWork(view, settled);
         },
         onPresentation: presentation => {
             if (presentation && paperShown.current) { paperShown.current = false; setPaper(null); }
             pendingPresentation.current = presentation;
+            if (presentation) presentedBackend.current = presentation.backend;
             const token = presentation?.token;
             currentSharp.current = !!presentation && presentation.complete && presentation.sharp && !presentation.staleVersion && session.isCurrent() &&
                 token?.vaultEpoch === session.token.vaultEpoch && token.documentId === session.token.documentId &&
                 token.bytesGeneration === session.token.bytesGeneration && token.session === session.token.session && token.viewLease === lease;
             if (currentSharp.current && updatingRef.current) { updatingRef.current = false; setUpdating(false); }
             if (currentSharp.current) clearQualityNotice();
+
         }, onError: () => reportRenderNotice('The PDF viewer encountered a rendering error.', true),
         onNotice: (message, cause) => reportRenderNotice(message === 'memory-pressure' || message === 'cpu-floor-denied' ? MEMORY_NOTICES[message]
             : message === 'cpu-pinned' ? 'PDF rendering is using a compatible mode.' : gpuUnavailableText(cause)),
         onNoticeCleared: (message, cause) => clearRenderNotice(message === 'gpu-unavailable' ? gpuUnavailableText(cause) : MEMORY_NOTICES[message]),
-    }), [lease, mirror, capturer, mirrorView, pageLayer, pdf, session, stack, updateTextMirrorView, onFindView, filePath, persist, correctReveal, clamp, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice]);
+    }), [lease, mirror, capturer, mirrorView, pageLayer, session, stack, onFindView, pageWork, filePath, persist, correctReveal, clamp, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice]);
     const platformPane = usePlatformPane<PdfMirrorPixels>({ host, isVisible, isFocused, vaultEpoch: session.token.vaultEpoch,
         documentId: session.token.documentId, layers, services });
     paneRef.current = platformPane;
@@ -742,8 +778,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                     camera.current = clamp(restored); initialized.current = true;
                     const opened = pagedPosition(camera.current, next, stack, INSETS);
                     const openedPage = opened?.page ?? pos.page;
-                    setPage(openedPage); thumbsRef.current?.setCurrentPage(openedPage);
-                    if (opened) setZoom(opened.zoom);
+                    livePage.set(openedPage); setSettledPage(openedPage); thumbsRef.current?.setCurrentPage(openedPage);
+                    if (opened) zoomPercent.set(Math.round(opened.zoom * 100));
                     if (!paperShown.current) {
                         const view = { camera: camera.current, viewport: next, epoch: 0, moving: false };
                         const bottom = view.camera.y + next.height / view.camera.z, sheets = [];
@@ -853,7 +889,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             host.removeEventListener('pointerdown', pointerDown); host.removeEventListener('pointermove', pointerMove);
             host.removeEventListener('pointerup', pointerEnd); host.removeEventListener('pointercancel', pointerEnd);
         };
-    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, onNotice, onRotate, persist, platformPane, rotate, stack, updateCamera]);
+    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, livePage, zoomPercent, onNotice, onRotate, persist, platformPane, rotate, stack, updateCamera]);
 
     useEffect(() => {
         const renderPageWithInfo = async (pageNumber: number, maxSide: number) => {
@@ -918,6 +954,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         window.addEventListener('pagehide', flushPdfViewPositions);
         return () => {
             window.removeEventListener('pagehide', flushPdfViewPositions);
+            if (sideWorkTimer.current) clearTimeout(sideWorkTimer.current);
             if (positionFlush.current) clearTimeout(positionFlush.current);
             flushPdfViewPositions();
         };
@@ -934,7 +971,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     // its work) and a quality note is how the page is.
     const failureNotice = failedOnScreen.length ? failedPagesNotice(failedOnScreen) : undefined;
     const pageNotice = failureNotice ?? (pageQuality.state === 'degraded' ? pageQuality.reason ?? 'This page may contain missing image content.'
-        : pageStatus.state === 'slow' ? `Still drawing page ${page + 1}…` : undefined);
+        : pageSlow ? `Still drawing page ${settledPage + 1}…` : undefined);
     const visibleNotice = pageNotice ?? notice?.message;
     const offerRetry = !!failureNotice || (!pageNotice && !!notice?.error);
     return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}`}>
@@ -948,7 +985,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             </div>
             {offerRetry && !retryDocument && <div className="pdf-tiled-notice-hint">Retry is unavailable.</div>}
         </div>}
-        {thumbs && isVisible && <PdfThumbnails ref={thumbsRef} sizes={pdf.pages} renderThumbnail={renderThumbnail} onSelect={goPage} initialPage={page} />}
+        {thumbs && isVisible && <PdfThumbnails ref={thumbsRef} sizes={pdf.pages} renderThumbnail={renderThumbnail} onSelect={goPage} initialPage={livePage.get()} />}
         <div className="pdf-tiled-content" ref={setContentHost}>
             {paper && <div className={`pdf-tiled-paper${inverted ? ' is-inverted' : ''}`} aria-hidden="true">
                 {paper.map((sheet, index) => <div key={index} style={sheet} />)}</div>}
@@ -959,12 +996,12 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             {copyMenu.copyStatus && <div className="pdf-tiled-copy-status" role="status" aria-live="polite">{copyMenu.copyStatus}</div>}
             <div className="pdf-viewer-pill">{outline.button}<ThumbnailsToggle open={thumbs} onToggle={() => setThumbs(previous => { writeThumbnailsOpen(!previous); return !previous; })} />
                 <PdfInvertToggle />
-                {onRotate && <PdfTiledRotateControls page={page} onRotate={rotate}
+                {onRotate && <PdfTiledRotateControls page={livePage.get} onRotate={rotate}
                     disabledReason={capabilities.encrypted ? PDF_ENCRYPTED_READ_ONLY : undefined} />}
                 <PdfCapabilitiesNotice capabilities={capabilities} nativeFontPolicy />
             </div>
-            <PdfTiledPageField page={page} pageCount={pdf.pages.length} onNavigate={goPage} />
-            <div className="pdf-viewer-pill pdf-viewer-zoom"><button type="button" aria-label="Zoom out" data-tooltip="Zoom out" onClick={() => zoomBy(1 / 1.2)}>−</button><span className="pdf-viewer-zoom-value">{Math.round(zoom * 100)}%</span><button type="button" aria-label="Zoom in" data-tooltip="Zoom in" onClick={() => zoomBy(1.2)}>+</button></div>
+            <PdfTiledPageField livePage={livePage} pageCount={pdf.pages.length} onNavigate={goPage} />
+            <div className="pdf-viewer-pill pdf-viewer-zoom"><button type="button" aria-label="Zoom out" data-tooltip="Zoom out" onClick={() => zoomBy(1 / 1.2)}>−</button><PdfTiledZoomValue percent={zoomPercent} /><button type="button" aria-label="Zoom in" data-tooltip="Zoom in" onClick={() => zoomBy(1.2)}>+</button></div>
         </div>
     </div>;
 }

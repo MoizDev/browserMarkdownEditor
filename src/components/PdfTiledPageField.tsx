@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { PdfLiveValue } from './pdfLiveValue';
 
 interface Props {
-    page: number;
+    livePage: PdfLiveValue<number>;
     pageCount: number;
     onNavigate: (page: number) => void;
 }
 
-export default function PdfTiledPageField({ page, pageCount, onNavigate }: Props) {
+export default function PdfTiledPageField({ livePage, pageCount, onNavigate }: Props) {
+    const page = useSyncExternalStore(livePage.subscribe, livePage.get, livePage.get);
     const [draft, setDraft] = useState(String(page + 1));
     const editing = useRef(false);
     const current = useRef(page);
@@ -36,4 +38,10 @@ export default function PdfTiledPageField({ page, pageCount, onNavigate }: Props
             }} />
         <span className="pdf-viewer-page-total">/ {pageCount}</span>
     </div>;
+}
+
+/** The zoom percentage between − and +: re-renders only when the rounded percentage changes. */
+export function PdfTiledZoomValue({ percent }: { percent: PdfLiveValue<number> }) {
+    const value = useSyncExternalStore(percent.subscribe, percent.get, percent.get);
+    return <span className="pdf-viewer-zoom-value">{value}%</span>;
 }

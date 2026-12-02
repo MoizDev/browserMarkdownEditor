@@ -85,6 +85,16 @@ come back to either.
 - A failed tile the current plan still asks for is settled coverage (`failedBoxes`): counted as missing, a page that
   could not be drawn held back every present (a scan of 12 OOM pages never showed paper). Links and mirror text load in
   the background and never raise a dialog; only text a person focused may.
+- **A moving view asks the workers for pixels only.** Everything else a page needs (links, mirror text, Word emphasis
+  probes, thumbnails) is asked for once the view rests: the frame's `moving` is false, which the scheduler frames 100 ms
+  after the camera's last change (`PdfTiledView` `pageWork`; Annotate's backdrop passes `moving` to
+  `emphasis.setVisiblePages`, which then probes nothing). A moving view only places what is loaded. Measured,
+  50-page fling: 135 such dispatches against 451 tiles, almost all preempted. What depends on the page and goes to the
+  pane or App (status, quality, capabilities) follows the page the view RESTS on (`settledPage`); the page box and zoom
+  percentage read stores (`pdfLiveValue.ts`), not view state (the view rendered 701 times and App 123 in that fling).
+- The emphasis controller notifies only when a verdict, `enabled` or the font epoch changes (never per visible-page
+  change or probe start), and while Word emphasis is off probes only the page the view rests on, for the toggle's
+  availability and reason. Each probe renders on the emphasis clone (~83 MB of worker baseline on the 190 MB textbook).
 - Zoom deliberately holds rasters during the gesture (`ZOOM_GESTURE_HOLD_MAX_MS`, 48 ms): rastering through it cost
   about 10x the PDFium CPU.
 - Tiles mirror into the session (`tileMirror.ts`): pixels belong to the document session, not the layer. After a

@@ -22,7 +22,7 @@ import { pdfSessionCapturer } from './sessionCapture';
 import { retainPdfFocus } from './startup';
 import type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
 export type { PdfInkBackdrop, PdfInkBackdropOptions } from './inkBackdrop.types';
-interface ViewLease { visible: boolean; focused: boolean; enabled: boolean; pages: number[]; focusPage: number }
+interface ViewLease { visible: boolean; focused: boolean; enabled: boolean; moving: boolean; pages: number[]; focusPage: number }
 interface Owner {
     token: RenderToken;
     fingerprint: string;
@@ -120,7 +120,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const bridge = await waitFor(retained.adoption, options.signal);
     if (!options.isCurrent() || !retained.session.isCurrent() || options.signal?.aborted) throw stale();
     const capturer = pdfSessionCapturer(retained.session, stack), focus = retainPdfFocus(token.documentId);
-    const lease: ViewLease = { visible: options.isVisible(), focused: options.isFocused(), enabled: options.emphasisEnabled(), pages: [], focusPage: -1 };
+    const lease: ViewLease = { visible: options.isVisible(), focused: options.isFocused(), enabled: options.emphasisEnabled(), moving: false, pages: [], focusPage: -1 };
     retained.views.add(lease);
     let disposed = false, updating = false;
     let latestView: ViewState | null = null;
@@ -131,7 +131,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         emphasis.setEnabled(views.some(view => view.enabled));
         const pages = [...new Set(views.flatMap(view => view.pages))];
         const focused = views.find(view => view.focused)?.focusPage ?? views[0]?.focusPage ?? -1;
-        emphasis.setVisiblePages(pages, focused, views.length > 0);
+        emphasis.setVisiblePages(pages, focused, views.length > 0, views.some(view => view.moving));
     };
     focus.setFocused(lease.visible && lease.focused);
     sync();
@@ -149,7 +149,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         const top = view.camera.y, bottom = top + view.viewport.height / view.camera.z;
         const pages: number[] = [];
         for (let page = Math.max(0, pageAt(stack, top)); page < stack.rects.length && stack.rects[page].y < bottom; page++) pages.push(page);
-        lease.pages = pages; lease.focusPage = pages[0] ?? -1;
+        lease.pages = pages; lease.focusPage = pages[0] ?? -1; lease.moving = view.moving;
         focus.setFocused(lease.visible && lease.focused); sync();
         return { token, source: 'original', variant: lease.enabled ? 'emphasis' : 'plain',
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
@@ -173,7 +173,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const setVisible = (visible: boolean, focused = false) => {
         if (disposed) return;
         lease.visible = visible; lease.focused = visible && focused;
-        if (!visible) { lease.pages = []; lease.focusPage = -1; }
+        if (!visible) { lease.pages = []; lease.focusPage = -1; lease.moving = false; }
         focus.setFocused(lease.visible && lease.focused);
         sync(); observeTransition();
         if (!visible) layer.current()?.hide();
@@ -189,7 +189,16 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     } };
     observeTransition();
     const refresh = () => { if (isCurrent()) layer.current()?.retry(); };
-    const unsubscribeFont = subscribePdfFontEpoch(pdf.docKey, refresh), unsubscribeEmphasis = emphasis.subscribe(refresh);
+    // A verdict changes this backdrop's picture only when it turns emphasis on or off for a page it shows: a retry per
+    // emphasis notification cleared the layer's failed pages and re-planned its tiles for verdicts it does not draw.
+    const drawnEmphasis = () => !lease.visible || !lease.enabled ? 'plain'
+        : `emphasis:${lease.pages.flatMap(page => { const variant = emphasis.variant(page); return variant.variant === 'emphasis' ? [`${page}:${variant.profileKey}`] : []; }).join()}`;
+    let drawn = drawnEmphasis();
+    const unsubscribeFont = subscribePdfFontEpoch(pdf.docKey, refresh), unsubscribeEmphasis = emphasis.subscribe(() => {
+        const next = drawnEmphasis();
+        if (next === drawn) return;
+        drawn = next; refresh();
+    });
     const check = (signal?: AbortSignal) => { signal?.throwIfAborted(); if (!isCurrent() || pdf.closed) throw stale(); };
     const captureRegion = async (rect: Rect, maxSide: number, signal?: AbortSignal) => {
         check(signal); assertPdfCaptureAllowed(tiledPdfCapabilities(pdf.info));

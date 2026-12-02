@@ -4,6 +4,9 @@ import './PdfRenderNotice.css';
 export interface PdfThumbnailsHandle {
     setCurrentPage(index: number): void;
     invalidate(pages: Iterable<number>): void;
+    /** While the page view moves, the strip follows it but draws nothing: each thumbnail is a whole-page render on the
+     *  workers the view's own tiles were waiting for. */
+    setPaused(paused: boolean): void;
 }
 
 interface PdfThumbnailsProps {
@@ -62,6 +65,7 @@ function PdfThumbnails({ sizes, renderThumbnail, onSelect, initialPage, failedPa
     const staleGenRef = useRef<Map<number, number>>(new Map());
     const aliveRef = useRef(true);
     const pumpingRef = useRef(false);
+    const pausedRef = useRef(false);
     const renderRef = useRef(renderThumbnail);
     useEffect(() => { renderRef.current = renderThumbnail; }, [renderThumbnail]);
 
@@ -94,7 +98,7 @@ function PdfThumbnails({ sizes, renderThumbnail, onSelect, initialPage, failedPa
         pumpingRef.current = true;
         try {
             for (;;) {
-                if (!aliveRef.current) return;
+                if (!aliveRef.current || pausedRef.current) return;
                 const { from, to } = rangeRef.current;
                 const mid = (from + to) / 2;
                 let next = -1;
@@ -170,6 +174,11 @@ function PdfThumbnails({ sizes, renderThumbnail, onSelect, initialPage, failedPa
                 staleGenRef.current.set(i, (staleGenRef.current.get(i) ?? 0) + 1);
             }
             void pump();
+        },
+        setPaused(paused: boolean) {
+            if (pausedRef.current === paused) return;
+            pausedRef.current = paused;
+            if (!paused) void pump();
         },
     }), [clampPage, reveal, pump]);
 

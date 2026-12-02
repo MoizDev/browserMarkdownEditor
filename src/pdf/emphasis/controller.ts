@@ -8,7 +8,9 @@ export type PdfEmphasisCapability = { kind: 'active' | 'inactive' | 'unavailable
 export type PdfEmphasisVariant = { variant: 'plain'; profileKey: 'plain' } |
     { variant: 'emphasis'; profileKey: string; emphasis: EmphasisSpec };
 export interface PdfEmphasisController {
-    setVisiblePages(pages: readonly number[], focusedPage: number, visible: boolean): void;
+    /** `moving`: the pages only pass the view (a fling crosses dozens), or the view has stopped but its own tiles are still
+     *  drawing; they are remembered for `capability`, and nothing is probed until a call without it. */
+    setVisiblePages(pages: readonly number[], focusedPage: number, visible: boolean, moving?: boolean): void;
     setEnabled(enabled: boolean): void;
     variant(page: number): PdfEmphasisVariant;
     capability(page: number): PdfEmphasisCapability;
@@ -34,7 +36,7 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         strokeEm: EMPHASIS_STROKE_EM, locale });
     const listeners = new Set<() => void>(), verdicts = new Map<number, Verdict>();
     let epoch = getPdfFontEpoch(document.docKey), enabled = false, visible = false, disposed = false;
-    let pages: number[] = [], scheduled: number[] = [], focused = -1, flight: Flight | undefined, revision = 0;
+    let pages: number[] = [], scheduled: number[] = [], focused = -1, flight: Flight | undefined, revision = 0, moving = false;
     const canCopy = () => !document.info.encrypted || (document.info.permissions !== null &&
         Number.isSafeInteger(document.info.permissions) && (document.info.permissions & 16) !== 0);
     const validPage = (page: number) => Number.isSafeInteger(page) && page >= 0 && page < document.info.pageCount;
@@ -50,8 +52,19 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         while (verdicts.size > CACHE_LIMIT) verdicts.delete(verdicts.keys().next().value!);
     };
     const priority = (page: number): 0 | 3 => enabled && page === focused ? 0 : 3;
+    // Off, only the page the view rests on is probed, for the Word emphasis toggle's availability and reason: each probe
+    // is a render on the document's emphasis clone (~83 MB of a worker's baseline on the 190 MB textbook), and probing
+    // every visible page while the toggle was off cost 45–71 probes per 50-page fling, 2–3 of which ever finished.
+    const reschedule = () => {
+        const anchor = focused >= 0 ? focused : pages[0];
+        scheduled = !enabled ? anchor === undefined ? [] : [anchor] : pages.length <= SCHEDULE_LIMIT ? pages : [...pages]
+            .sort((a, b) => Math.abs(a - focused) - Math.abs(b - focused) || a - b).slice(0, SCHEDULE_LIMIT);
+        if (flight && (!scheduled.includes(flight.page) ||
+            (scheduled.includes(focused) && focused !== flight.page && !verdicts.has(focused)))) cancel();
+        if (flight) document.reprioritise(flight.promise, priority(flight.page));
+    };
     const pump = () => {
-        if (disposed || document.closed || !visible || !canCopy() || flight) return;
+        if (disposed || document.closed || !visible || moving || !canCopy() || flight) return;
         const ordered = scheduled.includes(focused) ? [focused, ...scheduled.filter(page => page !== focused)] : scheduled;
         const page = ordered.find(item => !verdicts.has(item));
         if (page === undefined) return;
@@ -62,7 +75,6 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         catch { remember(page, { error: true }); notify(); queueMicrotask(pump); return; }
         const current: Flight = { page, epoch: currentEpoch, controller, promise };
         flight = current;
-        notify();
         void promise.then(value => {
             if (flight !== current || controller.signal.aborted || disposed || document.closed || epoch !== currentEpoch) return;
             try { remember(page, { result: validatePdfProbe(value, { ...args, docKey: document.docKey }) }); }
@@ -82,31 +94,36 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
         epoch = next; cancel(); verdicts.clear(); notify(); pump();
     });
     return {
-        setVisiblePages(next, focusedPage, isVisible) {
+        setVisiblePages(next, focusedPage, isVisible, isMoving = false) {
             if (disposed) return;
             if (!Array.isArray(next) || next.length > document.info.pageCount || next.some(page => !validPage(page)) ||
-                !Number.isSafeInteger(focusedPage) || focusedPage < -1 || focusedPage >= document.info.pageCount || typeof isVisible !== 'boolean') {
+                !Number.isSafeInteger(focusedPage) || focusedPage < -1 || focusedPage >= document.info.pageCount || typeof isVisible !== 'boolean' ||
+                typeof isMoving !== 'boolean') {
                 throw new RangeError('Invalid PDF emphasis visibility');
             }
             const unique = [...new Set(next)];
+            const rests = moving && !isMoving;
+            moving = isMoving;
             if (focused === focusedPage && visible === isVisible && pages.length === unique.length &&
-                pages.every((page, index) => page === unique[index])) return;
+                pages.every((page, index) => page === unique[index])) { if (rests) pump(); return; }
             const wasVisible = visible;
             pages = unique; focused = focusedPage; visible = isVisible;
-            scheduled = pages.length <= SCHEDULE_LIMIT ? pages : [...pages]
-                .sort((a, b) => Math.abs(a - focused) - Math.abs(b - focused) || a - b).slice(0, SCHEDULE_LIMIT);
+            reschedule();
+            // Only a verdict, the switch or the font epoch changes what a page draws or what its toggle says, so only those
+            // notify: one per visible-page change (and per probe started) re-rendered the PDF view 637 times and App 111
+            // times in one 4.6 s fling, through the capabilities it pushes to the tab.
             if (!visible && wasVisible) {
                 cancel();
-                for (const [page, verdict] of verdicts) if ('error' in verdict) verdicts.delete(page);
-            } else if (flight && (!scheduled.includes(flight.page) ||
-                (scheduled.includes(focused) && focused !== flight.page && !verdicts.has(focused)))) cancel();
-            if (flight) document.reprioritise(flight.promise, priority(flight.page));
-            notify(); pump();
+                let forgot = false;
+                for (const [page, verdict] of verdicts) if ('error' in verdict) { verdicts.delete(page); forgot = true; }
+                if (forgot) notify();
+            }
+            pump();
         },
         setEnabled(next) {
             if (disposed || enabled === next) return;
             enabled = next;
-            if (flight) document.reprioritise(flight.promise, priority(flight.page));
+            reschedule();
             notify(); pump();
         },
         variant(page) {
@@ -120,8 +137,8 @@ export function createPdfEmphasisController(document: PdfPoolDocument): PdfEmpha
             if (!validPage(page)) return { kind: 'unavailable', reason: 'PDF page is unavailable.' };
             if (!canCopy()) return { kind: 'unavailable', reason: 'This PDF does not permit text extraction.' };
             const verdict = verdicts.get(page);
-            if (!verdict) return { kind: 'unknown', reason: flight?.page === page ? 'Checking word emphasis…'
-                : visible && pages.includes(page) && !scheduled.includes(page) ? 'This page is outside the bounded emphasis work window.'
+            if (!verdict) return { kind: 'unknown', reason: visible && scheduled.includes(page) ? 'Checking word emphasis…'
+                : visible && enabled && pages.includes(page) ? 'This page is outside the bounded emphasis work window.'
                     : 'Word emphasis has not been checked on this page.' };
             if ('error' in verdict) return { kind: 'unavailable', reason: 'Word emphasis could not be verified. Retry when the page is available.' };
             if (verdict.result.capability === 'supported' && verdict.result.changedPixels > 0) return { kind: 'active' };

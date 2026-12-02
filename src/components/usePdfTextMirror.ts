@@ -19,7 +19,8 @@ interface MirrorOptions {
     onError: (error: unknown) => void;
 }
 interface MirrorController {
-    updateView: (view: ViewState) => void;
+    /** `load`: the view is at rest, so the text of the pages around it is loaded; a moving view only places what is loaded. */
+    updateView: (view: ViewState, load: boolean) => void;
     setSelection: (selection: MirrorSelection) => boolean;
 }
 
@@ -56,6 +57,9 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
         host.append(mirror.element);
 
         function loadWindow(first: number, last: number, priorityPage?: number): void {
+            // The pages on screen at 1, behind their tiles (priority 0) but not preempted by them: at 2 the top page's text
+            // was preempted by the tiles sharpening the resting view and came back after the pool's quiet period, 587 ms
+            // after the stop.
             const wanted = new Set<number>();
             for (let page = Math.max(0, first - 1); page <= Math.min(pageRects.length - 1, last + 1); page++) wanted.add(page);
             windowPages = wanted;
@@ -65,7 +69,7 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
             for (const page of wanted) {
                 if (pages.has(page) || tasks.has(page) || failed.has(page)) continue;
                 const task = new AbortController(), epoch = getPdfFontEpoch(pdf.poolDocument.docKey), asked = page === priorityPage;
-                const request = pdf.poolDocument.text(page, 'select', { priority: page === priorityPage ? 0 : 2, signal: task.signal });
+                const request = pdf.poolDocument.text(page, 'select', { priority: page === priorityPage ? 0 : page >= first && page <= last ? 1 : 2, signal: task.signal });
                 tasks.set(page, { controller: task, request });
                 void request.then(reply => {
                     if (!alive || task.signal.aborted || !session.isCurrent() || !windowPages.has(page) || getPdfFontEpoch(pdf.poolDocument.docKey) !== epoch) return;
@@ -94,7 +98,7 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
             }
         }
         controller.current = {
-            updateView(view) {
+            updateView(view, load) {
                 lastView = view;
                 const { camera, viewport } = view;
                 if (!pageRects.length || camera.z <= 0) return;
@@ -106,7 +110,10 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
                         x: camera.x + transform[4] / camera.z, y: camera.y + transform[5] / camera.z });
                 }
                 if (first !== announced) { announced = first; mirror.announcePage(first); }
-                loadWindow(first, last);
+                // Each load walks the page's structure tree on the render worker; a 50-page fling asked for 43–66 of them
+                // (about 41 preempted) for pages it only passed.
+                if (load) loadWindow(first, last);
+                else for (const [page, task] of tasks) if (page < first - 1 || page > last + 1) { task.controller.abort(); tasks.delete(page); }
             },
             setSelection(selection) { return mirror.setSelection(selection); },
         };
@@ -117,7 +124,7 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
             if (selection && (selection.anchorNode && mirror.element.contains(selection.anchorNode) ||
                 selection.focusNode && mirror.element.contains(selection.focusNode))) selection.removeAllRanges();
             mirror.setWindow(pages);
-            if (lastView) controller.current?.updateView(lastView);
+            if (lastView) controller.current?.updateView(lastView, true);
         });
         return () => {
             unsubscribe();
@@ -128,7 +135,7 @@ export function usePdfTextMirror(options: MirrorOptions): MirrorController {
             mirror.destroy();
         };
     }, [host, visible, fileName, pdf, session, pageRects]);
-    const updateView = useCallback((view: ViewState) => controller.current?.updateView(view), []);
+    const updateView = useCallback((view: ViewState, load: boolean) => controller.current?.updateView(view, load), []);
     const setSelection = useCallback((selection: MirrorSelection) => controller.current?.setSelection(selection) ?? false, []);
     return { updateView, setSelection };
 }

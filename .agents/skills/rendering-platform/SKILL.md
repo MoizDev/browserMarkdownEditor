@@ -151,9 +151,14 @@ draws differently because a GPU exists.
   epoch every frame and cancelled CPU colour jobs forever). Use `pagePresentation`/`projectPage` for paint, overlays
   and measurement alike.
 - `encode`/`submit` may return null: never acknowledge a present or advance overlays without a complete current
-  frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d's inverted picture is drawn band by band
-  over several frames, so its composite names that frame per layer (`PresentedLayerRevision.token`), and that job's own
-  continuation frames (`2d-*` and the scheduler's `presentation-deferred`) never supersede it (`compositor2d.ts` `encode`).
+  frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d inverts in two steps. The document layers
+  draw whole, in one frame, into one full-size buffer kept while pages are inverted, shown at once through the native
+  `feColorMatrix` filter (`pageInvertFilter`; ties round differently, 0.1% of channel values 1 off), so a moving view is
+  inverted every frame. At rest a job then inverts those same pixels exactly, band by band over several frames, and its
+  picture (identical to WebGL2's) replaces the filtered one; its composite names the frame the layers drew in, per layer
+  (`PresentedLayerRevision.token`), and its own continuation frames (`2d-*` and the scheduler's `presentation-deferred`)
+  never supersede it (`compositor2d.ts` `encode`). Band-only, every camera move restarted the picture: a scroll showed
+  nothing new until it stopped.
   canvas2d's session-mirror picture (`prepareMirror`) only stands in: never while an inversion job runs (checked again at
   submit, after `encode` may have started one), `sharp` judged on the entries its upload actually drew (it stops at the
   frame's allowance), and a stand-in it shows asks for the layers' own picture next. Otherwise an inverted DPR 2 page stayed

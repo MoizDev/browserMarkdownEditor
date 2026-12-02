@@ -1,7 +1,7 @@
 import { auditCount, auditDrawnStart, auditDrawnTake, auditPresent, presentView, renderAuditEnabled } from './renderAudit';
 import type { Rect, ViewState } from '../types';
 import { deviceContext, imageExtent, paintCanvasIsolation, registerCanvasIsolation } from './canvas2dContext';
-import { createColourGroup2d } from './colourGroup2d';
+import { createColourGroup2d, pageInvertFilter } from './colourGroup2d';
 import type { ColourGroup2d } from './colourGroup2d';
 import { paintPageScope, paintWorldScope, paneCssTransform, projectPage } from './compositorProjection';
 import type { Compositor2DOptions, CompositorAppearance, CompositorCoverage, CompositorLayer, CreatedCompositor2D, IsolationPaintOptions, IsolationReservation, PaneCompositor, PaneSurfaceHost, TexturedQuadOptions, TexturedQuadSpec } from './compositor.types';
@@ -83,17 +83,21 @@ interface MirrorJob {
 interface ColourJob {
     readonly key: string;
     readonly paint: string;
-    readonly snapshot: Snapshot;
     readonly frame: ScheduledFrame;
     readonly back: Buffer2D;
-    readonly band: Buffer2D;
+    /** The document group as the layers drew it, whole, in `frame`: the job inverts it band by band, it never redraws a layer. */
+    readonly source: Buffer2D;
+    band: Buffer2D | null;
     y: number;
-    stage: 'render' | 'colour' | 'ready' | 'finished' | 'composited';
+    stage: 'copy' | 'colour' | 'ready' | 'finished' | 'composited';
     colour: ColourGroup2d | null;
     admission: FrameBudget | null;
     timer: ReturnType<typeof setTimeout> | null;
-    drawnToken: FrameToken | null;
+    /** The frame whose preparation the document layers drew `source` under: the picture the job shows is theirs from it. */
+    readonly drawnToken: FrameToken;
 }
+/** The inverted document group, drawn whole each frame the picture changes (`paintInvertedDirect`). */
+const DOCUMENT = 'document-group';
 const noMirror: MirrorPresentation = Object.freeze({ presented: false, complete: false, sharp: false, usedMirror: false });
 const tileSize = POLICY.tileInteriorPixels;
 const gutter = POLICY.tileGutterTexels;
@@ -255,6 +259,10 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         if (appearance.inverted === this.appearance.inverted && appearance.background.every((value, i) => value === this.appearance.background[i])) return;
         this.appearance = Object.freeze({ background: Object.freeze([...appearance.background]) as CompositorAppearance['background'], inverted: appearance.inverted });
         this.changed();
+        if (!appearance.inverted) for (const key of ['document', DOCUMENT]) {
+            const buffer = this.buffers.get(key);
+            if (buffer) this.closeBuffer(key, buffer);
+        }
     }
 
     setMetrics(metrics: ReadySurfaceMetrics): void {
@@ -288,6 +296,11 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         this.busy++;
         try {
             this.init();
+            // Asked for here, before the layers prepare: they admit their images against the buffer they will draw into.
+            const back = this.buffers.get('back');
+            if (this.appearance.inverted && back && this.layers.some(binding => binding.group === 'document')) {
+                this.requested(DOCUMENT, back.canvas.width, back.canvas.height);
+            }
             for (const [key, request] of this.requests) {
                 if (budget.shouldYield()) break;
                 if (this.allocate(key, request.width, request.height, request.read)) this.requests.delete(key);
@@ -296,7 +309,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             const job = this.job;
             if (job?.stage === 'colour' && job.timer === null) this.scheduleColour(job);
             if (this.mirrorJob?.stage === 'colour' && this.mirrorJob.timer === null) this.scheduleMirrorColour(this.mirrorJob);
-            if (job?.stage === 'ready' && !budget.shouldYield() && budget.claimUpload(job.band.canvas.width * job.band.canvas.height * 4)) {
+            if (job?.stage === 'ready' && job.band && !budget.shouldYield() && budget.claimUpload(job.band.canvas.width * job.band.canvas.height * 4)) {
                 job.admission = budget;
             }
             const waiting: Array<[Buffer2D, ImageUse]> = [];
@@ -471,15 +484,19 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         if (renderAuditEnabled()) auditDrawnStart();
         this.busy++;
         try {
-            if (this.job && (this.job.key !== key || this.job.stage === 'composited' && this.job.paint !== paint)) this.cancelJob();
+            if (this.job && (this.job.key !== key || this.job.paint !== paint)) this.cancelJob();
             let shown = paint;
             let documentToken: FrameToken | null = null;
             if (this.presentedKey !== paint) {
                 if (snapshot.appearance.inverted && snapshot.layers.some(layer => layer.group === 'document')) {
-                    if (!this.paintInverted(snapshot, frame, back, key, paint)) { this.refused(frame, zooming, '2d-inverting'); return null; }
-                    shown = this.job!.paint;
-                    documentToken = this.job!.drawnToken;
-                    if (shown !== paint) this.options.invalidate('2d-paint-superseded');
+                    if (this.job) {
+                        if (!this.paintInverted(snapshot, frame, back)) { this.refused(frame, zooming, '2d-inverting'); return null; }
+                        documentToken = this.job.drawnToken;
+                    } else {
+                        if (!this.paintInvertedDirect(snapshot, frame, back, key, paint)) { this.refused(frame, zooming, '2d-prepare-required'); return null; }
+                        // Not yet the exact picture: the next frames assemble it (at rest), and a picture named so never stops them.
+                        shown = `${paint}~filtered`;
+                    }
                 } else {
                     opaque(back.native, snapshot.appearance);
                     if (__BME_BENCH__ && benchmarkDomain) benchmarkCanvas?.managers.get(this)?.begin(back.native, benchmarkDomain.benchmarkPaintDomain(snapshot, frame));
@@ -813,7 +830,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
     private closeBuffer(key: string, buffer: Buffer2D): void {
         // A colour job owns both its accumulated back pixels and its current band.
         // Retiring either must prevent a later frame from acknowledging the cleared canvas.
-        if (this.job && (this.job.back === buffer || this.job.band === buffer)) this.cancelJob();
+        if (this.job && (this.job.back === buffer || this.job.band === buffer || this.job.source === buffer)) this.cancelJob();
         if (this.mirrorJob?.buffer === buffer) this.cancelMirror();
         if (key === 'back') { this.presentedKey = ''; this.report = null; }
         if (__BME_BENCH__) benchmarkCanvas?.managers.get(this)?.close(buffer.native);
@@ -843,36 +860,80 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             });
         }
     }
-    private paintInverted(snapshot: Snapshot, frame: ScheduledFrame, back: Buffer2D, key: string, paint: string): boolean {
-        if (!this.job) {
-            const rows = Math.max(1, Math.min(256, snapshot.metrics!.backingHeight, Math.floor(maxImagePixels / back.canvas.width)));
-            const band = this.requested('document', back.canvas.width, rows, true);
-            if (!band) { this.options.invalidate('2d-document-buffer'); return false; }
-            opaque(back.native, snapshot.appearance);
-            if (__BME_BENCH__ && benchmarkDomain) benchmarkCanvas?.managers.get(this)?.begin(back.native, benchmarkDomain.benchmarkPaintDomain(snapshot, frame));
-            this.job = { key, paint, snapshot, frame, back, band, y: 0, stage: 'render', colour: null, admission: null, timer: null, drawnToken: null };
+    /**
+     * The inverted picture, whole in one frame: the document layers draw into one full-size buffer, laid on back through the
+     * native inversion filter, so a moving view is inverted in every frame it shows. Drawn into 256-row bands over several
+     * frames instead, every camera move restarted the picture: an inverted PDF on canvas2d presented nothing for the whole
+     * of a scroll (measured, flings50 at DPR 2: 293 of 293 frames refused, the picture frozen 4.6 s), and at rest each tile
+     * that landed took ~280 ms to show. The filter rounds ties differently (0.1% of channel values 1 off), so at rest a job
+     * then inverts the same pixels exactly, band by band, and its picture, identical to WebGL2's, replaces this one.
+     * The buffer is kept while pages are inverted: made afresh, every tile was admitted into it again (5 frames refused).
+     */
+    private paintInvertedDirect(snapshot: Snapshot, frame: ScheduledFrame, back: Buffer2D, key: string, paint: string): boolean {
+        const buffer = this.requested(DOCUMENT, back.canvas.width, back.canvas.height);
+        if (!buffer) { this.options.invalidate('2d-document-buffer'); return false; }
+        this.clear(buffer, 0, 0);
+        this.paintBindings(snapshot.layers.filter(layer => layer.group === 'document'), buffer, snapshot, frame);
+        if (this.missing) { this.options.invalidate('2d-document-prepare'); return false; }
+        opaque(back.native, snapshot.appearance);
+        if (__BME_BENCH__ && benchmarkDomain) benchmarkCanvas?.managers.get(this)?.begin(back.native, benchmarkDomain.benchmarkPaintDomain(snapshot, frame));
+        back.native.save();
+        try {
+            back.native.resetTransform(); back.native.globalAlpha = 1; back.native.globalCompositeOperation = 'source-over';
+            back.native.filter = pageInvertFilter();
+            this.blit(back.native, buffer.canvas, 0, 0);
+            if (__BME_BENCH__) benchmarkCanvas?.managers.get(this)?.copy(back.native, buffer.native,
+                { x: 0, y: 0, width: buffer.canvas.width, height: buffer.canvas.height }, { x: 0, y: 0, width: buffer.canvas.width, height: buffer.canvas.height });
+        } finally { back.native.restore(); }
+        this.paintBindings(snapshot.layers.filter(layer => layer.group === 'chrome'), back, snapshot, frame);
+        if (this.missing) { this.options.invalidate('2d-chrome-prepare'); return false; }
+        if (!frame.view.moving) {
+            this.job = { key, paint, frame, back, source: buffer, band: null, y: 0, stage: 'copy', colour: null, admission: null, timer: null,
+                drawnToken: frame.token };
+            this.options.invalidate('2d-inverting-exact');
         }
-        const job = this.job;
+        return true;
+    }
+    private paintInverted(snapshot: Snapshot, frame: ScheduledFrame, back: Buffer2D): boolean {
+        const job = this.job!;
+        if (!job.band) {
+            const rows = Math.max(1, Math.min(256, back.canvas.height, Math.floor(maxImagePixels / back.canvas.width)));
+            job.band = this.requested('document', back.canvas.width, rows, true);
+            if (!job.band) { this.options.invalidate('2d-document-buffer'); return false; }
+        }
+        const band = job.band;
         if (job.stage === 'colour') return false;
         if (job.stage === 'ready') {
             const admission = job.admission;
             if (!admission || admission.frameId !== frame.frameId || !this.mayUpload(admission)) {
                 this.options.invalidate('2d-colour-upload-deferred'); return false;
             }
-            const bytes = job.band.canvas.width * job.band.canvas.height * 4;
+            const bytes = band.canvas.width * band.canvas.height * 4;
             this.nativeUploadUsed = true;
-            this.blit(back.native, job.band.canvas, 0, job.y, bytes);
-            if (__BME_BENCH__) benchmarkCanvas?.managers.get(this)?.copy(back.native, job.band.native,
-                { x: 0, y: 0, width: job.band.canvas.width, height: job.band.canvas.height },
-                { x: 0, y: job.y, width: job.band.canvas.width, height: job.band.canvas.height });
-            job.y += job.band.canvas.height; job.stage = job.y < back.canvas.height ? 'render' : 'finished'; job.admission = null;
+            // Back holds the filtered picture and its chrome under these rows: covered with the (opaque) surround, the band's
+            // transparency shows it, not the chrome twice. Never 'copy', which clears all of back outside the rectangle.
+            const [r, g, b] = snapshot.appearance.background;
+            back.native.save();
+            try {
+                back.native.resetTransform(); back.native.globalAlpha = 1; back.native.globalCompositeOperation = 'source-over';
+                back.native.fillStyle = `rgb(${r * 255} ${g * 255} ${b * 255})`;
+                back.native.fillRect(0, job.y, band.canvas.width, band.canvas.height);
+            } finally { back.native.restore(); }
+            this.blit(back.native, band.canvas, 0, job.y, bytes);
+            if (__BME_BENCH__) benchmarkCanvas?.managers.get(this)?.copy(back.native, band.native,
+                { x: 0, y: 0, width: band.canvas.width, height: band.canvas.height },
+                { x: 0, y: job.y, width: band.canvas.width, height: band.canvas.height });
+            job.y += band.canvas.height; job.stage = job.y < back.canvas.height ? 'copy' : 'finished'; job.admission = null;
         }
-        if (job.stage === 'render') {
-            this.clear(job.band, 0, job.y);
-            this.paintBindings(snapshot.layers.filter(layer => layer.group === 'document'), job.band, snapshot, frame);
-            if (this.missing) { this.options.invalidate('2d-document-prepare'); return false; }
-            job.drawnToken = frame.token;
-            job.colour = createColourGroup2d(job.band.native, { x: 0, y: 0, width: job.band.canvas.width, height: job.band.canvas.height });
+        if (job.stage === 'copy') {
+            const rows = Math.min(band.canvas.height, back.canvas.height - job.y);
+            band.native.save();
+            try {
+                band.native.resetTransform(); band.native.globalAlpha = 1; band.native.globalCompositeOperation = 'copy';
+                band.native.clearRect(0, 0, band.canvas.width, band.canvas.height);
+                band.native.drawImage(job.source.canvas, 0, job.y, band.canvas.width, rows, 0, 0, band.canvas.width, rows);
+            } finally { band.native.restore(); }
+            job.colour = createColourGroup2d(band.native, { x: 0, y: 0, width: band.canvas.width, height: rows });
             job.stage = 'colour'; this.scheduleColour(job);
             return false;
         }
@@ -1037,7 +1098,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         const back = this.buffers.get('back');
         if (!back || !(image instanceof ImageBitmap)) return !!back;
         if (image.width * image.height > wholeImagePixels) return true;
-        const target = this.scene?.appearance.inverted ? this.buffers.get('document') ?? back : back;
+        const target = this.scene?.appearance.inverted ? this.buffers.get(DOCUMENT) ?? back : back;
         this.pendingSources.add(image);
         let use = target.images.get(image);
         const made = !use;

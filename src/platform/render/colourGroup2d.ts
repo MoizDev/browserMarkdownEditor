@@ -1,4 +1,31 @@
-import { invertPageImageData } from './colour';
+import { invertPageImageData, PAGE_INVERT_SRGB } from './colour';
+
+const PAGE_INVERT_FILTER_ID = 'bme-page-invert-2d';
+
+/**
+ * A canvas `filter` applying the page inversion natively in one draw: `PAGE_INVERT_SRGB` on 1 − c as an sRGB
+ * `feColorMatrix`, unpremultiplied and clamped like `invertPageImageData` and the WebGL2 shader. Measured over all 16.7 M
+ * opaque colours: 0.1% of channel values 1 off (rounding ties), none further. CSS `invert(1) hue-rotate(180deg)` is the
+ * same matrix on paper but uses its own coefficients: 21% of channel values 1–2 off.
+ */
+export function pageInvertFilter(): string {
+    if (!document.getElementById(PAGE_INVERT_FILTER_ID)) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('width', '0'); svg.setAttribute('height', '0');
+        svg.style.position = 'fixed'; svg.style.width = '0'; svg.style.height = '0'; svg.style.pointerEvents = 'none';
+        const filter = document.createElementNS(ns, 'filter');
+        filter.id = PAGE_INVERT_FILTER_ID;
+        filter.setAttribute('color-interpolation-filters', 'sRGB');
+        const matrix = document.createElementNS(ns, 'feColorMatrix');
+        matrix.setAttribute('type', 'matrix');
+        matrix.setAttribute('values', [...PAGE_INVERT_SRGB.map(row => [...row.map(value => -value), 0, row.reduce((a, b) => a + b, 0)]),
+            [0, 0, 0, 1, 0]].flat().join(' '));
+        filter.append(matrix); svg.append(filter); document.body.append(svg);
+    }
+    return `url(#${PAGE_INVERT_FILTER_ID})`;
+}
 
 export interface ColourGroupRegion {
     readonly x: number;

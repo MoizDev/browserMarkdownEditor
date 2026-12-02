@@ -160,9 +160,11 @@ draws differently because a GPU exists.
   resting view. The frozen view carries the camera's own `velocity` (world units/s over the window) and sticky `direction`. A
   scrollbar thumb drag is a contact (`isInteracting` from its first move): its first step is often many pages, which alone
   reads as a jump (one refused frame at every drag's start).
-  The scheduler frames the pane once when that motion ends (`stillAt`, cause `invalidate:camera-still`), so layers see the
-  rest without a settle timer of their own. Never read motion from input events: wheel deltas are spiky, keys set none, and
-  the board's wheel pan said nothing at all (Annotate froze 2.2 s per fling).
+  The scheduler frames the pane when the camera has been still `CAMERA_STOPPED_MS` (50 ms; `velocity` is 0 from then) and
+  again when that motion ends (`stillAt`, cause `invalidate:camera-still`), so layers see the stop and the rest without a
+  settle timer of their own (framed only at the window's end, a pan that stopped dead planned for its last speed 100 ms more).
+  Never read motion from input events: wheel deltas are spiky, keys set none, and the board's wheel pan said nothing at all
+  (Annotate froze 2.2 s per fling).
 - **Camera motion is the scheduler's.** `glideTo(target, ms)` is on `PlatformPane` and on the `ScheduledPaneLease`:
   the scheduler's own frame loop moves the camera, and each glide cancels the one before it. `animatePan(delta)` is a
   glide of a pan delta over `GLIDE_MS` (320 ms; the board's Space+arrow paging and its pan use it). Reduced motion, a

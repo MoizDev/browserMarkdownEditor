@@ -242,6 +242,11 @@ export function wheelDelta(sample: WheelSample, viewport: Viewport): Point {
 /** How long a camera that changed in two frames counts as moving after its last change: a trackpad momentum fling and held keys
  * (33 ms repeat) move it every frame or two, so a gap under this is still the same motion. */
 export const CAMERA_MOTION_WINDOW_MS = 100;
+/** A camera still this long has no velocity, though it counts as moving for the rest of the window, and the pane is framed then
+ * (`stillAt`) so its layers plan for the stop: a pan that stopped dead (a scrollbar drag, a sweep, the fast tail of a swipe at
+ * twice zoom) was not framed again until the window ended, and a PDF kept planning for the last speed, no sharp tile asked and
+ * its rasters busy with pages ahead, for those 100 ms (sharp 200-218 ms after the stop). Longer than held keys' 33 ms repeat. */
+const CAMERA_STOPPED_MS = 50;
 const STILL: Readonly<Point> = Object.freeze({ x: 0, y: 0 });
 
 export class CameraController {
@@ -317,10 +322,12 @@ export class CameraController {
      * (a wheel, keys, the board's wheel pan) still moves. */
     setMoving(moving: boolean): void { this.hostMoving = moving; }
 
-    /** When the camera's own motion ends if nothing moves it again: the scheduler frames the pane then, so the layers see the
-     * resting view. Null while the camera is not moving by itself. */
+    /** When the camera's own motion next changes if nothing moves it again (it stops, `CAMERA_STOPPED_MS` after its last change, then
+     * ends with the window): the scheduler frames the pane then, so the layers see it. Null while the camera is not moving by itself. */
     stillAt(now = performance.now()): number | null {
-        return this.cameraMoving(now) ? this.changedAt + CAMERA_MOTION_WINDOW_MS : null;
+        if (!this.cameraMoving(now)) return null;
+        const stopped = this.changedAt + CAMERA_STOPPED_MS;
+        return now < stopped ? stopped : this.changedAt + CAMERA_MOTION_WINDOW_MS;
     }
 
     private cameraMoving(now: number): boolean {
@@ -405,7 +412,7 @@ export class CameraController {
         if (changed || trail.length === 0 || trail[trail.length - 1].t !== now) trail.push({ t: now, x: ideal.x, y: ideal.y });
         while (trail.length > 2 && now - trail[1].t >= CAMERA_MOTION_WINDOW_MS) trail.shift();
         const first = trail[0], span = now - first.t;
-        const velocity = moving && span > 0 && span <= 2 * CAMERA_MOTION_WINDOW_MS
+        const velocity = moving && span > 0 && span <= 2 * CAMERA_MOTION_WINDOW_MS && now - this.changedAt < CAMERA_STOPPED_MS
             ? Object.freeze({ x: (ideal.x - first.x) / span * 1000, y: (ideal.y - first.y) / span * 1000 }) : STILL;
         const travelling = this.moving && changed;
         this.lastIdeal = ideal;

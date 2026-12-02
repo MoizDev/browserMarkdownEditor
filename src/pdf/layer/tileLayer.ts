@@ -231,6 +231,9 @@ export class PdfTileLayer implements Layer {
     private coverCache: { readonly device: GfxDevice | null; readonly boxes: ReadonlyMap<number, readonly Readonly<Rect>[]> } | null = null;
     private holdSince: number | null = null;
     private shownRects: readonly Readonly<Rect>[] = NO_BOXES;
+    /** canvas2d: the last `drawable` left in a bitmap this frame could not admit, because the hold rule still held it: that
+     * frame is refused ('2d-prepare-required'), so it is not a shown picture. */
+    private drewUnadmitted = false;
 
     // Motion is the frozen view's: the platform derives it from the camera itself, whatever moved it (wheel, keys, a glide, the
     // board's wheel pan), so every host and backend agrees on when a view moves and how fast.
@@ -731,7 +734,9 @@ export class PdfTileLayer implements Layer {
             consumePdfTileArrival(entry.bitmap);
         }
         this.countStandIns(view);
-        this.noteShown(view, null);
+        // A frame that drew an image it could not admit is refused, not shown: noting it restarted the hold every frame, so
+        // HOLD_MAX_MS never expired and a page whose image canvas2d kept refusing held the old picture for good.
+        if (!this.drewUnadmitted) this.noteShown(view, null);
     }
 
     drawnPageRects(): readonly Rect[] {
@@ -1041,6 +1046,9 @@ export class PdfTileLayer implements Layer {
         this.mirrorJob = null;
         for (const [key, entry] of this.entries) this.remove(key, entry);
         this.desired.clear();
+        // A hidden pane's canvas is zeroed: nothing it showed is on screen to keep, so a shown pane never holds for it.
+        this.shownRects = NO_BOXES;
+        this.holdSince = null;
     }
 
     memory(): { gpuBytes: number; cpuBytes: number } {
@@ -1466,6 +1474,8 @@ export class PdfTileLayer implements Layer {
 
     private drawable(view: ViewState, current: boolean, device: GfxDevice | null = null, rasterScale = 0, exactLast = false): Entry[] {
         const out = this.drawScratch;
+        // A reused memo had no unready entry, so this is also its answer.
+        this.drewUnadmitted = false;
         if (!current) { out.length = 0; return out; }
         const memo = this.drawMemo;
         if (memo && memo.view === view && memo.order === this.settledOrder && memo.device === device && memo.rasterScale === rasterScale &&
@@ -1523,6 +1533,7 @@ export class PdfTileLayer implements Layer {
                 // A bitmap this frame could not admit cancels canvas2d's whole frame when drawn: that is a hold, so it follows the
                 // hold rule. Moving, or held past HOLD_MAX_MS, it is left out and paper (or a coarser tile) shows for a frame.
                 else if (view.moving || !this.holding()) { hidden[i] = true; auditCount('pdf-page', 'draw-unready-skipped'); }
+                else this.drewUnadmitted = true;
             }
         }
         // While moving, a page shows one level: its preview until its visible sharp tiles are all in, then the sharp tiles. Mixed, a

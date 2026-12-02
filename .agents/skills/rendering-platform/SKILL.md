@@ -132,8 +132,9 @@ draws differently because a GPU exists.
   Reusing `critical` to stop holds demotes the layer's uploads while moving. **A moving view never holds** (paper where no
   tile has landed, the same on both backends): held, the camera ran on behind a frozen picture (flings50: 138 of 276 frames
   refused, 2.3 s frozen, a 28-page jump). At rest a hold is bounded (the PDF's `HOLD_MAX_MS`, 150 ms from the first frame
-  held, with a wake at expiry) and only where the frame would put paper over what the last present showed. A fresh view's
-  cover (`beginFreshView`) holds by itself. `host.markIncomplete(reason)` during encode marks a draw incomplete under the same
+  held, with a wake at expiry) and only where the frame would put paper over what the last present showed; a canvas2d frame
+  refused for an image it could not admit is not a shown picture (noted as one, it restarted the hold every frame and never
+  expired). A fresh view's cover (`beginFreshView`) holds by itself. `host.markIncomplete(reason)` during encode marks a draw incomplete under the same
   rule. `host.reportGpuError(e)` routes a device error to the pane's demotion path.
 - `releaseGpu(reason)` is the only GPU teardown: idempotent, never touches CPU truth, undo or session mirrors.
   `evictGpu(bytes, frameId)` is the governor's partial trim: free least-recently-used, never what `frameId` uses,

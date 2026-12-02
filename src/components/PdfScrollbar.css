@@ -1,0 +1,64 @@
+/* The thumb crosses both the pane's background and, zoomed in, the white (or inverted) page itself, so it is a mid grey
+   that reads on either, where the app's 10% scrollbar tint vanished over a page. Width and radius follow the app's
+   scrollbars (6px, 3px), widening a little under the pointer as macOS's do. */
+.pdf-scrollbar {
+    --pdf-scrollbar-thumb: color-mix(in srgb, var(--text-muted) 55%, transparent);
+    --pdf-scrollbar-thumb-active: color-mix(in srgb, var(--text-muted) 85%, transparent);
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1;
+    width: 14px;
+    touch-action: none;
+    user-select: none;
+    cursor: default;
+}
+.pdf-scrollbar.is-hidden { visibility: hidden; pointer-events: none; }
+.pdf-scrollbar-track {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    bottom: 2px;
+    left: 0;
+}
+.pdf-scrollbar-thumb {
+    position: absolute;
+    top: 0;
+    right: 3px;
+    width: 6px;
+    height: 32px;
+    border-radius: 3px;
+    background: var(--pdf-scrollbar-thumb);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--background-primary) 35%, transparent);
+    will-change: transform;
+    transition: width 120ms ease, border-radius 120ms ease, background-color 120ms ease;
+}
+.pdf-scrollbar:hover .pdf-scrollbar-thumb,
+.pdf-scrollbar.is-dragging .pdf-scrollbar-thumb {
+    width: 8px;
+    border-radius: 4px;
+    background: var(--pdf-scrollbar-thumb-active);
+}
+.pdf-scrollbar-bubble {
+    position: absolute;
+    top: 2px;
+    right: calc(100% + 4px);
+    padding: 4px 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-secondary);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    color: var(--text-normal);
+    font-size: 12px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms ease 200ms;
+}
+.pdf-scrollbar.is-dragging .pdf-scrollbar-bubble {
+    opacity: 1;
+    transition: opacity 80ms ease;
+}

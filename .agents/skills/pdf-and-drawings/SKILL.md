@@ -127,6 +127,11 @@ come back to either.
 - Until its first present, `PdfTiledView` lays blank paper (`.pdf-tiled-paper`, `pagePresentation` boxes) under the
   canvas, so the picture lands in place; PDF wait labels (`.is-waiting`) fade in only after 400 ms.
 - The wheel (and ctrl+wheel pinch) is taken on `.pdf-tiled-content`, not the surface: links are overlay buttons.
+- The vertical scrollbar (`PdfScrollbar`, Original and Annotate) is drawn by the app over the camera, never a native
+  scroller: a spacer as tall as the 4,415-page book at 200% (~14 M CSS px) nears Chrome's element cap and loses
+  `scrollTop` precision, and a rail's scroll events echo into the camera. Its thumb is a function of the camera (Original:
+  `persist`; Annotate: `lease.subscribeFrame`), a drag sets the camera from the pointer, and its pointer events stop at it
+  (`textInput.ts` captures the content's pointer). Annotate forwards a wheel over it to the board's interaction root.
 - `drawnPageRects()` lists pages painted at least once at the current source and layout; a board over the PDF claims
   only those as opaque (`board-gpu-path`).
 - PDF Text uses the same source and pool without mounting Original's compositor. Word emphasis stays in the original

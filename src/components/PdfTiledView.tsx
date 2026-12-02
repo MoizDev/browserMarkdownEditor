@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 export type { PdfTiledPresentation, PdfTiledSource, PdfTiledSourceFactory } from '../pdf/session/hostTypes';
 import PdfTiledPageField, { PdfTiledZoomValue } from './PdfTiledPageField';
 import { createPdfLiveValue } from './pdfLiveValue';
 import PdfTiledRotateControls from './PdfTiledRotateControls';
+import PdfScrollbar, { type PdfScrollbarHandle, type PdfScrollPort } from './PdfScrollbar';
 import PdfCapabilitiesNotice from './PdfCapabilitiesNotice';
 import { assertPdfCaptureAllowed, assertPdfCopyAllowed, assertPdfRenderAllowed, PDF_ENCRYPTED_READ_ONLY, tiledPdfCapabilities } from '../utils/pdfCapabilities';
 import { cameraForPagedPosition, fitWidthZ, pageAt, pagePresentation, pageStack, pagedConstraint, pagedPosition } from '../platform/render';
@@ -227,6 +228,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     const positionFlush = useRef<ReturnType<typeof setTimeout> | null>(null);
     const paneRef = useRef<ReturnType<typeof usePlatformPane<PdfMirrorPixels>> | null>(null);
     const thumbsRef = useRef<PdfThumbnailsHandle | null>(null);
+    const scrollbar = useRef<PdfScrollbarHandle | null>(null);
+    const surfaceId = useId();
     const links = useRef<PdfLinkOverlay | null>(null);
     const loadedLinks = useRef(new Set<number>());
     const linkTasks = useRef(new Map<number, AbortController>());
@@ -255,10 +258,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         if (!initialized.current || turning()) return;
         const pos = pagedPosition(camera.current, viewport.current, stack, INSETS);
         if (!pos) return;
+        livePage.set(pos.page);
+        scrollbar.current?.sync();
         writePdfViewPos(filePath, pos, false);
         if (positionFlush.current) clearTimeout(positionFlush.current);
         positionFlush.current = setTimeout(flushPdfViewPositions, 400);
-        livePage.set(pos.page);
         zoomPercent.set(Math.round(pos.zoom * 100));
         thumbsRef.current?.setCurrentPage(pos.page);
     }, [filePath, stack, turning, livePage, zoomPercent]);
@@ -279,6 +283,24 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         persist();
         paneRef.current?.current?.invalidate('pdf-camera');
     }, [clamp, persist, turning]);
+
+    // The scrollbar's range is the camera's own: the top of the view from its first to its last place at this zoom.
+    const scrollPort = useMemo<PdfScrollPort>(() => ({
+        read: () => {
+            const size = viewport.current, current = camera.current;
+            if (!initialized.current || !size.width || !size.height) return null;
+            const bounds = constraint.bounds(current, size);
+            return { offset: current.y - bounds.minY, range: bounds.maxY - bounds.minY, extent: size.height / current.z };
+        },
+        scrollTo: offset => {
+            if (!initialized.current || !active.current.isVisible) return;
+            const current = camera.current;
+            recordPdfNavigation(filePath, 'user-scroll');
+            updateCamera({ ...current, y: constraint.bounds(current, viewport.current).minY + offset });
+        },
+        page: () => livePage.get(),
+        focus: () => { if (host && !host.contains(document.activeElement)) host.focus({ preventScroll: true }); },
+    }), [constraint, filePath, host, livePage, updateCamera]);
 
     useEffect(() => {
         if (thumbs && isVisible) return;
@@ -989,8 +1011,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         <div className="pdf-tiled-content" ref={setContentHost}>
             {paper && <div className={`pdf-tiled-paper${inverted ? ' is-inverted' : ''}`} aria-hidden="true">
                 {paper.map((sheet, index) => <div key={index} style={sheet} />)}</div>}
-            <div className="pdf-tiled-surface" ref={setHost} tabIndex={0} aria-label="PDF pages" />
+            <div className="pdf-tiled-surface" ref={setHost} id={surfaceId} tabIndex={0} aria-label="PDF pages" />
             <div className="pdf-tiled-overlays" ref={setOverlay} />
+            <PdfScrollbar ref={scrollbar} port={scrollPort} pageCount={pdf.pages.length} controls={surfaceId} />
             {updating && <div className="pdf-tiled-updating" role="status">Updating PDF…</div>}</div>
         <div className="pdf-viewer-controls">
             {copyMenu.copyStatus && <div className="pdf-tiled-copy-status" role="status" aria-live="polite">{copyMenu.copyStatus}</div>}

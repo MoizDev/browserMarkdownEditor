@@ -275,6 +275,8 @@ export class CameraController {
 
     get camera(): Readonly<Camera> { return this.cameraValue; }
     get viewport(): Readonly<Viewport> { return this.viewportValue; }
+    /** Where the camera may travel at its zoom and viewport: what a scrollbar over the view spans. */
+    get bounds(): OriginBounds { return this.constraint.bounds(this.cameraValue, this.viewportValue); }
 
     setCamera(camera: Camera): void {
         validateCamera(camera, this.viewportValue);

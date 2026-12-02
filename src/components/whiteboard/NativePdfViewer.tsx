@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ActiveFile, Theme } from '../../types';
 import { createNativeViewLease, type NativePdfBackdrop, type NativeViewLease } from './nativeViewLease';
 import type { HostedBoardAdapter } from './boardSessionAdapter';
@@ -10,6 +10,7 @@ import './NativeCanvasEntry.css';
 import { isCancellation } from '../../platform/workers/envelope';
 import { BoardNoticeStack } from './BoardNoticeStack';
 import { getPdfInverted, setPdfInverted, subscribePdfInverted } from '../../utils/pdfViewState';
+import PdfScrollbar, { type PdfScrollbarHandle, type PdfScrollPort } from '../PdfScrollbar';
 
 function usePdfInversion(): readonly [boolean, (value: boolean) => void] {
     return [useSyncExternalStore(subscribePdfInverted, getPdfInverted), setPdfInverted];
@@ -199,6 +200,42 @@ function PdfAttached({ props, lease, onFocus, register, inverted, setInverted, c
         inverted={inverted} setInverted={setInverted} cover={cover} reason={reason} readOnly detach={detach} />;
 }
 
+// The board's wheel and keys are on its interaction root, which the scrollbar (in the chrome, beside it) is not inside.
+function boardInteraction(from: Element): HTMLElement | null {
+    return from.closest('.board-viewer-host')?.querySelector<HTMLElement>('.board-interaction-root') ?? null;
+}
+
+/** Original's scrollbar over the board camera: the thumb follows each frame the platform writes, a drag sets the camera. */
+function BoardPdfScrollbar({ lease, pages }: { lease: NativeViewLease; pages: number }) {
+    const scrollbar = useRef<PdfScrollbarHandle | null>(null);
+    const port = useMemo<PdfScrollPort>(() => ({
+        read: () => {
+            const { camera, viewport, bounds } = lease.camera;
+            if (!lease.isCurrent() || !viewport.width || !viewport.height) return null;
+            return { offset: camera.y - bounds.minY, range: bounds.maxY - bounds.minY, extent: viewport.height / camera.z };
+        },
+        scrollTo: offset => { if (lease.isCurrent()) lease.scrollTo(lease.camera.bounds.minY + offset); },
+        page: () => lease.getNavigationSnapshot().page,
+        focus: from => {
+            const target = boardInteraction(from);
+            if (target && !target.contains(document.activeElement)) target.focus({ preventScroll: true });
+        },
+        wheel: event => {
+            const target = boardInteraction(event.currentTarget as Element);
+            if (!target) return;
+            event.preventDefault();
+            target.dispatchEvent(new WheelEvent('wheel', event));
+        },
+    }), [lease]);
+    useEffect(() => {
+        const sync = () => scrollbar.current?.sync();
+        const stopFrames = lease.subscribeFrame(sync), stopChanges = lease.subscribe(sync);
+        sync();
+        return () => { stopFrames(); stopChanges(); };
+    }, [lease]);
+    return <PdfScrollbar ref={scrollbar} port={port} pageCount={pages} />;
+}
+
 function PdfAttachedFrame({ props, lease, viewer, onFocus, register, inverted, setInverted, cover, reason, readOnly, admitting, editingChrome, detach }: {
     props: NativePdfViewerProps; lease: NativeViewLease; viewer: NativeViewLease['view']; onFocus(): void; register(focus: () => void): () => void;
     inverted: boolean; setInverted(value: boolean): void; cover: boolean; reason?: string | null; readOnly: boolean; admitting?: boolean; editingChrome?: ReactNode; detach?: boolean;
@@ -212,7 +249,7 @@ function PdfAttachedFrame({ props, lease, viewer, onFocus, register, inverted, s
             view={viewer} layers={view.layers} platform={view.platform} reason={view.reason ?? VIEW_REASON}
             readiness={view.readiness} paint={view.paint}
             readOnly={readOnly} admitting={admitting} externalAccessibility={editingChrome !== undefined} readOnlyNotice={VIEW_REASON} registerKeyboardTarget={register} onFocus={onFocus}
-            chrome={<>{editingChrome}{!editingChrome && <div className="native-canvas-navigation" role="toolbar" aria-label="PDF navigation">
+            chrome={<>{pages > 0 && <BoardPdfScrollbar lease={lease} pages={pages} />}{editingChrome}{!editingChrome && <div className="native-canvas-navigation" role="toolbar" aria-label="PDF navigation">
                 <label>Page <input type="number" min={1} max={pages} value={navigation.page + 1} onChange={event => {
                     const page = event.currentTarget.valueAsNumber;
                     if (Number.isFinite(page) && pages) lease.jump(Math.max(0, Math.min(pages - 1, Math.floor(page) - 1)));

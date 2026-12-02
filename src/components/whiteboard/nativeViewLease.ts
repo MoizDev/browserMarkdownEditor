@@ -99,6 +99,10 @@ export interface NativeViewLease extends BoardViewLease<object> {
     readonly editing: ReturnType<typeof createNativeEditingLease> | null;
     getNavigationSnapshot(): NativeNavigationSnapshot;
     jump(page: number): void;
+    /** Moves the view's top to `y` (world units), as a scrollbar does: a user's navigation, ending any glide. */
+    scrollTo(y: number): void;
+    /** Called for each frame the platform writes, after its camera is final (a scrollbar follows the picture). */
+    subscribeFrame(listener: () => void): () => void;
     zoomBy(factor: number): void;
     zoomAt(point: { x: number; y: number }, factor: number): void;
     zoomStep(direction: 1 | -1, anchor?: { x: number; y: number }): void;
@@ -170,7 +174,7 @@ export function createNativeViewLease(options: {
     }
     const token = Object.freeze(sourceToken ? { ...sourceToken } : { vaultEpoch: identity.vaultActivation, documentId: identity.documentId,
         session: identity.session, bytesGeneration: identity.bytesGeneration });
-    const viewLease = ++serial, listeners = new Set<(change?: string) => void>();
+    const viewLease = ++serial, listeners = new Set<(change?: string) => void>(), frameListeners = new Set<() => void>();
     let parameters = { ...options.parameters }, disposed = false, platformPane: PlatformPane | null = null;
     let viewCommands: ((id: string) => boolean) | null = null;
     let readonlyOutline: ReturnType<typeof createSelectionHandles> | null = null;
@@ -499,7 +503,8 @@ export function createNativeViewLease(options: {
             setInputEnabled: enabled => navigation.setInputEnabled(enabled && inputPermitted && sourceCurrent() && parameters.visible),
             cancelViewWork: reason => navigation.cancelViewWork(reason),
             writeOverlays: frame => { refreshViewport(); recordViewport(); if (presentedFrame === frame.frameId) presentedView = { ...frame.view,
-                camera: { ...frame.view.camera }, viewport: { ...frame.view.viewport } }; navigation.writeOverlays(frame); readonlyOutline?.write(frame); },
+                camera: { ...frame.view.camera }, viewport: { ...frame.view.viewport } }; navigation.writeOverlays(frame); readonlyOutline?.write(frame);
+                for (const listener of [...frameListeners]) listener(); },
             onPresentation: presentation => {
                 presentedFrame = presentation && current() && presentation.token.documentId === token.documentId &&
                     presentation.token.session === token.session && presentation.token.vaultEpoch === token.vaultEpoch &&
@@ -583,6 +588,12 @@ export function createNativeViewLease(options: {
             const next = cameraForPagedPosition({ page, offset: 0, zoom: getNavigationSnapshot().zoom }, camera.viewport, stack, insets, limits);
             if (next) { markUserNavigation(); platformPane?.cancelMotion(); camera.setCamera(next); cameraOwner.changed(); }
         },
+        scrollTo(y) {
+            if (disposed || !Number.isFinite(y)) return;
+            markUserNavigation(); platformPane?.cancelMotion();
+            camera.setCamera({ ...camera.camera, y }); cameraOwner.changed();
+        },
+        subscribeFrame(listener) { frameListeners.add(listener); return () => frameListeners.delete(listener); },
         zoomBy(factor) {
             if (!Number.isFinite(factor) || factor <= 0) throw new Error('Invalid zoom factor');
             markUserNavigation();
@@ -666,7 +677,7 @@ export function createNativeViewLease(options: {
         dispose() {
             if (disposed) return;
             recordViewport(); disposed = true; unregisterView?.(); stopSelection(); stopViewer(); stopEditingReady?.(); edit?.onAttachment(false); detachSurface();
-            navigation.dispose(); if (!cameraTransferred) cameraOwner.dispose(); viewer.dispose(); animation.dispose(); video.dispose(); images.dispose(); backdrop?.dispose(); backdrop = undefined; listeners.clear(); platformPane = null; viewCommands = null;
+            navigation.dispose(); if (!cameraTransferred) cameraOwner.dispose(); viewer.dispose(); animation.dispose(); video.dispose(); images.dispose(); backdrop?.dispose(); backdrop = undefined; listeners.clear(); frameListeners.clear(); platformPane = null; viewCommands = null;
         },
     };
     const livePath = host.identity(identity.documentId)?.path;

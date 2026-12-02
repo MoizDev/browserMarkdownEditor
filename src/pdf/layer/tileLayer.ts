@@ -6,7 +6,7 @@ import type { BorrowedMirror } from '../../platform/render';
 import { covers, intersects } from './coverage';
 import { PdfTileCache } from './tileCache';
 import { createTileTexture, PdfTexturePool, type PooledTexture } from './texturePool';
-import { planPdfTileDemand, PREVIEW_AHEAD_MAX_VIEWPORTS, PREVIEW_LOOKAHEAD_S, PREVIEW_MAX_EDGE } from './tileDemand';
+import { planPdfTileDemand, PREVIEW_AHEAD_MAX_VIEWPORTS, PREVIEW_LATENCY_S, PREVIEW_LOOKAHEAD_S, PREVIEW_MAX_EDGE } from './tileDemand';
 import type { PdfDemandInput, PdfFrameDemand, PdfTileRequest, PdfViewDemand } from './tileDemand';
 import { getPdfFontEpoch, pdfMirrorProfilePrefix, pdfVariantRevision } from '../fonts/profiles';
 import { pdfDocKey } from '../worker/protocol';
@@ -40,6 +40,8 @@ interface Entry {
     readonly request: PdfTileRequest;
     lease: ByteLease | null;
     readonly controller: AbortController;
+    /** When it was asked for (performance.now()). */
+    readonly asked: number;
     settled?: boolean;
     bitmap?: ImageBitmap;
     texture?: PooledTexture;
@@ -127,6 +129,8 @@ const ZOOM_ACTIVE_MS = 300;
 // Under this speed a moving view's visible sharp tiles get the rest upload grant: the end of a decaying fling sharpens before it stops.
 const SLOW_VIEWPORTS_PER_S = 1;
 const PREVIEW_UPLOADS_PER_FRAME = 2;
+// The measured preview latency moves a quarter of the way to each landed preview's, inside these bounds (seconds).
+const PREVIEW_LATENCY_WEIGHT = 0.25, PREVIEW_LATENCY_MIN_S = 0.03, PREVIEW_LATENCY_MAX_S = 0.3;
 // Previews of pages left behind are kept, least recently used first out, up to these bytes (GPU textures / canvas2d bitmaps): a
 // return to a page seen this session shows it at once, and a worker replaced meanwhile costs nothing to the picture.
 const PREVIEW_KEEP_GPU_BYTES = 48 * 1024 * 1024, PREVIEW_KEEP_CPU_BYTES = 12 * 1024 * 1024;
@@ -205,6 +209,7 @@ export class PdfTileLayer implements Layer {
     private lastRasterScale = 0;
     private scaleChangedAt = 0;
     private restGrant = 0;
+    private previewLatency = PREVIEW_LATENCY_S;
     private slotWaiting = false;
     private zoomCadence = 0;
     private gestureSteps = 0;
@@ -306,7 +311,7 @@ export class PdfTileLayer implements Layer {
         }
         const holdMotionScale = input.moving && this.lastMotionScale && now - this.motionScaleAt < 50;
         const planned = planPdfTileDemand({ ...input, previousMotionScale: this.lastMotionScale,
-            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS,
+            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency,
             motionScaleOverride: holdMotionScale ? this.lastMotionScale : undefined,
             covered: (page, area) => this.covered(page, area, device) });
         if (input.moving && !holdMotionScale) this.motionScaleAt = now;
@@ -330,11 +335,17 @@ export class PdfTileLayer implements Layer {
             planBoxes ??= this.drawablePlanBoxes(device);
             return covers(area, planBoxes.get(entry.request.page) ?? []);
         };
+        let landed: Entry[] | null = null;
         for (const [key, entry] of this.entries) {
             // A preview already asked for whose page is on screen or still ahead is kept when this frame's window leaves it out:
-            // cancelled and asked again as the window flapped, a one-worker pool drew almost nothing for 1.8 s.
-            if (!entry.settled && !this.desired.has(key) && entry.request.level === 'low' && this.stillAhead(entry.request.page, input)) {
+            // cancelled and asked again as the window flapped, a one-worker pool drew almost nothing for 1.8 s. So is one that has
+            // landed but is not yet on this device: the plan leaves out a page the view leaves sooner than a preview lands, which is
+            // where a preview asked a moment earlier does land, and dropped there unuploaded ('fallback:raster-unused') the page crossed
+            // the screen as paper (flings50: page 102's preview landed 97 ms in and the view was 65-87% blank at 161-211 ms).
+            if (!this.desired.has(key) && entry.request.level === 'low' && (!entry.settled || device && entry.bitmap && entry.texture?.device !== device) &&
+                this.stillAhead(entry.request.page, input)) {
                 this.desired.add(key);
+                if (entry.settled) (landed ??= []).push(entry);
                 continue;
             }
             if (!entry.settled && !this.desired.has(key)) this.remove(key, entry);
@@ -369,6 +380,20 @@ export class PdfTileLayer implements Layer {
         const rasterCap = RASTERS_IN_FLIGHT;
         if (resting && device) this.yieldOffViewRasters(planned.requests, input.viewport, rasterCap);
         let previewGrants = PREVIEW_UPLOADS_PER_FRAME, uploadsBlocked = false;
+        // Landed previews of pages the plan let go of first: those pages are on screen or next, nearest first.
+        if (device && landed) {
+            const viewport = input.viewport, down = input.direction.y >= 0;
+            const gap = (entry: Entry) => { const box = rect(entry.request);
+                return down ? Math.max(0, box.y - (viewport.y + viewport.height)) : Math.max(0, viewport.y - (box.y + box.height)); };
+            landed.sort((a, b) => gap(a) - gap(b));
+            for (const entry of landed) {
+                if (previewGrants <= 0) break;
+                if (this.failed.has(entry.request.text)) continue;
+                const result = this.uploadPreview(device, entry.request.text, entry, budget, true);
+                if (result === 'done') previewGrants--;
+                else if (result === 'budget') { uploadsBlocked = true; break; }
+            }
+        }
         let running = 0;
         for (const entry of this.entries.values()) if (!entry.settled) running++;
         let zoomHeld = false;
@@ -384,13 +409,10 @@ export class PdfTileLayer implements Layer {
                 if (device && existing.texture?.device === device) auditCount('pdf-page', 'cache-hit');
                 existing.used = ++this.sequence;
                 if (device && existing.bitmap && existing.texture?.device !== device && !this.failed.has(key) && !uploadsBlocked) {
-                    // A preview is the only thing that covers its page: it is granted its upload (one ~3 MB texture, over a
-                    // frame's ~1 MB allowance), at most PREVIEW_UPLOADS_PER_FRAME a frame.
                     const preview = existing.request.level === 'low' && previewGrants > 0;
-                    if (preview) this.restGrant = existing.request.tile.textureWidth * existing.request.tile.textureHeight * 4;
-                    else if (budget.shouldYield()) { this.pendingFrame = true; uploadsBlocked = true; continue; }
-                    const result = this.uploadTile(device, key, existing, budget);
-                    if (preview) { this.restGrant = 0; if (result === 'done') previewGrants--; }
+                    if (!preview && budget.shouldYield()) { this.pendingFrame = true; uploadsBlocked = true; continue; }
+                    const result = preview ? this.uploadPreview(device, key, existing, budget, request.urgent) : this.uploadTile(device, key, existing, budget, request.urgent);
+                    if (preview && result === 'done') previewGrants--;
                     // A refused upload stops this frame's uploads, never its raster requests: breaking out here left the
                     // workers idle behind a full upload budget (~1 tile uploaded a frame while moving).
                     if (result === 'budget') uploadsBlocked = true;
@@ -413,7 +435,7 @@ export class PdfTileLayer implements Layer {
                 lease = this.host.allocator.cpu.reserve(bytes, offscreenUrgent ? { prefetch: true } : ahead);
             }
             if (!lease) { if (ahead) aheadRefused = true; else if (!offscreenUrgent) this.awaitCpuCapacity(bytes); continue; }
-            const entry: Entry = { request, lease, controller: new AbortController(), used: ++this.sequence };
+            const entry: Entry = { request, lease, controller: new AbortController(), asked: now, used: ++this.sequence };
             this.entries.set(key, entry); running++;
             void Promise.resolve().then(() => this.producer.render(request, entry.controller.signal)).then(bitmap => {
                 this.slotFreed();
@@ -428,6 +450,10 @@ export class PdfTileLayer implements Layer {
                 }
                 entry.bitmap = bitmap;
                 entry.settled = true;
+                if (request.level === 'low') {
+                    const latency = Math.min(PREVIEW_LATENCY_MAX_S, Math.max(PREVIEW_LATENCY_MIN_S, (performance.now() - entry.asked) / 1000));
+                    this.previewLatency += (latency - this.previewLatency) * PREVIEW_LATENCY_WEIGHT;
+                }
                 if (renderAuditEnabled()) entry.auditUniform = isPdfTileUniform(bitmap);
                 const colour = pdfTileUniformColour(bitmap);
                 if (colour && colour[3] === 255) entry.solid = colour;
@@ -1156,7 +1182,9 @@ export class PdfTileLayer implements Layer {
         this.host.invalidate('pdf-tile-slot');
     }
 
-    private uploadTile(device: GfxDevice, key: string, entry: Entry, budget: FrameBudget): 'done' | 'capacity' | 'budget' {
+    /** `urgent`: what this frame's plan says of the tile (an entry keeps the request it was asked with, and a preview asked as
+     * prefetch far ahead is urgent once its page is near). */
+    private uploadTile(device: GfxDevice, key: string, entry: Entry, budget: FrameBudget, urgent = entry.request.urgent): 'done' | 'capacity' | 'budget' {
         const bitmap = entry.bitmap!;
         const solid = entry.solid ?? null;
         const width = solid ? 1 : bitmap.width, height = solid ? 1 : bitmap.height, bytes = width * height * 4;
@@ -1176,8 +1204,18 @@ export class PdfTileLayer implements Layer {
             // A texture let go by an earlier tile of the same size is reused: every upload used to create a texture of its own.
             texture = this.texturePool.take(device, width, height);
             if (texture) auditCount('pdf-page', 'texture-reused');
-            else if (view && !intersects(rect(entry.request), view) && !entry.request.urgent) {
+            else if (view && !intersects(rect(entry.request), view) && !urgent) {
                 texture = createTileTexture(this.host.allocator.gpu, device, width, height, { prefetch: true });
+                // Previews kept from pages passed are the layer's own idle room: a page ahead outranks them. Refused while they
+                // held it, a 1-worker, 64 MB-pool fling had 95 preview uploads refused (0.72 blank area·s against 0.28).
+                if (!texture && entry.request.level === 'low' && this.releaseKeptPreviews(bytes)) {
+                    // A page of the same size gives its texture straight over; any other goes back to the allocator first.
+                    texture = this.texturePool.take(device, width, height);
+                    if (!texture) {
+                        this.texturePool.clear(false);
+                        texture = createTileTexture(this.host.allocator.gpu, device, width, height, { prefetch: true });
+                    }
+                }
                 if (!texture) { auditCount('pdf-page', 'upload:prefetch-refused'); return 'capacity'; }
             } else texture = createTileTexture(this.host.allocator.gpu, device, width, height);
             if (!texture && this.reclaimTile()) texture = createTileTexture(this.host.allocator.gpu, device, width, height);
@@ -1209,6 +1247,35 @@ export class PdfTileLayer implements Layer {
         auditCount('pdf-page', solid ? 'tile-upload:solid' : 'tile-upload', 1, { px: width * height });
         consumePdfTileArrival(bitmap);
         return 'done';
+    }
+
+    /** A preview is the only thing that covers its page: it is granted its own upload (one texture of up to ~4 MB, over a frame's
+     * ~1 MB allowance), PREVIEW_UPLOADS_PER_FRAME a frame. */
+    private uploadPreview(device: GfxDevice, key: string, entry: Entry, budget: FrameBudget, urgent: boolean): 'done' | 'capacity' | 'budget' {
+        this.restGrant = entry.request.tile.textureWidth * entry.request.tile.textureHeight * 4;
+        try { return this.uploadTile(device, key, entry, budget, urgent); } finally { this.restGrant = 0; }
+    }
+
+    /** Lets go of previews no plan wants and off screen, least recently used first, until `bytes` are free. */
+    private releaseKeptPreviews(bytes: number): boolean {
+        const viewport = this.latestDemand?.viewport;
+        if (!viewport) return false;
+        let kept: Array<[string, Entry]> | null = null;
+        for (const item of this.entries) {
+            const [key, entry] = item;
+            if (entry.texture && entry.request.level === 'low' && !this.desired.has(key) && entry.drawnFrame !== this.preparedFrame &&
+                !intersects(rect(entry.request), viewport)) (kept ??= []).push(item);
+        }
+        if (!kept) return false;
+        kept.sort((a, b) => a[1].used - b[1].used);
+        let freed = 0;
+        for (const [key, entry] of kept) {
+            if (freed >= bytes) break;
+            freed += entry.texture!.bytes;
+            this.remove(key, entry);
+        }
+        auditCount('pdf-page', 'preview-released-for-ahead', 1, { bytes: freed });
+        return true;
     }
 
     private dropTexture(entry: Entry, lost = false): void {

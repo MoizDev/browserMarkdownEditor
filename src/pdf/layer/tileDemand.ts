@@ -42,6 +42,8 @@ export interface PdfDemandInput {
     readonly direction: Readonly<{ x: number; y: number }>;
     /** A zoom is still changing: moving tiles take the quantized motion levels. */
     readonly zooming?: boolean;
+    /** Seconds a preview asked now takes to land, as the layer has measured it (`PREVIEW_LATENCY_S` before any has). */
+    readonly previewLatency?: number;
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
 
@@ -72,8 +74,10 @@ export const PREVIEW_MAX_EDGE = 1024;
 export const PREVIEW_LOOKAHEAD_S = 0.6;
 const PREVIEW_URGENT_S = 0.4;
 // A page the view will have left before a preview could land is not asked for: asked anyway, most of a one-worker pool's previews
-// arrived for pages already gone (30 of 53 cancelled).
-const PREVIEW_LATENCY_S = 0.1;
+// arrived for pages already gone (30 of 53 cancelled). How long one takes is the layer's own measure (`previewLatency`): a fixed
+// 0.1 s skipped the page entering the screen at a swipe's start on four workers, whose previews landed in 31-53 ms, and that
+// page crossed the screen as paper (canvas2d, flings50: 58-74% of the view blank for three frames).
+export const PREVIEW_LATENCY_S = 0.05;
 const PREVIEW_AHEAD_REST_VIEWPORTS = 1.5, PREVIEW_BEHIND_VIEWPORTS = 0.5, PREVIEW_URGENT_MIN_VIEWPORTS = 0.5;
 export const PREVIEW_AHEAD_MAX_VIEWPORTS = 12;
 const PREVIEW_MAX_PAGES = 16;
@@ -138,7 +142,7 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
         if (rect.y >= bottom) break;
         if (rect.y + rect.height <= top || rect.width <= 0 || rect.height <= 0) continue;
         const remaining = down ? rect.y + rect.height - viewport.y : viewport.y + viewport.height - rect.y;
-        if (speed > 0 && remaining < speed * PREVIEW_LATENCY_S) continue;
+        if (speed > 0 && remaining < speed * (input.previewLatency ?? PREVIEW_LATENCY_S)) continue;
         const onScreen = rect.y < viewport.y + viewport.height && rect.y + rect.height > viewport.y;
         const gap = onScreen ? 0 : down ? rect.y - (viewport.y + viewport.height) : viewport.y - (rect.y + rect.height);
         previewPages.push({ index, gap: gap < 0 ? viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS - gap : gap });

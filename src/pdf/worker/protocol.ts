@@ -10,6 +10,8 @@ export type { EmphasisSpec, PageProbeArgs, PageProbeResult } from '../emphasis/t
 
 export const PDF_ENGINE_PROTOCOL = 1;
 export const PDF_ENGINE_ROLE_VERSION = 1;
+// The only requests a PDF worker runs beside its native serial chain (`runtime.ts`); it runs every other one alone, in order.
+export const PDF_CONCURRENT_OPS: readonly string[] = ['code.provide', 'doc.fingerprint'];
 export type PdfDocKey = string;
 export type PdfTextDetail = 'text' | 'model' | 'select';
 export interface PdfDocumentIdentity {

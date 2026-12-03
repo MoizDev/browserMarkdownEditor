@@ -3,7 +3,7 @@ import { isCancellation, WorkerHostError, type ContainedPort, type Priority, typ
 import { PdfEngineError } from '../engine/types';
 import type { DocInfo } from '../engine/types';
 import type { PageGeometry } from '../../platform/types';
-import { PDF_ENGINE_PROTOCOL, PDF_ENGINE_ROLE_VERSION, pdfDocKey, parsePdfDocKey } from '../worker/protocol';
+import { PDF_CONCURRENT_OPS, PDF_ENGINE_PROTOCOL, PDF_ENGINE_ROLE_VERSION, pdfDocKey, parsePdfDocKey } from '../worker/protocol';
 import type { EngineInitArgs, PageTileArgs, PageTileResult, PdfArgs, PdfDocKey, PdfEngineOp, PdfResult, PdfWorkerStats } from '../worker/protocol';
 import type { RenderToken } from '../../platform/render/types';
 import type { WriterOperations } from '../writing/protocol';
@@ -130,6 +130,7 @@ function pdfClient(options: PdfPoolOptions, name: string, role: 'render' | 'writ
         restartPolicy: role === 'writer' ? { delaysMs: [0], maxFailures: 1, windowMs: 60_000 } :
             { delaysMs: [0, 250, 1000, 5000], maxFailures: 4, windowMs: 60_000 },
         events: role === 'render' ? ['font.needed', 'font.profile', 'page.geometry', 'dying', 'worker.memory', 'code.needed'] : ['worker.memory', 'code.needed'],
+        serial: { besides: PDF_CONCURRENT_OPS },
     });
     client.on('code.needed', value => {
         try {
@@ -462,7 +463,11 @@ class Pool implements PdfPool {
     // already, else the least busy, else the newest (the fewest pages it is drawing move elsewhere).
     private textSlot(doc: Doc, live: readonly Slot[]): Slot | undefined {
         if (doc.textSlot && live.includes(doc.textSlot)) return doc.textSlot;
-        const chosen = [...live].sort((a, b) => Number(b.read.has(doc.key)) - Number(a.read.has(doc.key)) ||
+        // Never a stalled worker (see STALL_MS) while another can take the role: it looks idle once what was moved off it is
+        // settled, and Annotate's check of a book's original pages, the first text work of that document, waited on one for the
+        // watchdog's kill (one of four workers held: Annotate ready 23.4-24.2 s after the press; passed over, 11.8 as with none held).
+        const responsive = live.filter(slot => !this.stalled(slot));
+        const chosen = [...(responsive.length ? responsive : live)].sort((a, b) => Number(b.read.has(doc.key)) - Number(a.read.has(doc.key)) ||
             a.inFlight - b.inFlight || b.id - a.id)[0];
         if (chosen) doc.textSlot = chosen;
         return chosen;
@@ -557,26 +562,61 @@ class Pool implements PdfPool {
         const rendering = this.renderSlots(job, live), slots = rendering.slots.filter(slot => !this.stalled(slot));
         const overflow = rendering.overflow && !this.stalled(rendering.overflow) ? rendering.overflow : undefined;
         if (slots.length < rendering.slots.length) auditCount('pdf-pool', 'stall:routed-around');
-        return slots.length || overflow ? { slots, overflow } : { slots: rendering.slots };
+        // With every one stalled, the work waits for them, or, where a stand-in is starting (`standIn`), for it.
+        return slots.length || overflow ? { slots, overflow } : { slots: rendering.slots.filter(slot => !slot.replacement) };
     }
     // The tiles a person waits for that were sent to a stalled worker go to one that answers, when one is ready to draw the document.
     // Left there, a page on screen stayed blurred under "Still drawing" for the 20 s until the watchdog killed the worker (with one of
     // four workers hung: blurred 16 s after a 60-page swipe stopped). The stalled worker keeps one CPU permit for what it is stuck in
-    // (`WorkerClient` cancel) and takes nothing new while another can draw (`pick`).
+    // (`WorkerClient` cancel) and takes nothing new while another can draw (`pick`). A draining one also gives up the drawing it holds
+    // ahead of the view, so it retires (and its stuck engine with it) without waiting for the watchdog.
     private moveOffStalled(): void {
         const live = this.live();
-        for (const slot of live) {
-            if (!this.stalled(slot)) continue;
-            for (const job of this.queue) {
-                const attempt = job.attempt;
-                if (job.slot !== slot || job.op !== 'page.tile' || job.priority > 1 || job.settled || !attempt || attempt.preempted) continue;
-                const { slots, overflow } = this.answering(job, live.filter(other => this.admits(other, job)));
-                if (!slots.some(other => other !== slot && !this.stalled(other)) && !(overflow && overflow !== slot)) continue;
-                attempt.preempted = true;
-                attempt.controller.abort();
-                auditCount('pdf-pool', 'stall:moved');
-            }
+        for (const slot of this.slots) {
+            if (slot.retiring || !this.stalled(slot)) continue;
+            if (this.moveOff(slot, live) && this.standIn(slot)) this.moveOff(slot, live);
         }
+    }
+    // Moves what may go off a stalled slot; true when a tile a person waits for has nowhere else to go.
+    private moveOff(slot: Slot, live: readonly Slot[]): boolean {
+        const answered = (job: Job): boolean => {
+            const { slots, overflow } = this.answering(job, live.filter(other => this.admits(other, job)));
+            return slots.some(other => other !== slot && !this.stalled(other)) || !!overflow && overflow !== slot;
+        };
+        let stranded = false;
+        for (const job of this.queue) {
+            const attempt = job.attempt, wanted = job.op === 'page.tile' && job.priority <= 1;
+            if (job.settled) continue;
+            if (job.slot !== slot) {
+                if (wanted && !job.posted && slot.ready.has(job.doc.key) && !answered(job)) stranded = true;
+                continue;
+            }
+            if (!attempt || attempt.preempted || !wanted && !(slot.draining && !TEXT_OPS.has(job.op))) continue;
+            // With a stand-in starting, what waits on the stalled worker goes back to wait for it: left there, its requests kept their
+            // CPU permits, and on 2 cores (2 permits above priority 0) the stand-in could not open the book until the watchdog's kill.
+            if (!slot.replacement && !answered(job)) { stranded ||= wanted; continue; }
+            attempt.preempted = true;
+            attempt.controller.abort();
+            auditCount('pdf-pool', 'stall:moved');
+        }
+        return stranded;
+    }
+    // The only drawing worker, stalled in a tile with the tiles a person waits for stranded behind it: a fresh worker opens what it
+    // serves and takes its drawing, and it drains (make before break, `replace`). On the 1-worker profile, with the worker held 25 s
+    // in a tile during a 60-page swipe through the 820-page biology book (a test build), the page stayed blank until the watchdog's
+    // kill: sharp 20.2-20.5 s after the swipe stopped, 17.9-18.1 area·s of blank paper; with the stand-in (ready 59-65 ms after it
+    // started) 134-135 ms and 0.74-0.76. Once per page in a minute (`stoodIn`): a page that stalls the fresh worker too is left to the
+    // watchdog, whose kill blames it (`WorkerClient`), so a page that hangs every worker does not start one after another, and a
+    // heavy page is drawn by the fresh one, however slowly.
+    private readonly stoodIn = new Map<string, number>();
+    private standIn(slot: Slot): boolean {
+        const running = slot.client.running, now = Date.now();
+        if (running?.op !== 'page.tile' || running.key === undefined || this.width() > 1) return false;
+        for (const [key, at] of this.stoodIn) if (now - at >= 60_000) this.stoodIn.delete(key);
+        if (this.stoodIn.has(running.key) || !this.replace(slot)) return false;
+        this.stoodIn.set(running.key, now);
+        auditCount('pdf-pool', 'stall:stand-in');
+        return true;
     }
     private pump(): void {
         if (this.disposed) return;

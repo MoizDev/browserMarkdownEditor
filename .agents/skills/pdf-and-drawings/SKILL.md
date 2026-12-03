@@ -92,15 +92,22 @@ come back to either.
 - **A stalled worker is routed around.** `WorkerClient.silence` is how long a worker with work sent to it has said nothing; a
   drawing worker answers every tile step (a page's first touch 4-5 ms, ~200 ms on a machine too loaded to start a worker in
   29 s), so past `STALL_MS` (1 s) it is stuck in one native call: it takes no new drawing while another worker can, and the
-  tiles a person waits for move off it (`moveOffStalled`); the host's watchdog kills it at 20 s. A cancelled request gives its
-  CPU permit back at once when its worker holds another (`platform/workers/client.ts`: a worker runs one thing at a time).
+  tiles a person waits for move off it (`moveOffStalled`); the host's watchdog kills it at 20 s. A text worker is not so quick
+  (a structure read is 1.6 s in one call, Annotate's inspection says nothing for up to 2.1 s), so text work never moves; but a
+  stalled worker never takes a NEW text role (`textSlot`): its tiles moved, it looked idle, and Annotate waited 12 s on it. With
+  ONE drawing worker, a stall in a tile with wanted tiles stranded behind it starts a stand-in (`standIn` → `replace`, once per
+  page a minute): what waits on the stalled one goes back to wait for the stand-in (left there, its requests held the 2-core
+  governor's permits and the stand-in could not open the book), and the stalled one drains and retires without the watchdog
+  (1-worker profile, one held 25 s in a 60-page swipe: sharp 134 ms after the stop instead of 20 s). A cancelled request gives
+  its CPU permit back at once when its worker holds another (`platform/workers/client.ts`: a worker runs one thing at a time).
   Before, one hung worker of four took 8 permits (the governor gives 6), every other worker waited 16 s, and a 60-page swipe
-  arrived 3.7 s late (42 pages behind), blurred under "Still drawing" until the watchdog; now within 0.4 s, sharp 118 ms after
-  the stop. The paced wheel's 250 ms hold over the page that was stuck at the moment of the hang remains (one 283 ms freeze; it then
-  moves on along the wheel's path, `MAX_LAG_MS`):
-  no sooner than `STALL_MS` can a stuck call be told from a slow page. A crash with no culprit (the watchdog's kill) gives what
-  it settles one shared cause and counts once per page and per document (`firstOfCrash`): counted per request, two tiles of the
-  page on screen quarantined it at once, blank under "Page 160 could not be drawn" after a hang on the 1-worker profile.
+  arrived 3.7 s late (42 pages behind), blurred under "Still drawing" until the watchdog; now sharp 101-118 ms after the stop,
+  with no freeze over 50 ms on the screen (the paced wheel's time bound, `MAX_LAG_MS`, moves on past the page that stuck).
+  The watchdog's kill of a serial worker (`WorkerSpec.serial`: a PDF worker runs all but `PDF_CONCURRENT_OPS` in order)
+  blames only the request it was running (`WorkerClient.running`); the rest waited behind it, bystanders: blamed, a page that
+  hung every worker failed the page on screen queued behind it ("Page 200 could not be drawn"). Any other crash with no culprit
+  gives what it settles one shared cause and counts once per page and per document (`firstOfCrash`): counted per request, two
+  tiles of the page on screen quarantined it at once after a hang on the 1-worker profile.
   A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
   (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
   is requeued through `openOn`.

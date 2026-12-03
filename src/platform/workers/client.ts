@@ -118,6 +118,16 @@ class Client implements WorkerClient {
         const connection = this.connection;
         return connection?.hello && connection.sent.size ? Math.max(0, now() - connection.heardAt) : 0;
     }
+    get running(): { op: string; key?: string } | undefined {
+        const job = this.runningJob(this.connection);
+        return job && { op: job.op, key: job.options.key };
+    }
+    private runningJob(connection: Connection | undefined): Job | undefined {
+        const serial = this.spec.serial;
+        if (!serial || !connection) return undefined;
+        for (const job of connection.sent.values()) if (!serial.besides.includes(job.op)) return job;
+        return undefined;
+    }
 
     request = <T>(op: string, args: unknown, options: RequestOptions): Promise<T> => this.enqueue<T>(op, args, options);
 
@@ -498,7 +508,11 @@ class Client implements WorkerClient {
         }
         if (!connection) return;
         if (connection.killAt !== undefined) {
-            if (time >= connection.killAt) this.crash(connection, 'Worker hung');
+            // A serial worker was stuck in the request it was running; the others sent to it were waiting behind it and are
+            // bystanders. Blamed alike, they failed pages that were never drawn: with a page of the 820-page biology book that hung
+            // every worker it reached (a test build; a resting page's tiles go to all four at once), the four kills failed page 200,
+            // the page on screen, which had only waited behind it: blank under "Page 200 could not be drawn" with Retry.
+            if (time >= connection.killAt) this.crash(connection, 'Worker hung', this.runningJob(connection));
             return;
         }
         for (const job of connection.sent.values()) {

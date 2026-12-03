@@ -216,7 +216,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
     const stop = serve({ endpoint: binding.port, protocol: PDF_ENGINE_PROTOCOL, buildId: binding.engine.buildId, yield: yieldTurn,
         handlers: {
             ...writerHandlers,
-            // This control request must bypass the native serial chain: that chain may be waiting for the module.
+            // This control request must bypass the native serial chain: that chain may be waiting for the module (PDF_CONCURRENT_OPS).
             'code.provide': value => metadata.provide(value),
             'engine.init': serial(async (value, ctx) => {
                 const args = record(value) as unknown as EngineInitArgs;
@@ -381,7 +381,7 @@ export function startPdfWorker(binding: PdfWorkerBinding): () => void {
             }),
             // The SHA-256 of the bytes this document reads, streamed: proof that a document opened on bytes already
             // inspected reads those bytes, without inspecting them again (6.6 s on a 190 MB textbook, a whole parse and
-            // policy walk). It never touches the engine, so it does not hold up the pages being drawn.
+            // policy walk). It never touches the engine, so it does not hold up the pages being drawn (PDF_CONCURRENT_OPS).
             'doc.fingerprint': async (value: unknown, ctx: WorkerContext) => {
                 const { key, item } = lookup(value), blob = item.sourceBlob, hash = new Sha256(), step = 4 * 1024 * 1024;
                 for (let at = 0; at < blob.size; at += step) {

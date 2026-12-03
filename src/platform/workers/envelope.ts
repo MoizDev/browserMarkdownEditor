@@ -79,6 +79,10 @@ export interface WorkerSpec {
     eventLimit?: number;
     permits?: CpuPermits;
     fileHandleOps?: readonly string[];
+    // The worker runs its requests one at a time in the order sent, except the ops named here, which run beside them: the
+    // request it is running is then the oldest of the others sent to it (`WorkerClient.running`), and the one the watchdog
+    // stops it in is the crash's culprit, the rest having waited behind it.
+    serial?: { readonly besides: readonly string[] };
 }
 
 export type ClientState = 'idle' | 'starting' | 'ready' | 'recycling' | 'backoff' | 'failed' | 'disposed';
@@ -98,6 +102,9 @@ export interface WorkerClient {
     readonly servingGeneration: number;
     // How long the worker has said nothing (no reply, heartbeat or event) while it has work sent to it; 0 with none sent.
     readonly silence: number;
+    // What a serial worker (`WorkerSpec.serial`) is running: the oldest request sent to it that it runs in order; undefined
+    // with none sent, or for a worker that is not serial.
+    readonly running: { readonly op: string; readonly key?: string } | undefined;
     readonly inFlight: number;
     readonly failure: WorkerHostError | undefined;
 }

@@ -92,9 +92,11 @@ export class WheelPace {
     private wheeled = 0;
     private frameAt: number | null = null;
     private heldAt: number | null = null;
-    // While something is owed: where the view was when it began, and each top the wheel asked for since with the frame time it
-    // asked at (oldest first), which the time bound reads; and that bound, which a hold lowers to the lag the view had then.
+    // While something is owed: the newest top the time bound has passed (at first where the view was when it began) and when the
+    // wheel asked for it, each top asked for since with the frame time it was asked at (oldest first), which the bound reads; and
+    // that bound, which a hold lowers to the lag the view had then.
     private origin = 0;
+    private originAt: number | null = null;
     private asked: Array<{ readonly at: number; readonly top: number }> = [];
     private lagBound = MAX_LAG_MS;
     // Whether the time bound has carried the view in this scroll, the last frame's time, and the route read from there.
@@ -139,7 +141,7 @@ export class WheelPace {
         // exactly summed into it (a whole reading session's), and the first owed frame took that sum as its stride, so it never
         // found its cushion (eased a quarter of its step where it could have followed the wheel) and lifted its speed limit.
         this.wheeled += Math.abs(delta);
-        if (!this.debt) this.origin = from;
+        if (!this.debt) { this.origin = from; this.originAt = null; }
         this.debt = goal - from;
         if (this.debt) this.asked.push({ at: now, top: goal });
         // An owed scroll moves on the next frame (`frame`), once per frame however many wheel events arrived meanwhile.
@@ -181,12 +183,20 @@ export class WheelPace {
         return this.show(top);
     }
 
-    /** The top the wheel had asked for `lagBound` before `now`: the view is never short of it. What is older is let go (the bound
-     *  only ever shortens, so it is never read again). */
+    /** Where the wheel had taken the view `lagBound` before `now`: the view is never short of it. Read along the wheel's path between
+     *  the frames it asked at, not frame by frame: 500 ms is 30 frames at 60 Hz, so the read point fell on an older frame's own
+     *  time and vsync jitter of a fraction of a millisecond decided whether that frame's step counted now or a frame later, a
+     *  step of nothing then a double one (a sweep on one renderer, canvas2d: 55 units then 5,417 against a steady ~2,700, which
+     *  the screen showed as an 84 ms freeze and a 13-page jump). What is older is let go (the bound only ever shortens). */
     private floor(now: number): number {
         const before = now - this.lagBound;
-        while (this.asked.length && this.asked[0].at <= before) this.origin = this.asked.shift()!.top;
-        return this.origin;
+        while (this.asked.length && this.asked[0].at <= before) {
+            const entry = this.asked.shift()!;
+            this.origin = entry.top; this.originAt = entry.at;
+        }
+        const next = this.asked[0];
+        if (!next || this.originAt === null || next.at <= this.originAt) return this.origin;
+        return this.origin + (next.top - this.origin) * (before - this.originAt) / (next.at - this.originAt);
     }
 
     /** When the wheel first asked for a top at or past `top`, the way the debt points (no later than the bound allows). */

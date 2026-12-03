@@ -142,7 +142,9 @@ come back to either.
   wheel through the backdrop's `WheelPacer`, `attach.ts`): it carries the view only as far as at least a third of a viewport of
   some page with a picture (`picturedPages`, failed pages count) stays in view, slowing as it nears that edge rather than stopping
   dead; the rest is OWED and paid per frame as pages land (at most a viewport a frame beyond the wheel's own step). The pacing is
-  BOUNDED IN TIME (`MAX_LAG_MS`, 500): the view is never short of where the wheel had asked it to be that long before, so it
+  BOUNDED IN TIME (`MAX_LAG_MS`, 500): the view is never short of where the wheel had asked it to be that long before (read
+  along the wheel's path between the frames it asked at: 500 ms is 30 frames, and read frame by frame vsync jitter made every
+  second step nothing or double, 10-34 of 71 frames of a sweep), so it
   arrives at most that long after the last wheel event, whatever the renderers manage; past it, the view moves as the wheel did,
   through pages with no picture yet, and draws where it lands, as Chrome's viewer does (bounded by pictures alone, a 400-page
   sweep glided on 4.5 s after the input on four renderers, 8.5 s on one; now 0.56-0.59 s, Chrome's 0.65-0.9 s). Held 250 ms with nothing landing, the bound shortens to

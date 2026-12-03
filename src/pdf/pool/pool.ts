@@ -75,6 +75,11 @@ const WARM_HOLD_MS = 5 * 60_000;
 const PREEMPTED_QUIET_MS = 250;
 // How long a page stays with the worker that last drew it (see Pool.home).
 const HOME_MS = 2_000;
+// A drawing worker that has said nothing this long with work sent to it is stuck in one native call: it answers every tile step
+// (its page's first touch is 4-5 ms of the 820-page biology book, ~200 ms on a machine so loaded a worker took 29 s to start), and
+// the host's watchdog only kills it after 20 s of silence. Meanwhile it takes no new drawing while another worker can, and the
+// tiles a person waits for move to one (see Pool.moveOffStalled).
+const STALL_MS = 1_000;
 // The least the drawing workers may hold beside the text workers (see Pool.drawingBudget): one drawing worker and its page
 // caches, which on the 820-page biology book start at 32 MiB with the open and grow ~1.3 MiB a page it draws (80 MiB
 // each after a 50-page swipe shared by three; one drawing alone through a 40 s scroll went from 239 to 495 MiB).
@@ -495,7 +500,7 @@ class Pool implements PdfPool {
             const text = this.textSlot(job.doc, live);
             return text && text.inFlight < 2 ? text : undefined;
         }
-        const { slots, overflow } = this.renderSlots(job, live);
+        const { slots, overflow } = this.answering(job, live);
         // Wanted drawing goes to an idle text worker when every drawing worker is full: never as the page's home, and a text
         // request that comes meanwhile waits for one tile (2.5-23 ms), never for a structure read.
         const spill = () => job.priority <= 1 && overflow && overflow.inFlight < (slots.length ? 1 : 2) &&
@@ -521,15 +526,57 @@ class Pool implements PdfPool {
             if (job === wanted || job.slot !== slot || job.priority < 2 || job.settled || !job.posted || !attempt || attempt.preempted) continue;
             attempt.preempted = true;
             attempt.controller.abort();
+            // The slot is claimed for wanted work from now, so what was preempted waits for it to be quiet (`quiet`) on a timer, even
+            // when the wanted job does not land here at once. Judged by the slot's last wanted dispatch alone, a slot idle for 4 s let
+            // it straight back, the next pump preempted it again, and as each turn is a microtask the main thread never ran another
+            // task: the page froze for good (a tile preempted 58,680 times; 4 of 7 runs after a worker hang).
+            slot.wantedAt = Date.now();
         }
     }
+    // Only on a slot the wanted job can go to: text work goes to its document's text worker alone, so preempting the drawing worker
+    // that is its page's home freed nothing for it (the livelock described in preemptLower began there: page links waiting on a full
+    // text worker preempted a prefetch tile on the page's home, again and again).
     private preemptForWanted(wanted: Job): void {
         if (wanted.priority > 1) return;
         const live = this.live().filter(slot => this.admits(slot, wanted)), page = wanted.args.page;
-        const home = Number.isSafeInteger(page) && (page as number) >= 0 ? wanted.doc.homes.get(page as number)?.slot : undefined;
-        const slot = home && live.includes(home) ? home : TEXT_OPS.has(wanted.op) ? this.textSlot(wanted.doc, live)
-            : live.find(candidate => this.queue.some(job => job.slot === candidate && job.priority >= 2 && job.attempt));
+        if (TEXT_OPS.has(wanted.op)) {
+            const text = this.textSlot(wanted.doc, live);
+            if (text) this.preemptLower(text, wanted);
+            return;
+        }
+        const home = Number.isSafeInteger(page) && (page as number) >= 0 ? this.home(wanted.doc, page as number, live) : undefined;
+        const slot = home && !this.stalled(home) ? home
+            : live.find(candidate => !this.stalled(candidate) && this.queue.some(job => job.slot === candidate && job.priority >= 2 && job.attempt));
         if (slot) this.preemptLower(slot, wanted);
+    }
+    private stalled(slot: Slot): boolean { return slot.client.silence >= STALL_MS; }
+    // The slots a drawing job may go to, and the text worker it may spill to, leaving out stalled ones while another can draw. A
+    // stalled worker (see STALL_MS) looks idle once what was cancelled on it is settled, and took tile after tile it never drew: a
+    // 60-page swipe left a page blank wherever one landed on it, and the view at rest blurred until the watchdog killed it.
+    private answering(job: Job, live: readonly Slot[]): { slots: Slot[]; overflow?: Slot } {
+        const rendering = this.renderSlots(job, live), slots = rendering.slots.filter(slot => !this.stalled(slot));
+        const overflow = rendering.overflow && !this.stalled(rendering.overflow) ? rendering.overflow : undefined;
+        if (slots.length < rendering.slots.length) auditCount('pdf-pool', 'stall:routed-around');
+        return slots.length || overflow ? { slots, overflow } : { slots: rendering.slots };
+    }
+    // The tiles a person waits for that were sent to a stalled worker go to one that answers, when one is ready to draw the document.
+    // Left there, a page on screen stayed blurred under "Still drawing" for the 20 s until the watchdog killed the worker (with one of
+    // four workers hung: blurred 16 s after a 60-page swipe stopped). The stalled worker keeps one CPU permit for what it is stuck in
+    // (`WorkerClient` cancel) and takes nothing new while another can draw (`pick`).
+    private moveOffStalled(): void {
+        const live = this.live();
+        for (const slot of live) {
+            if (!this.stalled(slot)) continue;
+            for (const job of this.queue) {
+                const attempt = job.attempt;
+                if (job.slot !== slot || job.op !== 'page.tile' || job.priority > 1 || job.settled || !attempt || attempt.preempted) continue;
+                const { slots, overflow } = this.answering(job, live.filter(other => this.admits(other, job)));
+                if (!slots.some(other => other !== slot && !this.stalled(other)) && !(overflow && overflow !== slot)) continue;
+                attempt.preempted = true;
+                attempt.controller.abort();
+                auditCount('pdf-pool', 'stall:moved');
+            }
+        }
     }
     private pump(): void {
         if (this.disposed) return;
@@ -946,17 +993,33 @@ class Pool implements PdfPool {
     // was quarantined: counted each time, one page too heavy to load cost 4 deaths in 4 s, and a second one three pages on
     // failed the whole document (measured, 12-page book: every page after the second "could not be drawn"). A page's
     // deaths quarantine that page; the document fails on deaths of its own work, or on three pages dying before any drew.
+    // One crash is also one death of each page and document it took down, however many of their requests it was carrying: a
+    // worker killed as hung with two tiles of the page on screen in flight quarantined that page at once, blank under "Page 160
+    // could not be drawn" with Retry, after the 1-worker profile's renderer was held 25 s (2 of 2 runs), and three requests of a
+    // book not yet drawn failed the whole document.
     private blameless(error: unknown): boolean { return bystander(error) || restarted(error) || (error instanceof Error && this.blamed.has(error)); }
+    private readonly crashDeaths = new WeakMap<Error, Set<string>>();
+    private firstOfCrash(error: unknown, key: string): boolean {
+        const crash = error instanceof Error && error.name === 'WorkerCrashed' && error.cause instanceof Error ? error.cause : undefined;
+        if (!crash) return true;
+        let counted = this.crashDeaths.get(crash);
+        if (!counted) this.crashDeaths.set(crash, counted = new Set());
+        if (counted.has(key)) return false;
+        counted.add(key);
+        return true;
+    }
     private recordDeath(job: Job, error: unknown): boolean {
         if (error instanceof Error) this.blamed.add(error);
         const page = job.args.page;
         if (Number.isSafeInteger(page)) {
             const key = pageKey(job.doc.key, page as number);
             if (this.quarantined.has(key)) return false;
+            if (!this.firstOfCrash(error, key)) return true;
             const count = (this.pageDeaths.get(key) ?? 0) + 1;
             this.pageDeaths.set(key, count); if (count >= 2) { this.quarantined.add(key); failPdfPage(job.doc.key, page as number, 'quarantined', 'This page could not be drawn. Retry to try it once more.'); return false; }
             if (job.doc.drawn) return true;
         }
+        if (!this.firstOfCrash(error, job.doc.key)) return true;
         const now = Date.now(), failures = (this.deaths.get(job.doc.key) ?? []).filter(t => now - t < 60_000); failures.push(now); this.deaths.set(job.doc.key, failures);
         if (failures.length >= 3) { this.failedDocs.add(job.doc.key); return false; }
         return true;
@@ -1028,6 +1091,7 @@ class Pool implements PdfPool {
     // every rest); it still goes when it has grown past its share by RECLAIM_MIN_BYTES of page caches, or drains.
     private maintain(): void {
         if (this.disposed) return;
+        this.moveOffStalled();
         const now = Date.now(), visible = [...this.docs.values()].some(doc => [...doc.leases].some(lease => lease.visible && !lease.closed));
         const resting = now - this.wantedAt >= REST_MS, active = now - this.wantedAt < ACTIVE_MS;
         const ceiling = recycleCeiling(this.budget, this.width()), text = this.textSlots();

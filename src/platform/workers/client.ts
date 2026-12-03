@@ -70,6 +70,8 @@ type Connection = {
     hello: boolean;
     started: number;
     sent: Map<number, Job>;
+    // When the worker last said anything (a reply, a heartbeat, an event), or when work was sent to it while it had none.
+    heardAt: number;
     killAt?: number;
     polling: boolean;
     poll: number;
@@ -112,6 +114,10 @@ class Client implements WorkerClient {
 
     get inFlight(): number { return this.pending.size; }
     get servingGeneration(): number { return this.state === 'starting' || this.state === 'ready' ? this.generation : this.generation + 1; }
+    get silence(): number {
+        const connection = this.connection;
+        return connection?.hello && connection.sent.size ? Math.max(0, now() - connection.heardAt) : 0;
+    }
 
     request = <T>(op: string, args: unknown, options: RequestOptions): Promise<T> => this.enqueue<T>(op, args, options);
 
@@ -216,6 +222,7 @@ class Client implements WorkerClient {
                         assertPayload(job.args, new Set(), allowHandles);
                         if (!this.pending.has(job.id) || this.connection !== connection) continue;
                         job.phase = 'sent';
+                        if (!connection.sent.size) connection.heardAt = now();
                         connection.sent.set(job.id, job);
                         const remaining = job.deadline === undefined ? undefined : Math.max(0, job.deadline - now());
                         connection.endpoint.postMessage({ v: 1, id: job.id, op: job.op, args: job.args, priority: job.options.priority, deadlineMs: remaining } satisfies MainMessage, job.options.transfer ?? []);
@@ -259,6 +266,12 @@ class Client implements WorkerClient {
         const terminate = name === 'Deadline' && job.phase !== 'queued' && job.options.terminateOnDeadline === true && !!this.connection;
         if (job.phase !== 'queued') this.control({ v: 1, cancel: job.id });
         if (terminate) this.state = 'recycling';
+        // A cancelled request keeps its CPU permit until the worker answers (it may still be running), unless another request sent
+        // to the same worker holds one: a worker runs one thing at a time, so that permit already stands for all it is doing. Kept
+        // on every cancelled request, a PDF worker stuck in one native call took a permit for each tile cancelled on it while it
+        // was stuck (8, all at priority 0, where the governor gives 6), and every other worker's work waited 16 s for the watchdog.
+        if (job.permit && this.connection?.sent.get(job.id) === job &&
+            [...this.connection.sent.values()].some(other => other !== job && other.permit)) this.release(job);
         this.settle(job, this.error(name, message));
         if (terminate) void this.recycle('posted request deadline', { lazy: true }).catch(() => {});
     }
@@ -353,7 +366,7 @@ class Client implements WorkerClient {
                     endpoint.removeEventListener('messageerror', messageerror);
                     endpoint.removeEventListener('error', error);
                 },
-                hello: false, started: this.spawningAt, sent: new Map(), polling: false, poll: 0, polled: now(), eventsAt: now(), events: 0,
+                hello: false, started: this.spawningAt, sent: new Map(), heardAt: now(), polling: false, poll: 0, polled: now(), eventsAt: now(), events: 0,
             };
             this.spawningAt = connection.started = now();
             const message = (event: MessageEvent<unknown>) => this.receive(connection, event.data);
@@ -379,6 +392,7 @@ class Client implements WorkerClient {
 
     private receive(connection: Connection, data: unknown): void {
         if (this.connection !== connection) return;
+        connection.heardAt = now();
         if (!isWorkerMessage(data)) {
             if (!connection.hello) this.fail('Malformed worker hello');
             else this.crash(connection, 'Malformed worker reply');
@@ -470,7 +484,7 @@ class Client implements WorkerClient {
         if (restarted) {
             this.spawningAt = time;
             if (connection) {
-                connection.started = connection.polled = time;
+                connection.started = connection.polled = connection.heardAt = time;
                 if (connection.polling) connection.pollAt = time;
                 if (connection.killAt !== undefined) connection.killAt = time + 2000;
                 for (const job of connection.sent.values()) job.started = job.heard = time;
@@ -524,8 +538,11 @@ class Client implements WorkerClient {
         const poisoned = (job: Job) => job.options.key !== undefined && (this.poison.get(`${job.op}\0${job.options.key}`) ?? 0) >= 2;
         console.warn(`${marker}: ${this.spec.name}: ${reason}`);
         const died = culprit && new WorkerHostError('WorkerDied', plainText('WorkerDied', reason), true, poisoned(culprit));
+        // With no culprit, every request in flight shares one cause, the crash itself, so a caller that counts crashes against
+        // what it asked can count this one once (`pdf/pool/pool.ts` recordDeath).
+        const crashed = died ? undefined : new WorkerHostError('WorkerCrashed', plainText('WorkerCrashed', reason), true);
         for (const job of posted) {
-            if (!died) this.settle(job, this.error('WorkerCrashed', reason, poisoned(job)));
+            if (!died) this.settle(job, new WorkerHostError('WorkerCrashed', plainText('WorkerCrashed', reason), true, poisoned(job), { cause: crashed }));
             else if (job === culprit) this.settle(job, died);
             // Caused by the culprit, so a caller that counts crashes against a request can tell this one is innocent.
             else this.settle(job, new WorkerHostError('WorkerCrashed', plainText('WorkerCrashed', reason), true, false, { cause: died }));

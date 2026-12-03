@@ -85,7 +85,21 @@ come back to either.
   drawing alone after the 20 s idle retirement still counts as one), never under 192 MiB (`drawingBudget`); a worker is
   grown only if what the document's drawing workers hold fits that, and not before one has finished a page (`roomFor`).
   A slot's engine figures (heap, baseline, drain) are forgotten only when its generation changes (`syncGeneration`), never on an error's name: a request that expired still queued leaves its engine running.
-  A preempted job waits for its worker to rest before it goes back.
+  A preempted job waits for its worker to rest before it goes back, timed from the preemption (`preemptLower` claims the slot),
+  and a wanted job preempts only on a slot it can go to (text work: its document's text worker). Preempted for a text request
+  that could never use that slot and let straight back, a tile was preempted 58,680 times in microtasks after a worker hang
+  and the page froze for good (4 of 7 runs).
+- **A stalled worker is routed around.** `WorkerClient.silence` is how long a worker with work sent to it has said nothing; a
+  drawing worker answers every tile step (a page's first touch 4-5 ms, ~200 ms on a machine too loaded to start a worker in
+  29 s), so past `STALL_MS` (1 s) it is stuck in one native call: it takes no new drawing while another worker can, and the
+  tiles a person waits for move off it (`moveOffStalled`); the host's watchdog kills it at 20 s. A cancelled request gives its
+  CPU permit back at once when its worker holds another (`platform/workers/client.ts`: a worker runs one thing at a time).
+  Before, one hung worker of four took 8 permits (the governor gives 6), every other worker waited 16 s, and a 60-page swipe
+  arrived 3.7 s late (42 pages behind), blurred under "Still drawing" until the watchdog; now within 0.4 s, sharp 118 ms after
+  the stop. The paced wheel's 250 ms hold over the page that was stuck at the moment of the hang remains (one 283 ms freeze):
+  no sooner than `STALL_MS` can a stuck call be told from a slow page. A crash with no culprit (the watchdog's kill) gives what
+  it settles one shared cause and counts once per page and per document (`firstOfCrash`): counted per request, two tiles of the
+  page on screen quarantined it at once, blank under "Page 160 could not be drawn" after a hang on the 1-worker profile.
   A worker is stateful: every request relying on its open documents is bound to the generation they were opened in
   (`RequestOptions.generation`, `slot.generation`), so a replacement never receives one: it settles `WorkerRestarted` and
   is requeued through `openOn`.

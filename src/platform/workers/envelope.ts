@@ -96,6 +96,8 @@ export interface WorkerClient {
     readonly generation: number;
     // The generation a request asked now is sent to: the current one while it starts or runs, else the next to spawn.
     readonly servingGeneration: number;
+    // How long the worker has said nothing (no reply, heartbeat or event) while it has work sent to it; 0 with none sent.
+    readonly silence: number;
     readonly inFlight: number;
     readonly failure: WorkerHostError | undefined;
 }

@@ -49,6 +49,8 @@ export interface PdfDemandInput {
     readonly previewLatency?: number;
     /** Seconds between previews landing while the renderers are kept busy with them, as the layer has measured it. */
     readonly previewInterval?: number;
+    /** Previews asked for, not landed yet, that will still be drawn (`PdfTileLayer` `routeQueue`): a preview asked now lands behind them. */
+    readonly previewsQueued?: number;
     /** World distance a paced wheel scroll still owes the view (signed, + down; `wheelPace.ts`): it waits at the edge of its
      * pictures for the pages ahead. */
     readonly owedScroll?: number;
@@ -107,6 +109,8 @@ const PREVIEW_AHEAD_REST_VIEWPORTS = 1.5, PREVIEW_BEHIND_VIEWPORTS = 0.5, PREVIE
 const REST_NEIGHBOUR_VIEWPORTS = 3.5, REST_NEIGHBOURS = 2;
 export const PREVIEW_AHEAD_MAX_VIEWPORTS = 12;
 const PREVIEW_MAX_PAGES = 16;
+// How much sooner than the time bound a paced view may show a page on its route: one 60 Hz frame (`wheelPace.ts` `rest`).
+const ROUTE_LEAD_MS = 1000 / 60;
 // No sharp tile is started while the view crosses more than this many viewports a second: nothing drawn at that speed is seen
 // sharp, and each start takes a worker from the previews that are (flings50: ~48 tiles a page were rastered and thrown away).
 export const FULL_RES_MAX_VIEWPORTS_PER_S = 3;
@@ -177,7 +181,14 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
         // shows its page, `stillAhead`): asked, a renderer freed a moment before took them up and the view passed them ~20 ms
         // later (68 of 270 route previews). Then the page filling most of each frame, then the others: the renderers cannot draw
         // every page a frame shows, and a frame mostly drawn reads as a page going by where one with a sliver drawn does not.
-        const soonest = (input.previewLatency ?? PREVIEW_LATENCY_S) * 1000, interval = (input.previewInterval ?? 0) * 1000;
+        // A preview asked now lands no sooner than the measured latency, nor before the ones already queued have landed at the
+        // measured interval: the route's first frame queues eight on one renderer, which then took 200-250 ms where the latency
+        // measured before it said ~140, and its pages landed 5-17 ms after their frame or were let go unlanded (white from 0.9 to
+        // 1.3 s of a 400-page sweep; counted, 40-41 of 47-48 route previews land in time where 28-32 of 46-48 did). And a frame
+        // more: the view may rest on a route page a frame before the bound reaches it (`WheelPace` `rest`), so a page that lands
+        // a frame early is shown in two frames.
+        const interval = (input.previewInterval ?? 0) * 1000;
+        const soonest = Math.max((input.previewLatency ?? PREVIEW_LATENCY_S) * 1000, ((input.previewsQueued ?? 0) + 1) * interval) + ROUTE_LEAD_MS;
         const seen = new Set<number>(), main: number[] = [], rest: number[] = [];
         for (const point of route) {
             if (point.dueMs < soonest) continue;

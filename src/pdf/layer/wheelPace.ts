@@ -165,19 +165,21 @@ export class WheelPace {
         else if (this.clear(from, goal, wheeled, view)) step = Math.min(Math.abs(this.debt), wheeled + view.height * CATCH_UP_VIEWPORTS * frames);
         else step = Math.abs(reach - from) * (1 - Math.exp(-elapsed / APPROACH_MS));
         step = Math.min(step, Math.max(this.step * SPEED_GROWTH ** frames, wheeled, view.height * SPEED_FLOOR_VIEWPORTS * frames));
-        if (step * view.zoom < 1) {
-            this.heldAt ??= now;
-            if (now - this.heldAt > MAX_HOLD_MS) this.lagBound = Math.min(this.lagBound, now - this.askedAt(from, now));
-        } else this.heldAt = null;
-        const bound = sign * (this.floor(now) - from);
+        const floor = this.floor(now), bound = sign * (floor - from);
         // Once the bound has carried the view (or it is on bare paper), its route stays for the rest of this scroll: read frame by
         // frame, it came and went whenever the view's own pace won by a pixel (on bare paper the wheel's pace, on a steady sweep the
         // bound's own), and the previews asked on it were cancelled (306 of 386, after 26 ms each).
         if (reach === null || bound > 0 && bound >= step) this.bound = true;
         this.boundAt = now;
         step = Math.max(step, bound);
-        this.step = step;
-        const top = from + sign * step;
+        const top = this.bound ? this.rest(from + sign * step, floor, from, goal, view, now) : from + sign * step;
+        // Held is the view standing still, judged after the bound: judged on its own pace, a view the bound carried over bare paper
+        // after the wheel's last event (its own pace nothing) counted as held, and the bound was cut short under it each frame.
+        if (Math.abs(top - from) * view.zoom < 1) {
+            this.heldAt ??= now;
+            if (now - this.heldAt > MAX_HOLD_MS) this.lagBound = Math.min(this.lagBound, now - this.askedAt(from, now));
+        } else this.heldAt = null;
+        this.step = Math.abs(top - from);
         this.debt = goal - top;
         if (Math.abs(this.debt) * view.zoom < 0.5) { this.debt = 0; return this.show(goal); }
         return this.show(top);
@@ -194,16 +196,66 @@ export class WheelPace {
             const entry = this.asked.shift()!;
             this.origin = entry.top; this.originAt = entry.at;
         }
-        const next = this.asked[0];
-        if (!next || this.originAt === null || next.at <= this.originAt) return this.origin;
-        return this.origin + (next.top - this.origin) * (before - this.originAt) / (next.at - this.originAt);
+        return this.along(before);
     }
 
-    /** When the wheel first asked for a top at or past `top`, the way the debt points (no later than the bound allows). */
+    /** Where the wheel had taken the view at `at` (no earlier than the bound's last read), along its path between the frames it
+     *  asked at; nothing is let go. */
+    private along(at: number): number {
+        let top = this.origin, time = this.originAt;
+        for (const entry of this.asked) {
+            if (entry.at > at) return time === null || entry.at <= time ? top : top + (entry.top - top) * (at - time) / (entry.at - time);
+            top = entry.top; time = entry.at;
+        }
+        return top;
+    }
+
+    /** When the wheel's path reached `top`, the way the debt points (no later than the bound allows), read along it as `floor`
+     *  reads it: the first frame that asked for a top at or past it moved the bound on by up to a frame more once a hold ended. */
     private askedAt(top: number, now: number): number {
         const sign = Math.sign(this.debt);
-        for (const entry of this.asked) if (sign * (entry.top - top) >= 0) return entry.at;
+        let before = this.origin, time = this.originAt;
+        for (const entry of this.asked) {
+            if (sign * (entry.top - top) >= 0) {
+                return time === null || sign * (entry.top - before) <= 0 ? entry.at
+                    : time + (entry.at - time) * Math.max(0, Math.min(1, (top - before) / (entry.top - before)));
+            }
+            before = entry.top; time = entry.at;
+        }
         return now - this.lagBound;
+    }
+
+    /** Where the view shows this frame once the bound carries it faster than a viewport a frame: `top` (never short of `floor`),
+     *  or, where a page there has a picture, the nearest top at which such a page fills the view, no further ahead than the bound
+     *  will be a frame from now (so the view shows each such page in up to two frames and stays within a frame of the bound).
+     *  Why: at that pace no two frames show the same page, so a page is on screen for ONE frame, and on one renderer the
+     *  route's previews landed 4-16 ms after their frame (11 of 49 in a 400-page sweep through the 820-page biology book, 15 more
+     *  cancelled unlanded): the view crossed white pages in all but 13-41 of its ~89 frames; resting (with the route plan's
+     *  queue and lead, `tileDemand.ts`), a drawn page is on screen in 58-74 of them, and on four renderers in 84-88 instead of 72-80.
+     *  Slower than a viewport a frame, frames share what they show, and resting there would be seen as a stutter: the view keeps
+     *  the bound's own pace. */
+    private rest(top: number, floor: number, from: number, goal: number, view: WheelPaceView, now: number): number {
+        const sign = Math.sign(goal - from), next = this.along(now + FRAME_MS - this.lagBound);
+        if (!sign || sign * (next - floor) < view.height) return top;
+        const pictured = this.source.pictured(), stack = this.source.stack();
+        if (!pictured?.size || !stack.rects.length) return top;
+        // The tops allowed this frame: never short of the bound or behind where the view is, never past the goal or a frame ahead.
+        const near = sign > 0 ? Math.max(floor, from) : Math.min(floor, from);
+        const far = sign > 0 ? Math.max(near, Math.min(goal, next)) : Math.min(near, Math.max(goal, next));
+        const low = Math.min(near, far), high = Math.max(near, far), rects = stack.rects;
+        const first = Math.max(0, pageAt(stack, low) - 1), last = Math.min(rects.length - 1, pageAt(stack, high + view.height) + 1);
+        let best = top, distance = Infinity;
+        for (let index = first; index <= last; index++) {
+            if (!pictured.has(index)) continue;
+            // The tops at which this page fills as much of the view as it can.
+            const rect = rects[index], a = Math.min(rect.y, rect.y + rect.height - view.height), b = Math.max(rect.y, rect.y + rect.height - view.height);
+            const lo = Math.max(a, low), hi = Math.min(b, high);
+            if (lo > hi) continue;
+            // The nearest to where the bound puts the view: it strays from the wheel's path only as far as a drawn page needs.
+            const candidate = Math.max(lo, Math.min(hi, top));
+            if (Math.abs(candidate - top) < distance) { best = candidate; distance = Math.abs(candidate - top); }
+        }
+        return best;
     }
 
     /** Whether the pictures reach past `goal` by the cushion (or to the end of the document), or the view is on bare paper. */

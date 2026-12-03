@@ -333,8 +333,9 @@ export class PdfTileLayer implements Layer {
         const holdMotionScale = input.moving && this.lastMotionScale && now - this.motionScaleAt < 50;
         // Whether the hold rule keeps the old picture over this view's missing pages (`holdsFrame`), as the plan orders by it.
         const pictureHeld = !input.moving && (this.holdSince === null || now - this.holdSince < HOLD_MAX_MS) && this.replacesShown(view, input);
+        const routeQueue = this.routeQueue(input);
         const planned = planPdfTileDemand({ ...input, previousMotionScale: this.lastMotionScale,
-            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency, previewInterval: this.previewInterval,
+            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency, previewInterval: this.previewInterval, previewsQueued: routeQueue?.size ?? 0,
             motionScaleOverride: holdMotionScale ? this.lastMotionScale : undefined, pictureHeld,
             covered: (page, area) => this.covered(page, area, device) });
         if (input.moving && !holdMotionScale) this.motionScaleAt = now;
@@ -368,7 +369,8 @@ export class PdfTileLayer implements Layer {
             // So is one already resident: the plan also leaves out a page it expects the view to leave before a preview could land,
             // by a latency that queueing inflates on one worker (~0.3 s), and a preview that had landed for it was taken back as
             // unwanted room just before its page came on screen (1-worker profile: pages 104 and 105 landed, never drawn, blank).
-            if (!this.desired.has(key) && entry.request.level === 'low' && this.stillAhead(entry.request.page, input)) {
+            if (!this.desired.has(key) && entry.request.level === 'low' &&
+                (routeQueue && !entry.settled ? routeQueue.has(entry) : this.stillAhead(entry.request.page, input))) {
                 this.desired.add(key);
                 if (entry.settled && device && entry.bitmap && entry.texture?.device !== device) (landed ??= []).push(entry);
                 continue;
@@ -680,6 +682,27 @@ export class PdfTileLayer implements Layer {
             if (!entry || !drawableOn(entry, device) || (device && entry.texture?.device !== device)) return { complete: true, sharp: false };
         }
         return { complete: true, sharp: true };
+    }
+
+    /** While a paced wheel scroll's route plans the previews (`paceRoute`): the previews asked and not landed yet that can still land
+     *  before the view has passed their page, in the order they were asked (the order they are drawn in), each a landing interval
+     *  after the one before; the rest are let go, and the route plan counts only these as queued ahead of what it asks (`tileDemand.ts`).
+     *  Why: one that lands after the view's last frame on its page is never seen and only delays the ones behind it; kept because its
+     *  page is on the route, a 400-page sweep on one renderer was white paper for 0.31-0.40 s, 0.25-0.36 s once let go (4 runs each). */
+    private routeQueue(input: PdfFrameDemand): Set<Entry> | null {
+        const route = input.paceRoute;
+        if (!route?.length || !input.moving) return null;
+        const keep = new Set<Entry>(), interval = this.previewInterval * 1000, viewport = input.viewport;
+        for (const entry of this.entries.values()) {
+            if (entry.settled || entry.request.level !== 'low') continue;
+            const box = input.stack.rects[entry.request.page];
+            if (!box) continue;
+            // When the view shows the page for the last time: never, past the route, if it is not on screen now.
+            let last = box.y < viewport.y + viewport.height && box.y + box.height > viewport.y ? Infinity : -Infinity;
+            for (const point of route) if (box.y < point.top + viewport.height && box.y + box.height > point.top) last = Math.max(last, point.dueMs);
+            if (last >= (keep.size + 1) * interval) keep.add(entry);
+        }
+        return keep;
     }
 
     /** Each page some picture of which (its preview or any sharp tile) the given backend can draw now: what a paced wheel scroll

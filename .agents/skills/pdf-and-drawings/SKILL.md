@@ -155,15 +155,25 @@ come back to either.
   second step nothing or double, 10-34 of 71 frames of a sweep), so it
   arrives at most that long after the last wheel event, whatever the renderers manage; past it, the view moves as the wheel did,
   through pages with no picture yet, and draws where it lands, as Chrome's viewer does (bounded by pictures alone, a 400-page
-  sweep glided on 4.5 s after the input on four renderers, 8.5 s on one; now 0.56-0.59 s, Chrome's 0.65-0.9 s). Held 250 ms with nothing landing, the bound shortens to
-  the lag the view has then: it moves on along the wheel's own path, never a viewport a frame (white pages a stride a frame read
+  sweep glided on 4.5 s after the input on four renderers, 8.5 s on one; now 0.56-0.59 s, Chrome's 0.65-0.9 s). Held 250 ms with nothing landing
+  (held = the step actually taken, after the bound: a view the bound carries is never held), the bound shortens to
+  the lag the view has then, read along the wheel's path (`askedAt`): it moves on along the wheel's own path, never a viewport a frame (white pages a stride a frame read
   as a still screen). On bare paper (no pictured page under the view) it keeps the wheel's own pace and pays nothing. Once the
   bound has carried the view, the pacer's `route()` (the bound's next 500 ms of tops, each with when it is due) replaces the
   preview plan (`paceRoute`, `tileDemand.ts`): only the pages the view will stop on in some frame, the one filling most of each
-  frame first, from the first a preview can still reach (`previewLatency`), the n-th no sooner than n landing intervals later
-  (`previewInterval`, measured while the renderers are busy: one renderer queued eight and landed most after the view had
-  passed); the layer keeps one already asked while the route still shows its page (`stillAhead`). Without the route the sweep was
-  white from 0.8 s to 2.1 s (blank·s 1.19 on four renderers, 1.16 on one; with it 0.19-0.21 and 0.68-0.92, base's paced crawl 0.17/0.35). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
+  frame first, from the first a preview asked NOW can still reach: no sooner than `previewLatency`, nor than the previews already
+  queued take to land at `previewInterval` each (`previewsQueued`; the latency measured before the route's first frame queued
+  eight said ~140 ms where they took 200-250), plus a frame (`ROUTE_LEAD_MS`, the view may show it a frame early), the n-th no
+  sooner than n landing intervals later (`previewInterval`, measured while the renderers are busy); a queued preview is kept only
+  while it can still land, in ask order, before the route's last frame on its page (`routeQueue`; else it only delays the rest),
+  and a landed one while the route still shows its page (`stillAhead`). And while the bound moves the view a viewport or more a
+  frame (no two frames share a page, so a page is on screen ONE frame, and a preview a few ms late is never seen), the view
+  RESTS on a page that has a picture (`rest`): the nearest top at which such a page fills the view, never short of the bound and
+  at most a frame ahead of it, so a drawn page shows in up to two frames, never a still screen longer (slower, frames share what
+  they show and resting would stutter). One renderer, 400-page sweep: a drawn page in 58-74 of ~89 frames instead of 13-41, blank·s
+  0.23-0.44 instead of 0.69-1.05 (four renderers 0.06-0.12 instead of 0.15-0.21; DPR 1 and 2, both backends), arriving as before;
+  velocity jitter p95 1.0 there (0.2-0.4 before; Chrome's viewer 12-30, which shows its pages at ~10 fps in 9-26-page jumps). Without the route the sweep was
+  white from 0.8 s to 2.1 s (blank·s 1.19 on four renderers, 1.16 on one). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
   follows the wheel exactly (followed right to the edge, it held a frame and jumped two: jitter p95 16 on four renderers). Keys, the scrollbar, links,
   find and zoom are never paced, and any camera move it did not make ends the debt, as do a press and a wheel turned the other way
   (a finger on the trackpad stops momentum, and no event says so: paid on, a swipe back went on the old way by what the view

@@ -125,9 +125,10 @@ export class TouchArbiter {
 
 /** Paces a paged board's vertical wheel scroll by the pictures its backdrop has (a PDF's pages, `pdf/layer/wheelPace.ts`). */
 export interface WheelPacer {
-  /** A vertical wheel scroll of `deltaY` surface pixels: moves the camera as far as it may go now and owes the rest. */
-  wheel(camera: CameraController, deltaY: number): void
-  /** Once per input frame: pays what is owed; true while something is still owed. */
+  /** A vertical wheel scroll of `deltaY` surface pixels made at `timeStamp` (the event's): shown from the next frame on. */
+  wheel(camera: CameraController, deltaY: number, timeStamp: number): void
+  /** Once per input frame, at the frame's time: shows this frame's share of the wheel's motion and pays what is owed; true while
+   *  something is still to be shown. */
   frame(camera: CameraController, now: number): boolean
   owed(): boolean
   /** Ends what is owed where the view is (a press, as a touch on the trackpad stops its momentum). */
@@ -160,7 +161,7 @@ export function installWheel(root: HTMLElement, options: WheelAdapterOptions): (
       options.camera.zoomTo(options.camera.camera.z * (1 - direction * turn), anchor)
     } else {
       const pacer = options.paged && mode === 'pixel' ? options.pacer?.() : null
-      if (pacer) pacer.wheel(options.camera, event.deltaY)
+      if (pacer) pacer.wheel(options.camera, event.deltaY, event.timeStamp)
       else options.camera.panWheel({ deltaX: options.paged ? 0 : event.deltaX, deltaY: event.deltaY, deltaMode: mode, shift: !options.paged && event.shiftKey })
     }
     event.preventDefault(); event.stopPropagation(); options.changed()

@@ -17,6 +17,8 @@ export { renderTokenKey, createTileGrid, intersectingTiles, makeTileKey, tileKey
     previewLevelScale, wholePageTile } from './tiles/geometry';
 export { tilePrefetchRegion } from './tiles/demand';
 export { pageStack, pageAt } from './pageStack';
+export { WheelResample } from './wheelResample';
+export type { WheelStep } from './wheelResample';
 export { pagePresentation, cameraForPagedPosition, pagedPosition, pageInView, fitWidthZ, pagedConstraint } from './camera';
 export type { PagePresentation, PagedPosition, ViewportInsets, ZoomLimits, CameraConstraint } from './camera';
 export { projectPage } from './compositorProjection';

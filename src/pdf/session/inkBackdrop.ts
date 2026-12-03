@@ -1,4 +1,4 @@
-import { fitWidthZ, pageAt, pageInView, pageStack } from '../../platform/render';
+import { fitWidthZ, pageAt, pageInView, pageStack, WheelResample } from '../../platform/render';
 import type { CameraController } from '../../platform/render/camera';
 import type { Camera, Rect, RenderToken, ViewState } from '../../platform/render';
 import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capture';
@@ -195,9 +195,11 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, NO_INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: pace.owed() };
+            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: pace.owed() + wheelInput.pendingY() / view.camera.z };
     } });
-    // The board's wheel over the PDF is paced as Original's is (`wheelPace.ts`), by the pictures this backdrop has.
+    // The board's wheel over the PDF is resampled to frame time and paced as Original's is (`platform/render/wheelResample.ts`,
+    // `wheelPace.ts`), by the pictures this backdrop has.
+    const wheelInput = new WheelResample();
     const pace = new WheelPace({ stack: () => stack,
         pictured: () => layer.current()?.picturedPages(presentedOn !== 'canvas2d') ?? null });
     const paceView = (camera: CameraController): WheelPaceView => {
@@ -205,20 +207,24 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         return { height: camera.viewport.height / z, zoom: z, minY: bounds.minY, maxY: bounds.maxY };
     };
     const wheelPace = {
-        wheel(camera: CameraController, deltaY: number) {
-            const current = camera.camera, y = pace.wheel(current.y, deltaY / current.z, paceView(camera));
-            if (y !== current.y) camera.setCamera({ ...current, y });
-        },
+        wheel(_camera: CameraController, deltaY: number, timeStamp: number) { wheelInput.push(timeStamp, 0, deltaY); },
         frame(camera: CameraController, now: number) {
-            if (!pace.owed()) return false;
-            const current = camera.camera;
-            const y = isCurrent() && lease.visible && options.isVisible() ? pace.frame(current.y, paceView(camera), now) : null;
-            if (y === null) { pace.reset(); return false; }
-            if (y !== current.y) camera.setCamera({ ...current, y });
-            return pace.owed() !== 0;
+            if (!wheelInput.pending() && !pace.owed()) return false;
+            if (!isCurrent() || !lease.visible || !options.isVisible()) { wheelInput.reset(); pace.reset(); return false; }
+            const step = wheelInput.take(now);
+            if (step) {
+                const current = camera.camera, y = pace.wheel(current.y, step.dy / current.z, paceView(camera));
+                if (y !== current.y) camera.setCamera({ ...current, y });
+            }
+            if (pace.owed()) {
+                const current = camera.camera, y = pace.frame(current.y, paceView(camera), now);
+                if (y === null) pace.reset();
+                else if (y !== current.y) camera.setCamera({ ...current, y });
+            }
+            return wheelInput.pending() || pace.owed() !== 0;
         },
-        owed: () => pace.owed() !== 0,
-        stop: () => pace.reset(),
+        owed: () => wheelInput.pending() || pace.owed() !== 0,
+        stop: () => { wheelInput.reset(); pace.reset(); },
     };
     let unsubscribeTransition: (() => void) | undefined;
     const observeTransition = () => {

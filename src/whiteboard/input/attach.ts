@@ -34,7 +34,8 @@ const TOUCH_EDGE_GUARD_PX = 10
 export type Detach = () => void
 export interface BoardWetLayer {
   attach(handover: WetInkHandover): Detach
-  onInputFrame(callback: () => void): Detach
+  /** `callback` runs once per frame before the frame's view is taken, with the frame's time (rAF's clock, as `event.timeStamp`). */
+  onInputFrame(callback: (timestamp: number) => void): Detach
   onRealPresented?(callback: (sample: PresentedWetSample) => void): Detach
   invalidate(): void
 }
@@ -52,6 +53,8 @@ export interface BoardInputView {
   readonly visible: () => boolean
   readonly paged: boolean
   readonly wheelPace?: () => WheelPacer | null
+  /** Asks the scheduler for a frame of this view, changing nothing it draws. */
+  readonly requestFrame?: () => void
 }
 export interface BoardInputServices {
   readonly tools: ToolState
@@ -527,10 +530,10 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
   // A paced wheel scroll (a PDF in Annotate) pays what it owes once per input frame, as pages land.
   // A press ends it where the view is, as a touch on the trackpad stops its momentum: paid on, the catch-up moved the board under
   // the new gesture and cancelled a marquee or a drag at every frame.
-  const stopPaceFrames = view.wheelPace ? view.wet.onInputFrame(() => {
+  const stopPaceFrames = view.wheelPace ? view.wet.onInputFrame(timestamp => {
     const pacer = view.wheelPace?.()
     if (!current() || !pacer?.owed()) return
-    pacer.frame(view.camera, performance.now())
+    pacer.frame(view.camera, timestamp)
     cancelForCamera()
     services.cameraChanged()
   }) : null
@@ -543,6 +546,9 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     changed: () => {
       cancelForCamera()
       services.cameraChanged()
+      // A paced wheel event only records its motion and the frame shows it (`onInputFrame` above), so the event asks for that
+      // frame itself: it no longer changes the camera, whose change asked for it before.
+      if (view.wheelPace?.()?.owed()) view.requestFrame?.()
     },
   })
   let keyboardStart: ToolStateSnapshot | null = null

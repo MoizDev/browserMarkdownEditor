@@ -6,7 +6,7 @@ import PdfTiledRotateControls from './PdfTiledRotateControls';
 import PdfScrollbar, { type PdfScrollbarHandle, type PdfScrollPort } from './PdfScrollbar';
 import PdfCapabilitiesNotice from './PdfCapabilitiesNotice';
 import { assertPdfCaptureAllowed, assertPdfCopyAllowed, assertPdfRenderAllowed, PDF_ENCRYPTED_READ_ONLY, tiledPdfCapabilities } from '../utils/pdfCapabilities';
-import { cameraForPagedPosition, fitWidthZ, pageAt, pageInView, pagePresentation, pageStack, pagedConstraint, pagedPosition } from '../platform/render';
+import { cameraForPagedPosition, fitWidthZ, pageAt, pageInView, pagePresentation, pageStack, pagedConstraint, pagedPosition, WheelResample } from '../platform/render';
 import type { PageStack } from '../platform/render';
 import type { Camera, PlatformPaneOptions, Rect, Viewport, ViewState } from '../platform/render';
 import type { PlatformPresentation } from '../platform/render/attachPlatformPane.types';
@@ -260,7 +260,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         return value ? value.text + (value.incomplete ? '…' : '') : '';
     }, []);
     const revealMotion = useRef<{ from: Camera; to: Camera; start: number; revision: number; correction?: { page: number; box: Readonly<Rect> } } | null>(null);
-    // The wheel's scroll, paced by the pages that have a picture (`wheelPace.ts`), and when its last event came.
+    // The wheel's scroll, resampled to frame time (`platform/render/wheelResample.ts`), paced by the pages that have a picture
+    // (`wheelPace.ts`), and when its last event came.
+    const [wheelInput] = useState(() => new WheelResample());
     const wheelPace = useRef<WheelPace | null>(null);
     const wheelAt = useRef(Number.NEGATIVE_INFINITY);
 
@@ -650,9 +652,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             pageVariant: index => pdf.emphasis.variant(index).variant, fontEpoch: profile.current.fontEpoch, geometryDigest,
             viewport: { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: wheelPace.current?.owed() ?? 0 }),
+            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: (wheelPace.current?.owed() ?? 0) + wheelInput.pendingY() / view.camera.z }),
         });
-    }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration]);
+    }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration, wheelInput]);
     useEffect(() => {
         wheelPace.current = new WheelPace({ stack: () => stack,
             pictured: () => pageLayer.current()?.picturedPages(presentedBackend.current !== 'canvas2d') ?? null });
@@ -724,6 +726,17 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         revision: () => String(pageLayer.current()?.revision() ?? 0),
         consumeInput: now => {
             const pace = wheelPace.current;
+            if (wheelInput.pending()) {
+                // This frame's share of the wheel's motion (`wheelResample.ts`), then paced: the resampler says when the motion is
+                // shown, the pacer how far the view may go with it.
+                const step = active.current.isVisible && !turning() ? wheelInput.take(now) : (wheelInput.reset(), null);
+                if (step) {
+                    const old = camera.current;
+                    const y = pace ? pace.wheel(old.y, step.dy / old.z, paceView()) : old.y + step.dy / old.z;
+                    camera.current = clamp({ ...old, x: old.x + step.dx / old.z, y }); persist();
+                }
+                if (wheelInput.pending() || pace?.owed()) paneRef.current?.current?.invalidate('pdf-wheel');
+            }
             if (pace?.owed()) {
                 const y = active.current.isVisible && !turning() ? pace.frame(camera.current.y, paceView(), now) : null;
                 if (y === null) pace.reset();
@@ -756,13 +769,14 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 // The reveal's last step is this frame's: framed at rest, the found page sharpens without the stop window.
                 if (!revealMotion.current) paneRef.current?.current?.settleMotion();
             }
-        }, isInteracting: () => revealMotion.current !== null || scrollDragging.current || !!wheelPace.current?.owed() ||
+        }, isInteracting: () => revealMotion.current !== null || scrollDragging.current || !!wheelPace.current?.owed() || wheelInput.pending() ||
             performance.now() - wheelAt.current < WHEEL_MOTION_MS,
         setInputEnabled: () => {},
         cancelViewWork: () => {
-            // A hidden pane lets go of a paced wheel scroll: no frame pays it while hidden, so the pane said "interacting" for as long
-            // as it stayed hidden (the governor's quality recovery waits for no gesture) and scrolled on by itself once shown again.
-            wheelPace.current?.reset();
+            // A hidden pane lets go of a paced wheel scroll, and of wheel motion not shown yet: no frame pays it while hidden, so the
+            // pane said "interacting" for as long as it stayed hidden (the governor's quality recovery waits for no gesture) and
+            // scrolled on by itself once shown again.
+            wheelInput.reset(); wheelPace.current?.reset();
             if (sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }
             for (const task of linkTasks.current.values()) task.abort();
             linkTasks.current.clear();
@@ -825,7 +839,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         onNotice: (message, cause) => reportRenderNotice(message === 'memory-pressure' || message === 'cpu-floor-denied' ? MEMORY_NOTICES[message]
             : message === 'cpu-pinned' ? 'PDF rendering is using a compatible mode.' : gpuUnavailableText(cause)),
         onNoticeCleared: (message, cause) => clearRenderNotice(message === 'gpu-unavailable' ? gpuUnavailableText(cause) : MEMORY_NOTICES[message]),
-    }), [lease, mirror, capturer, mirrorView, pageLayer, session, stack, onFindView, pageWork, filePath, persist, correctReveal, clamp, turning, paceView, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice]);
+    }), [lease, mirror, capturer, mirrorView, pageLayer, session, stack, onFindView, pageWork, filePath, persist, correctReveal, clamp, turning, paceView, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice, wheelInput]);
     const platformPane = usePlatformPane<PdfMirrorPixels>({ host, isVisible, isFocused, vaultEpoch: session.token.vaultEpoch,
         documentId: session.token.documentId, layers, services });
     paneRef.current = platformPane;
@@ -873,10 +887,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             } else {
                 recordPdfNavigation(filePath, 'user-scroll');
                 wheelAt.current = performance.now();
-                const pace = wheelPace.current;
-                updateCamera({ ...old, x: old.x + event.deltaX / old.z,
-                    y: pace ? pace.wheel(old.y, event.deltaY / old.z, paceView()) : old.y + event.deltaY / old.z });
-                if (pace?.owed()) platformPane.current?.invalidate('pdf-wheel-pace');
+                // Moved in the frame (`consumeInput`), by the share of the wheel's motion that frame's time reaches.
+                wheelInput.push(event.timeStamp, event.deltaX, event.deltaY);
+                platformPane.current?.invalidate('pdf-wheel');
             }
         };
         const keydown = (event: KeyboardEvent) => {
@@ -961,7 +974,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         wheelTarget.addEventListener('wheel', wheel, { passive: false });
         // A press ends a paced scroll where the view is, as a touch on the trackpad stops its momentum: paid on, the catch-up
         // moved the page under a selection being made.
-        const pressEndsPace = () => wheelPace.current?.reset();
+        const pressEndsPace = () => { wheelInput.reset(); wheelPace.current?.reset(); };
         wheelTarget.addEventListener('pointerdown', pressEndsPace, true);
         host.addEventListener('keydown', keydown); host.addEventListener('keyup', keyup); host.addEventListener('focusout', forgetKeys);
         if (capabilities.copy !== true) {
@@ -976,7 +989,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             host.removeEventListener('pointerdown', pointerDown); host.removeEventListener('pointermove', pointerMove);
             host.removeEventListener('pointerup', pointerEnd); host.removeEventListener('pointercancel', pointerEnd);
         };
-    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, livePage, zoomPercent, onNotice, onRotate, paceView, persist, platformPane, rotate, stack, updateCamera]);
+    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, livePage, zoomPercent, onNotice, onRotate, persist, platformPane, rotate, stack, updateCamera, wheelInput]);
 
     useEffect(() => {
         const renderPageWithInfo = async (pageNumber: number, maxSide: number) => {

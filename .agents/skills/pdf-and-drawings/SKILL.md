@@ -110,6 +110,15 @@ come back to either.
   tiles ahead. A preview the motion reaches soon is `urgent`: sent at priority 0/1, never the pool's preempted priority 2, and
   its CPU bytes asked as need, not prefetch. No sharp tile starts above `FULL_RES_MAX_VIEWPORTS_PER_S` (3). Measured on the
   820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview and is ~3x sharper.
+- **A wheel scroll moves in the frame, resampled to frame time** (`platform/render/wheelResample.ts` `WheelResample`, both views):
+  the event records its delta at its time; each frame shows the wheel's cumulative curve read at the frame's rAF time less a delivery
+  delay learned per swipe, interpolated between events and never read past the newest one (nothing is predicted). The delay starts as
+  the first event's age (it moves the view in the frame it reaches), grows when an event turns up too late for a frame (by at most
+  1.25 frames) and relaxes after 1 s with no such event; under a pixel left is shown at once. Event times are the stamps steadied to the
+  stream's own interval: raw, a busy machine's ±3 ms stamp jitter turned even one-a-frame delivery into uneven steps. Why: events made
+  16.7 ms apart reach the page rAF-aligned, and where their arrival straddles a frame boundary a frame gets two and the next none
+  (596 / 0 px at a steady ~300 on canvas2d, 11 % of a swipe's events; a 120 Hz screen fed 60 Hz events beats the same way). It costs
+  at most a frame at a swipe's end, only where delivery was late. Then:
 - **A wheel scroll is paced by the pictures** (`wheelPace.ts` `WheelPace`; Original's `PdfTiledView` wheel and Annotate's board
   wheel through the backdrop's `WheelPacer`, `attach.ts`): it carries the view only as far as at least a third of a viewport of
   some page with a picture (`picturedPages`, failed pages count) stays in view, slowing as it nears that edge rather than stopping

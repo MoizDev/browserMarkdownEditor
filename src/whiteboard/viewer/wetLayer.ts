@@ -54,7 +54,7 @@ export interface BoardWetOptions {
 }
 export interface BoardWetRenderer extends BoardWetLayer {
     readonly layers: Readonly<{ underlay: PlatformLayerDefinition; content: PlatformLayerDefinition }>;
-    consumeInput(): void;
+    consumeInput(timestamp: number): void;
     liveNodeIds(): ReadonlySet<string>;
     drawsLive(nodeId: string, band: WetBand, view: ViewState, canvas: boolean): boolean;
     presented(revision: number, token: RenderToken, frame?: PaintSource): void;
@@ -188,7 +188,7 @@ export function createBoardWetLayer(options: BoardWetOptions): BoardWetRenderer 
     let handover: WetInkHandover | null = null, disposed = false, generation = 0, dirty = false, denied = false;
     let liveIds: ReadonlySet<string> = EMPTY_LIVE_IDS;
     let owner: LayerHost | null = null, work: Work | null = null, reserved = 0, lastPrepareFrame: number | null = null;
-    const hosts = new Set<LayerHost>(), prepared = new Map<number, Prepared>(), callbacks = new Set<() => void>();
+    const hosts = new Set<LayerHost>(), prepared = new Map<number, Prepared>(), callbacks = new Set<(timestamp: number) => void>();
     let publicationVersion = 0;
     let inkRoutes: InkRoutes | null = null;
     const runs = new Map<number, WetRunSlot>();
@@ -748,7 +748,7 @@ export function createBoardWetLayer(options: BoardWetOptions): BoardWetRenderer 
         attach(value) { if (disposed) throw new Error('Wet layer disposed'); handover = value; value.onPublish(invalidate); invalidate(); return () => { if (handover === value) { value.onPublish(null); handover = null; clear(); invalidate(); } }; },
         onInputFrame(callback) { callbacks.add(callback); return () => { callbacks.delete(callback); }; },
         invalidate,
-        consumeInput() { if (disposed || !options.current()) return; for (const callback of callbacks) callback(); },
+        consumeInput(timestamp) { if (disposed || !options.current()) return; for (const callback of callbacks) callback(timestamp); },
         drawsLive(nodeId, band, view, canvas) {
             if (disposed || !options.current()) return false;
             const snapshot = (handover?.pendingSnapshots() ?? []).find(item => item.identity.nodeId === nodeId);

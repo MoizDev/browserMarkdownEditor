@@ -131,7 +131,7 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
         const services = options.services(surface, overlay, wet, { mappings, sampleToSurface, clientToSurface, schedule });
         const view: BoardInputView = {
             surface, camera: options.camera, wet, token: inputToken, mappings, a11y: options.a11y, paged: options.paged,
-            ...(options.wheelPace ? { wheelPace: options.wheelPace } : {}),
+            ...(options.wheelPace ? { wheelPace: options.wheelPace } : {}), requestFrame: options.invalidate,
             visible: () => enabled && current(), current: value => value.vaultEpoch === inputToken.vaultEpoch && value.tabId === inputToken.tabId
                 && value.sessionGeneration === inputToken.sessionGeneration && value.viewGeneration === inputToken.viewGeneration && current(),
             bindFlush(callback) { flush = callback; return () => { if (flush === callback) flush = null; }; },
@@ -192,9 +192,9 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
             return () => { attachmentListeners.delete(listener); };
         },
         layers: wet.layers,
-        consumeInput(_timestamp: number) {
+        consumeInput(timestamp: number) {
             if (!current() || !enabled) { stopAttachment(); dropScheduled(); return; }
-            safe(connect); safe(() => wet.consumeInput());
+            safe(connect); safe(() => wet.consumeInput(timestamp));
             const ready = [...scheduled.keys()]; scheduled.clear();
             for (const callback of ready) safe(callback);
         },

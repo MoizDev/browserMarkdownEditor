@@ -93,10 +93,16 @@ export class WheelPace {
     /** A vertical wheel scroll of `delta` world units from the top `from`: the top to show now. What it cannot show yet is owed. */
     wheel(from: number, delta: number, view: WheelPaceView): number {
         this.adopt(from, view);
+        // A wheel turned the other way ends what is owed where the view is, as a finger landing on the trackpad stops its momentum
+        // (which no event tells a page): paid on, the view went on the old way under a swipe back, by as much as it trailed.
+        if (delta && this.debt && Math.sign(delta) !== Math.sign(this.debt)) this.reset();
         const goal = Math.max(view.minY, Math.min(view.maxY, from + this.debt + delta));
-        this.wheeled += Math.abs(delta);
         // Nothing owed and pictures all the way, with room to spare: the view follows the wheel exactly, as an unpaced one does.
         if (!this.debt && this.clear(from, goal, Math.abs(delta), view)) { this.step = Math.abs(goal - from); return this.show(goal); }
+        // Only what the view owes counts as the wheel's own step at the next frame: counted always, every step the view had followed
+        // exactly summed into it (a whole reading session's), and the first owed frame took that sum as its stride, so it never
+        // found its cushion (eased a quarter of its step where it could have followed the wheel) and lifted its speed limit.
+        this.wheeled += Math.abs(delta);
         this.debt = goal - from;
         // An owed scroll moves on the next frame (`frame`), once per frame however many wheel events arrived meanwhile.
         return this.show(from);

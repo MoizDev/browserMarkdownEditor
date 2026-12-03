@@ -116,9 +116,10 @@ come back to either.
   dead; the rest is OWED and paid per frame as pages land (at most a viewport a frame beyond the wheel's own step; after 250 ms
   with nothing landing it moves on anyway). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
   follows the wheel exactly (followed right to the edge, it held a frame and jumped two: jitter p95 16 on four renderers). Keys, the scrollbar, links,
-  find and zoom are never paced, and any camera move it did not make ends the debt, as does a press (a touch stops momentum),
-  and so does the pane's `cancelViewWork` (hidden: unpaid, it said interacting while hidden, which holds the governor's recovery,
-  and scrolled 17-19 pages by itself once shown). Why: a hard flick asks ~120 pages/s and one
+  find and zoom are never paced, and any camera move it did not make ends the debt, as do a press and a wheel turned the other way
+  (a finger on the trackpad stops momentum, and no event says so: paid on, a swipe back went on the old way by what the view
+  trailed), and so does the pane's `cancelViewWork` (hidden: unpaid, it said interacting while hidden, which holds the governor's
+  recovery, and scrolled 17-19 pages by itself once shown). Only owed wheel steps count as the wheel's own step at the next frame. Why: a hard flick asks ~120 pages/s and one
   renderer draws 35-40 previews/s; moved anyway, the view crossed white pages one stride a frame, which the screen shows as a
   freeze then a 5-10-page teleport (Chrome's viewer trails its flick by up to 15 pages instead). The owed scroll is motion for the
   plan (`owedScroll`): previews as far ahead as the debt, in order, no "leaves before it lands" skip, no sharp tiles; and a wheel

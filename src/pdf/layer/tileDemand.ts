@@ -20,6 +20,9 @@ export interface PdfTileRequest {
     /** Sent at the pool's wanted priority (0/1) even when off screen: a preview the motion reaches soon is the only thing that will
      * cover its page. Prefetch priority 2 is preempted and backed off by the pool. */
     readonly urgent: boolean;
+    /** At rest: the preview of the page next to the view on either side, which the first frame of a scroll draws; part of the
+     * view's working set. */
+    readonly adjacent?: boolean;
     readonly distance: number;
 }
 
@@ -131,7 +134,9 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     // Previews along the camera's path.
     const ahead = Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS,
         Math.max(viewport.height * PREVIEW_AHEAD_REST_VIEWPORTS, speed * PREVIEW_LOOKAHEAD_S));
-    const behind = viewport.height * PREVIEW_BEHIND_VIEWPORTS;
+    // At rest the next motion's direction is unknown: the last one's (sticky) said up after a page jump up, and the page below,
+    // where the swipe went, had no picture at its first frame. Both sides are looked ahead of.
+    const behind = viewport.height * (input.moving ? PREVIEW_BEHIND_VIEWPORTS : PREVIEW_AHEAD_REST_VIEWPORTS);
     const urgent = Math.max(viewport.height * PREVIEW_URGENT_MIN_VIEWPORTS, speed * PREVIEW_URGENT_S);
     const top = down ? viewport.y - behind : viewport.y - ahead;
     const bottom = down ? viewport.y + viewport.height + ahead : viewport.y + viewport.height + behind;
@@ -150,6 +155,7 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     previewPages.sort((a, b) => a.gap - b.gap || a.index - b.index);
     const previewRank = (priority: TileDemandClass, gap: number): PdfRequestRank =>
         priority === 'visible-hole' ? 0 : priority === 'prefetch' && gap <= urgent ? 1 : 3;
+    let adjacentBelow = false, adjacentAbove = false;
     for (const { index, gap } of previewPages.slice(0, PREVIEW_MAX_PAGES)) {
         const rect = stack.rects[index];
         const low = lowCoveragePlan(rect.width, rect.height, input.fitWidthZoom, input.nominalDpr);
@@ -165,8 +171,12 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
         const key: TileKey = Object.freeze({ ...contentOf(index), rasterScaleToken: `${previewScale.token}:page`, ...tile.interior });
         const priority = classOf(index, rect);
         const rank = previewRank(priority, gap);
+        const below = rect.y >= viewport.y + viewport.height, above = rect.y + rect.height <= viewport.y;
+        const adjacent = !input.moving && priority === 'prefetch' && (below && !adjacentBelow || above && !adjacentAbove);
+        if (adjacent && below) adjacentBelow = true;
+        if (adjacent && above) adjacentAbove = true;
         requests.push({ key, text: tileKeyString(key), page: index, tile, scale: previewScale, level: 'low', priority, rank,
-            urgent: rank <= 1, distance: gap });
+            urgent: rank <= 1, adjacent, distance: gap });
     }
 
     // Sharp tiles: on screen and a little ahead, unless the view moves too fast for them to be seen.

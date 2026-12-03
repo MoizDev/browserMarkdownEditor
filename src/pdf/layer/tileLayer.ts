@@ -19,6 +19,10 @@ import { isCancellation } from '../../platform/workers/envelope';
  * every returned bitmap transfers to this layer, including cancelled replies. */
 export interface PdfTileProducer {
     render(request: PdfTileRequest, signal: AbortSignal): Promise<ImageBitmap>;
+    /** The request, still in flight, is now wanted (its page is on screen or the motion reaches it soon): send it at the
+     * wanted priority if it went at prefetch's. Required, so a wrapper cannot drop it: one that forwarded only `render` left every
+     * promotion short of the pool. */
+    promote(request: PdfTileRequest): void;
 }
 
 export interface PdfLayerMirror {
@@ -46,6 +50,8 @@ interface Entry {
     bitmap?: ImageBitmap;
     texture?: PooledTexture;
     drawnFrame?: number;
+    /** Sent at the pool's wanted priority (0/1), at its ask or since a later plan promoted it. */
+    wanted?: boolean;
     auditDrawnAt?: number;
     auditUniform?: boolean;
     solid?: Uint8Array;
@@ -346,10 +352,12 @@ export class PdfTileLayer implements Layer {
             // landed but is not yet on this device: the plan leaves out a page the view leaves sooner than a preview lands, which is
             // where a preview asked a moment earlier does land, and dropped there unuploaded ('fallback:raster-unused') the page crossed
             // the screen as paper (flings50: page 102's preview landed 97 ms in and the view was 65-87% blank at 161-211 ms).
-            if (!this.desired.has(key) && entry.request.level === 'low' && (!entry.settled || device && entry.bitmap && entry.texture?.device !== device) &&
-                this.stillAhead(entry.request.page, input)) {
+            // So is one already resident: the plan also leaves out a page it expects the view to leave before a preview could land,
+            // by a latency that queueing inflates on one worker (~0.3 s), and a preview that had landed for it was taken back as
+            // unwanted room just before its page came on screen (1-worker profile: pages 104 and 105 landed, never drawn, blank).
+            if (!this.desired.has(key) && entry.request.level === 'low' && this.stillAhead(entry.request.page, input)) {
                 this.desired.add(key);
-                if (entry.settled) (landed ??= []).push(entry);
+                if (entry.settled && device && entry.bitmap && entry.texture?.device !== device) (landed ??= []).push(entry);
                 continue;
             }
             if (!entry.settled && !this.desired.has(key)) this.remove(key, entry);
@@ -412,6 +420,14 @@ export class PdfTileLayer implements Layer {
             if (existing) {
                 if (device && existing.texture?.device === device) auditCount('pdf-page', 'cache-hit');
                 existing.used = ++this.sequence;
+                // A request asked as prefetch (priority 2) that the plan now wants (its page is on screen or the motion reaches it
+                // soon) goes at the wanted priority: left at 2, a job preempted by wanted work waits for its worker to be quiet,
+                // which a fling never is, and its page crossed the screen as paper.
+                if (!existing.settled && !existing.wanted && (request.priority !== 'prefetch' || request.urgent)) {
+                    existing.wanted = true;
+                    auditCount('pdf-page', 'promoted');
+                    this.producer.promote(request);
+                }
                 if (device && existing.bitmap && existing.texture?.device !== device && !this.failed.has(key) && !uploadsBlocked) {
                     const preview = existing.request.level === 'low' && previewGrants > 0;
                     if (!preview && budget.shouldYield()) { this.pendingFrame = true; uploadsBlocked = true; continue; }
@@ -428,7 +444,7 @@ export class PdfTileLayer implements Layer {
             if (holding && this.covered(request.page, rect(request), device)) { auditCount('pdf-page', zooming ? 'zoom-deferred' : 'zoom-deferred:gesture'); zoomHeld = true; continue; }
             if (budget.shouldYield()) { this.pendingFrame = true; break; }
             const bytes = request.tile.textureWidth * request.tile.textureHeight * 4;
-            const ahead = request.priority === 'prefetch' && !request.urgent ? { prefetch: true } : undefined;
+            const ahead = request.priority === 'prefetch' && !request.urgent && !request.adjacent ? { prefetch: true } : undefined;
             if (ahead && aheadRefused) continue;
             // A preview the motion reaches soon asks first as quiet need, after the layer's own idle tiles as prefetch: its refusal
             // is never memory pressure (asked as need, a canvas2d fling stepped the pane's quality down mid-swipe).
@@ -439,7 +455,8 @@ export class PdfTileLayer implements Layer {
                 lease = this.host.allocator.cpu.reserve(bytes, offscreenUrgent ? { prefetch: true } : ahead);
             }
             if (!lease) { if (ahead) aheadRefused = true; else if (!offscreenUrgent) this.awaitCpuCapacity(bytes); continue; }
-            const entry: Entry = { request, lease, controller: new AbortController(), asked: now, used: ++this.sequence };
+            const entry: Entry = { request, lease, controller: new AbortController(), asked: now, used: ++this.sequence,
+                wanted: request.priority !== 'prefetch' || request.urgent };
             this.entries.set(key, entry); running++;
             void Promise.resolve().then(() => this.producer.render(request, entry.controller.signal)).then(bitmap => {
                 this.slotFreed();
@@ -887,14 +904,38 @@ export class PdfTileLayer implements Layer {
         return !!entry.bitmap && !intersects(rect(entry.request), input.viewport) && entry.drawnFrame !== this.preparedFrame;
     }
 
-    private reclaimTile(): boolean {
+    /** Room for a texture the picture waits on, taken from what the view needs least and only as much as it needs: previews
+     * kept of pages passed (least recently used first), then sharp tiles no plan wants, then what the plan wants ahead, the
+     * farthest (and what lies behind the motion) first. Released whole, every off-view texture went, the landed previews of the
+     * next pages with them, and each was drawn again (1-worker profile, flings50: 19 previews twice, bursts of 10-29 at a time). */
+    private reclaimFor(device: GfxDevice, width: number, height: number, bytes: number): PooledTexture | null {
         const input = this.latestDemand;
-        if (!input) return false;
-        if (this.evictTiles(1, input) > 0) {
-            auditCount('pdf-page', 'tile-reclaim');
-            return true;
+        if (!input) return null;
+        const view = input.viewport, down = input.direction.y >= 0;
+        const victims: Array<{ key: string; entry: Entry; rank: number }> = [];
+        for (const [key, entry] of this.entries) {
+            const box = rect(entry.request);
+            if (!entry.texture || entry.drawnFrame === this.preparedFrame || intersects(box, view)) continue;
+            const desired = this.desired.has(key), preview = entry.request.level === 'low';
+            const behind = down ? box.y + box.height <= view.y : box.y >= view.y + view.height;
+            const gap = down ? (behind ? view.y - (box.y + box.height) : box.y - (view.y + view.height))
+                : (behind ? box.y - (view.y + view.height) : view.y - (box.y + box.height));
+            const tier = !desired && preview ? 0 : !desired ? 1 : behind ? 2 : preview ? 4 : 3;
+            victims.push({ key, entry, rank: tier * 1e12 + (tier === 0 ? -entry.used : -gap) });
         }
-        return this.releaseUnneededGpu(true) || this.releaseStandinLastResort();
+        victims.sort((a, b) => a.rank - b.rank);
+        let freed = 0;
+        for (const victim of victims) {
+            if (freed >= bytes) break;
+            freed += victim.entry.texture!.bytes;
+            auditCount('pdf-page', 'reclaim-for-view', 1, { bytes: victim.entry.texture!.bytes });
+            this.remove(victim.key, victim.entry);
+        }
+        if (!freed) return this.releaseStandinLastResort() ? createTileTexture(this.host.allocator.gpu, device, width, height) : null;
+        const pooled = this.texturePool.take(device, width, height);
+        if (pooled) return pooled;
+        this.texturePool.clear(false);
+        return createTileTexture(this.host.allocator.gpu, device, width, height);
     }
 
     private releaseUnneededGpu(keepPool = false): boolean {
@@ -1050,6 +1091,7 @@ export class PdfTileLayer implements Layer {
             seen.add(key);
             const bounds = rect(request);
             const bytes = request.tile.textureWidth * request.tile.textureHeight * 4;
+            if (request.adjacent) { mandatoryBytes += bytes; continue; }
             if (!intersects(bounds, viewport)) { prefetchBytes += bytes; continue; }
             mandatoryBytes += bytes;
             if (this.mirror) {
@@ -1210,7 +1252,7 @@ export class PdfTileLayer implements Layer {
             // A texture let go by an earlier tile of the same size is reused: every upload used to create a texture of its own.
             texture = this.texturePool.take(device, width, height);
             if (texture) auditCount('pdf-page', 'texture-reused');
-            else if (view && !intersects(rect(entry.request), view) && !urgent) {
+            else if (view && !intersects(rect(entry.request), view) && !urgent && !entry.request.adjacent) {
                 texture = createTileTexture(this.host.allocator.gpu, device, width, height, { prefetch: true });
                 // Previews kept from pages passed are the layer's own idle room: a page ahead outranks them. Refused while they
                 // held it, a 1-worker, 64 MB-pool fling had 95 preview uploads refused (0.72 blank area·s against 0.28).
@@ -1223,8 +1265,13 @@ export class PdfTileLayer implements Layer {
                     }
                 }
                 if (!texture) { auditCount('pdf-page', 'upload:prefetch-refused'); return 'capacity'; }
-            } else texture = createTileTexture(this.host.allocator.gpu, device, width, height);
-            if (!texture && this.reclaimTile()) texture = createTileTexture(this.host.allocator.gpu, device, width, height);
+            } else {
+                // Asked quietly first and then from the layer's own room: asked as need at once, a texture the layer could have made
+                // room for was the governor's pressure, which degraded the whole pane (128 MiB class, a 50-page fling: quality 0.8).
+                texture = createTileTexture(this.host.allocator.gpu, device, width, height, { quiet: true });
+                if (!texture) texture = this.reclaimFor(device, width, height, bytes);
+                if (!texture) texture = createTileTexture(this.host.allocator.gpu, device, width, height);
+            }
             for (let attempt = 0; !texture && attempt < STANDIN_RELEASES_PER_TILE && this.releaseStandinUnder(rect(entry.request)); attempt++) {
                 texture = createTileTexture(this.host.allocator.gpu, device, width, height);
             }

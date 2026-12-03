@@ -1,6 +1,6 @@
 import { renderTokenKey } from '../../platform/render';
 import type { Priority } from '../../platform/workers/envelope';
-import type { PageTileArgs, PageTileResult } from '../worker/protocol';
+import type { PageTileArgs, PageTileResult, TileVariant } from '../worker/protocol';
 import type { WithoutDocKey } from '../pool/types';
 import { getPdfFontEpoch, pdfVariantRevision } from '../fonts/profiles';
 import { markPdfTileArrived, markPdfTileUniform } from '../pool/arrivalWindow';
@@ -37,7 +37,20 @@ export const createPdfTileProducer: CreatePdfTileProducer = (options: PdfTilePro
     const { document } = options;
     const releaseTile = document.releaseTile.bind(document);
     const flights = new Map<string, Flight>();
+    const flightKey = (request: PdfTileRequest, variant: TileVariant) =>
+        JSON.stringify([request.text, variant, options.annotations, options.forms]);
     return {
+        // A preview asked as prefetch (priority 2) whose page the view now needs: preempted by wanted work, it went back only once
+        // its worker had been free of wanted work for 250 ms or more, which a fling never gives it, and its page crossed the screen
+        // as paper (1-worker profile, flings50: ~73% of the blank beyond Chrome's).
+        promote(request) {
+            if (document.closed || !options.isCurrent()) return;
+            const wanted = priority(request, options.isFocused());
+            const flight = flights.get(flightKey(request, options.variant(request)));
+            if (!flight || flight.settled || wanted >= flight.priority) return;
+            flight.priority = wanted;
+            document.reprioritise(flight.promise, wanted);
+        },
         render(request, signal) {
             if (signal.aborted) return Promise.reject(abortError(signal));
             if (document.closed || !options.isCurrent() || request.key.documentToken !== renderTokenKey(document.token) ||
@@ -46,7 +59,7 @@ export const createPdfTileProducer: CreatePdfTileProducer = (options: PdfTilePro
             const epoch = getPdfFontEpoch(document.docKey);
             if (pdfVariantRevision(variant.variant, epoch) !== request.key.contentRevision) return Promise.reject(new DOMException('Stale PDF tile profile', 'AbortError'));
             const requestedPriority = priority(request, options.isFocused());
-            const key = JSON.stringify([request.text, variant, options.annotations, options.forms]);
+            const key = flightKey(request, variant);
             let flight = flights.get(key);
             if (!flight) {
                 if (!Number.isSafeInteger(++nextRequest)) return Promise.reject(new RangeError('PDF tile request ids exhausted'));

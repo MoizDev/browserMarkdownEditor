@@ -173,7 +173,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const layer = pdfPageLayerDefinition({ producer: { render(request, signal) {
         assertPdfRenderAllowed(tiledPdfCapabilities(pdf.info));
         return document.producer.render(request, signal);
-    } }, isCurrent: () => isCurrent() && options.isVisible(), mirror: { store: mirror, view: view => lease.enabled ? null : mirrorView(view) }, bridge,
+    }, promote: request => document.producer.promote(request) }, isCurrent: () => isCurrent() && options.isVisible(), mirror: { store: mirror, view: view => lease.enabled ? null : mirrorView(view) }, bridge,
     onError: error => options.onError(error), demand(view) {
         latestView = view;
         lease.visible = options.isVisible(); lease.focused = options.isFocused(); lease.enabled = options.emphasisEnabled();

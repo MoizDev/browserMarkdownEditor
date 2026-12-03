@@ -113,7 +113,10 @@ come back to either.
 - **Issuing** (`tileLayer.ts` `prepare`): `RASTERS_IN_FLIGHT` (8) moving or not (3/4 left the layer full in ~90% of prepares);
   an in-flight preview whose page is on screen or still ahead is never cancelled by a window that flapped, and one that LANDED
   for such a page is uploaded first, never dropped unuploaded (left out of the plan as "leaving soon", it was thrown away as
-  `fallback:raster-unused` and its page crossed the screen as paper: 82% of the view blank at a swipe's start); a refused upload
+  `fallback:raster-unused` and its page crossed the screen as paper: 82% of the view blank at a swipe's start), and so is one
+  already RESIDENT for such a page while moving; an in-flight prefetch the plan now wants is PROMOTED to the wanted priority
+  (`PdfTileProducer.promote`, required so no wrapper drops it: preempted at priority 2, a job waits for its worker to be quiet,
+  which a fling never is; ~73% of one renderer's excess blank); a refused upload
   stops the frame's uploads, never its raster requests; previews get an upload grant (2 a frame) and visible sharp tiles the
   rest grant (`REST_EXACT_UPLOAD_BYTES`, 8 tiles) at rest or below 1 viewport/s. canvas2d gets the same through
   `host.imageReady(image, urgent)` (`rendering-platform`). While moving, a page shows ONE level: its preview until its visible
@@ -124,7 +127,11 @@ come back to either.
   `PREVIEW_KEEP_CPU_BYTES` (12 MiB, canvas2d: its whole CPU pool is ~70 MB), so a page seen this session comes back at once; previews are page visits for
   PDFium (~1.1 MB each until the document closes), so look-ahead stays short. They are the layer's own idle room: a preview AHEAD
   whose prefetch upload is refused releases kept ones first (a 64 MB pool refused 95 such uploads in one fling while 48 MiB of
-  pages passed stayed resident). At rest, sharp tiles no plan wants and more than
+  pages passed stayed resident). A texture the picture waits on asks quietly, then takes only the bytes it needs from the layer's
+  own room (`reclaimFor`: kept previews LRU, unplanned sharp tiles, then planned ones farthest first), and only then asks as need:
+  dropping every off-view texture at once threw away the landed previews of the next pages (one renderer, flings50: 19 drawn
+  twice). At rest the previews of BOTH neighbouring pages are in the working set (`adjacent`, asked as need): the next motion's
+  direction is unknown, and a swipe's first frame found its next page blank. At rest, sharp tiles no plan wants and more than
   a viewport from the view are dropped (`trimAtRest`; a fling left ~162 MB resident at rest).
 - A tile owns a GPU texture taken from the layer's pool (`texturePool.ts` `take`/`release`, at most 8 free, cleared at rest);
   its CPU bitmap lease is released once GPU-resident.

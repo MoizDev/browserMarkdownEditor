@@ -632,7 +632,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         // Retry must replace the layer's failed-tile set while retaining its mirror.
         void retryGeneration;
         return pdfPageLayerDefinition({
-        producer: { render: (request, signal) => { assertPdfRenderAllowed(capabilities); return pdf.producer.render(request, signal); } },
+        producer: { render: (request, signal) => { assertPdfRenderAllowed(capabilities); return pdf.producer.render(request, signal); },
+            promote: request => pdf.producer.promote(request) },
         isCurrent: () => session.isCurrent() && active.current.isVisible,
         mirror: { store: mirror, view: mirrorView }, bridge,
         onError: (_error, request) => { if (!request) reportRenderNotice('A PDF page could not be rendered. Retry the document.', true); },

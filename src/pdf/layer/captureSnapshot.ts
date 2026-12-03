@@ -8,7 +8,8 @@ import { pdfVariantRevision } from '../fonts/profiles';
 import { consumePdfTileArrival } from '../pool/arrivalWindow';
 
 export interface PdfCaptureLease {
-    readonly document: { readonly producer: PdfTileProducer };
+    // A capture asks each tile once, whole, and waits for it: nothing it asks is ever promoted.
+    readonly document: { readonly producer: Pick<PdfTileProducer, 'render'> };
     readonly signal: AbortSignal;
     release(): void;
 }

@@ -532,7 +532,7 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
   // the new gesture and cancelled a marquee or a drag at every frame.
   const stopPaceFrames = view.wheelPace ? view.wet.onInputFrame(timestamp => {
     const pacer = view.wheelPace?.()
-    if (!current() || !pacer?.owed()) return
+    if (!current() || !pacer?.live(timestamp)) return
     pacer.frame(view.camera, timestamp)
     cancelForCamera()
     services.cameraChanged()

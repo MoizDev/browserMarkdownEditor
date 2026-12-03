@@ -13,6 +13,13 @@
 // frame lacked and by at most a little over one frame, and relaxes again once no event has needed it for a while. Nothing is
 // predicted: the curve is never read past the newest event that has arrived, so a swipe's end stops where the wheel did, no later
 // than its last event plus that delay.
+//
+// The frame that lacked an event is the one that teaches the delay, so `take` must run in EVERY frame while the swipe is `live`,
+// not only while some motion is still to show: run only then, a frame that had shown all it had received did not run it, the next
+// arrival was compared with the frame before that, and a late event counted as late only once the steadied stamps happened to
+// leave some motion pending. A swipe fed fewer events than frames (a 120 Hz screen fed 60 Hz trackpad events; measured with events
+// at half the 60 Hz frame rate, five 12-page swipes through the 820-page textbook at DPR 1) began with 8-10 frames stepping 1142,
+// 0, 1071, 0, 1003, 0 px, its fastest, where every frame now steps evenly from the first (573, 569, 542 ...).
 
 /** How long a pause in the wheel's events starts a new swipe, ms: the next event then moves the view at once, never spread back
  *  over the pause (a mouse wheel's notches, a new swipe after a still one). Longer than any trackpad stream's gaps (16.7 ms). */
@@ -80,14 +87,21 @@ export class WheelResample {
         return total;
     }
 
-    /** Forgets what has not been shown (a press stopped the motion, the view went away). */
+    /** True while a swipe is live: some of its motion is not shown yet, or its last event is so recent that the next one would
+     *  continue it. Every frame while live calls `take` (see above). `now` is the frame's time. */
+    live(now: number): boolean { return this.samples.length > 0 || now - this.lastEvent <= STREAM_GAP_MS; }
+
+    /** Forgets what has not been shown (a press stopped the motion, the view went away): the next event starts a new swipe. */
     reset(): void {
         this.samples = []; this.shownX = 0; this.shownY = 0; this.clock = null; this.lastFrame = null;
+        this.lastEvent = Number.NEGATIVE_INFINITY; this.lastTime = null;
     }
 
     push(timeStamp: number, dx: number, dy: number): void {
         if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
-        const stamp = Number.isFinite(timeStamp) ? timeStamp : performance.now(), gap = stamp - this.lastEvent;
+        // No event was made after it was handled: a stamp from the future (another clock) would keep the swipe `live`, and the pane
+        // asking for frames, for as long as it stayed ahead.
+        const stamp = Number.isFinite(timeStamp) ? Math.min(timeStamp, performance.now()) : performance.now(), gap = stamp - this.lastEvent;
         this.lastEvent = Math.max(stamp, this.lastEvent);
         if (!(gap <= STREAM_GAP_MS) || this.lastTime === null) {
             this.lastTime = stamp;
@@ -112,8 +126,8 @@ export class WheelResample {
     take(now: number): WheelStep | null {
         const previous = this.lastFrame;
         this.lastFrame = now;
-        if (!this.samples.length) return null;
         if (previous !== null && now - previous > 4 && now - previous < 50) this.interval += (now - previous - this.interval) * 0.25;
+        if (!this.samples.length) return null;
         // The start of a swipe among the events this frame takes in: shown in this very frame, whatever the delay.
         let startAt: number | null = null;
         for (const sample of this.samples) {
@@ -130,11 +144,18 @@ export class WheelResample {
             if (previous !== null) this.needs.push({ at: now, delay: previous - (sample.t - sample.span) });
         }
         while (this.needs.length && now - this.needs[0].at > RELAX_AFTER_MS) this.needs.shift();
+        const cap = this.floor + MAX_EXTRA_INTERVALS * Math.max(this.interval, this.eventInterval);
         let need = this.floor;
         for (const entry of this.needs) need = Math.max(need, entry.delay);
-        need = Math.min(need, this.floor + MAX_EXTRA_INTERVALS * Math.max(this.interval, this.eventInterval));
+        need = Math.min(need, cap);
         if (need >= this.delay) this.delay = need;
         else if (startAt === null && previous !== null) this.delay = Math.max(need, this.delay - RELAX_RATE * (now - previous));
+        // The cap holds for the start's own age too: a swipe whose first events waited behind a busy main thread arrives as a burst,
+        // and with that wait as its delay the burst played back late and the rest of the swipe trailed by it, relaxing over seconds
+        // (measured: a 25-page flick begun behind a 150 ms task trailed the wheel by 4.0 pages 400 ms in and 0.8 at 900 ms, and
+        // arrived 60-65 ms after its last event; capped, 2.2 and 0.3 pages, arriving 45-46 ms after it).
+        // Capped, the burst is shown at once less a frame or so, as the unresampled view showed it.
+        this.delay = Math.min(this.delay, cap);
         const newest = this.samples[this.samples.length - 1].t, clock = this.clock ?? newest;
         let read = now - this.delay;
         if (startAt !== null) read = Math.max(read, startAt);

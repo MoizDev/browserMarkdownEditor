@@ -209,7 +209,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
     const wheelPace = {
         wheel(_camera: CameraController, deltaY: number, timeStamp: number) { wheelInput.push(timeStamp, 0, deltaY); },
         frame(camera: CameraController, now: number) {
-            if (!wheelInput.pending() && !pace.owed()) return false;
+            if (!wheelInput.live(now) && !pace.owed()) return false;
             if (!isCurrent() || !lease.visible || !options.isVisible()) { wheelInput.reset(); pace.reset(); return false; }
             const step = wheelInput.take(now);
             if (step) {
@@ -221,8 +221,9 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
                 if (y === null) pace.reset();
                 else if (y !== current.y) camera.setCamera({ ...current, y });
             }
-            return wheelInput.pending() || pace.owed() !== 0;
+            return wheelInput.live(now) || pace.owed() !== 0;
         },
+        live: (now: number) => wheelInput.live(now) || pace.owed() !== 0,
         owed: () => wheelInput.pending() || pace.owed() !== 0,
         stop: () => { wheelInput.reset(); pace.reset(); },
     };

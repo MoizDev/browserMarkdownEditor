@@ -128,7 +128,11 @@ come back to either.
   the event records its delta at its time; each frame shows the wheel's cumulative curve read at the frame's rAF time less a delivery
   delay learned per swipe, interpolated between events and never read past the newest one (nothing is predicted). The delay starts as
   the first event's age (it moves the view in the frame it reaches), grows when an event turns up too late for a frame (by at most
-  1.25 frames) and relaxes after 1 s with no such event; under a pixel left is shown at once. Event times are the stamps steadied to the
+  1.25 frames past the swipe's quickest delivery, a cap that binds the start's own age too: a swipe that began behind a busy main
+  thread shows its burst at once instead of trailing by the wait) and relaxes after 1 s with no such event; under a pixel left is
+  shown at once. `take` runs in EVERY frame while the swipe is `live` (motion not shown, or its last event under 50 ms old) and the
+  view asks for those frames: the frame that lacked an event is what teaches the delay, and run only while motion was pending it
+  missed the late events whenever a frame had shown all it had. Event times are the stamps steadied to the
   stream's own interval: raw, a busy machine's ±3 ms stamp jitter turned even one-a-frame delivery into uneven steps. Why: events made
   16.7 ms apart reach the page rAF-aligned, and where their arrival straddles a frame boundary a frame gets two and the next none
   (596 / 0 px at a steady ~300 on canvas2d, 11 % of a swipe's events; a 120 Hz screen fed 60 Hz events beats the same way). It costs

@@ -183,7 +183,7 @@ draws differently because a GPU exists.
   45, not 50: the stop is framed at the third vsync after the last change, not the fourth (~16 ms off every trackpad stop);
   never adaptive (a window from the input's cadence stopped a swipe 51 ms in). A wheel that resamples its motion to frame time
   (`wheelResample.ts`, the PDF views) moves the camera in `consumeInput(timestamp)`, whose timestamp is the frame's rAF time, on
-  `event.timeStamp`'s clock. Never read motion from input events: wheel deltas are spiky, keys set none, and the board's wheel
+  `event.timeStamp`'s clock, and invalidates for every frame while its swipe is `live`, never counting that as interacting. Never read motion from input events: wheel deltas are spiky, keys set none, and the board's wheel
   pan said nothing at all (Annotate froze 2.2 s per fling).
 - **An input that knows it ended says so** (`PlatformPane.settleMotion()` → `CameraController.settle(at)`): the frame after
   the camera's last change is at rest, instead of waiting out the stop window (65-67 ms after a release). Wired: a scrollbar

@@ -127,9 +127,13 @@ export class TouchArbiter {
 export interface WheelPacer {
   /** A vertical wheel scroll of `deltaY` surface pixels made at `timeStamp` (the event's): shown from the next frame on. */
   wheel(camera: CameraController, deltaY: number, timeStamp: number): void
-  /** Once per input frame, at the frame's time: shows this frame's share of the wheel's motion and pays what is owed; true while
-   *  something is still to be shown. */
+  /** Once per input frame while `live`, at the frame's time: shows this frame's share of the wheel's motion and pays what is owed;
+   *  true while it is still live. */
   frame(camera: CameraController, now: number): boolean
+  /** True while frames must keep coming: something is owed or not shown yet, or a swipe's events may still be arriving (a frame
+   *  that lacked one is how the resampling learns its delay: `platform/render/wheelResample.ts`). Not a gesture in progress. */
+  live(now: number): boolean
+  /** Something is owed or not shown yet: the view is still moving by the wheel. */
   owed(): boolean
   /** Ends what is owed where the view is (a press, as a touch on the trackpad stops its momentum). */
   stop(): void

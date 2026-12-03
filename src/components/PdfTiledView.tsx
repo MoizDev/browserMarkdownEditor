@@ -726,16 +726,16 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         revision: () => String(pageLayer.current()?.revision() ?? 0),
         consumeInput: now => {
             const pace = wheelPace.current;
-            if (wheelInput.pending()) {
+            if (wheelInput.live(now)) {
                 // This frame's share of the wheel's motion (`wheelResample.ts`), then paced: the resampler says when the motion is
-                // shown, the pacer how far the view may go with it.
+                // shown, the pacer how far the view may go with it. Every frame of a live swipe, even one with nothing to show.
                 const step = active.current.isVisible && !turning() ? wheelInput.take(now) : (wheelInput.reset(), null);
                 if (step) {
                     const old = camera.current;
                     const y = pace ? pace.wheel(old.y, step.dy / old.z, paceView()) : old.y + step.dy / old.z;
                     camera.current = clamp({ ...old, x: old.x + step.dx / old.z, y }); persist();
                 }
-                if (wheelInput.pending() || pace?.owed()) paneRef.current?.current?.invalidate('pdf-wheel');
+                if (wheelInput.live(now) || pace?.owed()) paneRef.current?.current?.invalidate('pdf-wheel');
             }
             if (pace?.owed()) {
                 const y = active.current.isVisible && !turning() ? pace.frame(camera.current.y, paceView(), now) : null;

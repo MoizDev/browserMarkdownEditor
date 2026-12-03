@@ -141,8 +141,10 @@ const PREVIEW_LATENCY_WEIGHT = 0.25, PREVIEW_LATENCY_MIN_S = 0.03, PREVIEW_LATEN
 // return to a page seen this session shows it at once, and a worker replaced meanwhile costs nothing to the picture.
 const PREVIEW_KEEP_GPU_BYTES = 48 * 1024 * 1024, PREVIEW_KEEP_CPU_BYTES = 12 * 1024 * 1024;
 const STANDIN_RELEASES_PER_TILE = 4;
-// Uploads granted to visible sharp tiles at rest (or slow), above the frame's allowance: 30 tiles at ~1 a frame took ~500 ms.
-const REST_EXACT_UPLOAD_BYTES = 8 * TILE_EDGE * TILE_EDGE * 4;
+// Uploads granted to visible sharp tiles at rest (or slow), above the frame's allowance: 30 tiles at ~1 a frame took ~500 ms. At
+// rest 24 a frame, where at 8 tiles that had landed waited a frame more (a sweep sharp 100 → 86 ms after the stop; prepare stayed
+// ≤ 2.9 ms a frame with 17 uploads in one); still moving (the slow end of a swipe), 8, so no frame of the motion carries more.
+const REST_EXACT_UPLOAD_BYTES = 24 * TILE_EDGE * TILE_EDGE * 4, SLOW_EXACT_UPLOAD_BYTES = 8 * TILE_EDGE * TILE_EDGE * 4;
 
 function drawableOn(entry: Entry, device: GfxDevice | null): boolean {
     return device ? entry.texture?.device === device || !!entry.bitmap : !!entry.bitmap;
@@ -382,7 +384,7 @@ export class PdfTileLayer implements Layer {
         if (!input.moving && !holding) this.trimAtRest(input, device);
         this.trimPreviews(input, device);
         if (device) {
-            this.restGrant = settling ? REST_EXACT_UPLOAD_BYTES : 0;
+            this.restGrant = !settling ? 0 : input.moving ? SLOW_EXACT_UPLOAD_BYTES : REST_EXACT_UPLOAD_BYTES;
             for (const request of planned.requests) {
                 if (request.level !== 'exact' || request.priority === 'prefetch') continue;
                 const landed = this.entries.get(request.text);
@@ -1260,7 +1262,7 @@ export class PdfTileLayer implements Layer {
             this.onError(new RangeError('PDF tile is larger than a tile texture'), entry.request);
             return 'done';
         }
-        const granted = budget.upload.remainingBytes < bytes && this.restGrant >= bytes;
+        let granted = budget.upload.remainingBytes < bytes && this.restGrant >= bytes;
         if (budget.upload.remainingBytes < bytes && !granted) { this.pendingFrame = true; return 'budget'; }
         const again = !!entry.texture;
         this.dropTexture(entry);
@@ -1299,8 +1301,15 @@ export class PdfTileLayer implements Layer {
         }
         if (!texture) { this.awaitGpuCapacity(bytes); return 'capacity'; }
         if (this.entries.get(key) !== entry || !entry.bitmap) { this.texturePool.release(texture); return 'done'; }
+        // A claim the frame refuses for room (the progress upload taken, an optional layer's share) falls back to the grant, which
+        // is above the frame's allowance; one refused for time never does, or a moving frame would upload past its deadline.
+        if (!granted && !budget.claimUpload(bytes)) {
+            if (this.restGrant < bytes || budget.shouldYield() || performance.now() >= budget.upload.deadline) {
+                this.texturePool.release(texture); this.pendingFrame = true; return 'budget';
+            }
+            granted = true;
+        }
         if (granted) { this.restGrant -= bytes; auditCount('pdf-page', 'upload:rest-grant'); }
-        else if (!budget.claimUpload(bytes)) { this.texturePool.release(texture); this.pendingFrame = true; return 'budget'; }
         try {
             device.writeTexture(texture.handle, { x: 0, y: 0, width, height }, solid
                 ? { source: solid, rowBytes: 4, premultiplied: true, colorSpace: 'srgb', origin: 'top-left' }

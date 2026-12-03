@@ -132,8 +132,10 @@ come back to either.
   (`PdfTileProducer.promote`, required so no wrapper drops it: preempted at priority 2, a job waits for its worker to be quiet,
   which a fling never is; ~73% of one renderer's excess blank); a refused upload
   stops the frame's uploads, never its raster requests; previews get an upload grant (2 a frame) and visible sharp tiles the
-  rest grant (`REST_EXACT_UPLOAD_BYTES`, 8 tiles) at rest or below 1 viewport/s. canvas2d gets the same through
-  `host.imageReady(image, urgent)` (`rendering-platform`). While moving, a page shows ONE level: its preview until its visible
+  rest grant (`REST_EXACT_UPLOAD_BYTES`: 24 tiles at rest, 8 below 1 viewport/s, so no frame of a motion carries more), which
+  also covers a tile whose claim the frame refused for room, never for time (`budget.upload.remainingBytes` is live: it counts
+  what the device reported, a grant's uploads too). canvas2d gets the same through `host.imageReady(image, urgent)` (24 tiles
+  at rest, 8 moving, `rendering-platform`). While moving, a page shows ONE level: its preview until its visible
   sharp tiles are all in (no sharp/soft checkerboard); canvas2d draws the admitted ones BENEATH the opaque preview meanwhile,
   because it makes an image resident only by drawing it (hidden, the same 8 were admitted every frame and none stuck: sharp 134 ms
   after a fling's stop against WebGL2's 0). A view is sharp once every visible exact tile is drawn, moving or not.

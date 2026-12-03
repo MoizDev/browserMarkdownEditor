@@ -104,8 +104,9 @@ const gutter = POLICY.tileGutterTexels;
 const maxImagePixels = (tileSize + 2 * gutter) ** 2;
 const wholeImagePixels = (POLICY.mediaTileInteriorPixels + 2 * gutter) ** 2;
 // Per frame, images a layer's picture waits on (`imageReady(image, true)`) are admitted over the upload allowance up to this many
-// bytes: at ~4 MiB a frame a resting PDF page's 30 tiles took ~480–530 ms to land on canvas2d against WebGL2's ~270.
-const URGENT_ADMIT_BYTES = 8 * maxImagePixels * 4;
+// bytes: at ~4 MiB a frame a resting PDF page's 30 tiles took ~480–530 ms to land on canvas2d against WebGL2's ~270, and at 8
+// tiles a frame those that had landed still waited a frame. 24 at rest, as the PDF layer's rest grant on WebGL2; 8 while moving.
+const URGENT_ADMIT_BYTES = 24 * maxImagePixels * 4, URGENT_MOVING_ADMIT_BYTES = 8 * maxImagePixels * 4;
 
 function sameToken(a: FrameToken | null, b: FrameToken): boolean {
     return !!a && a.vaultEpoch === b.vaultEpoch && a.documentId === b.documentId && a.bytesGeneration === b.bytesGeneration &&
@@ -287,7 +288,7 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         const view = frame.view;
         if (this.scene?.view !== view || budget.cameraEpoch !== view.epoch || !sameToken(this.options.currentToken(), budget.token)) return;
         if (!this.healthy()) return;
-        this.budget = budget; this.nativeUploadUsed = false; this.urgentBytes = URGENT_ADMIT_BYTES;
+        this.budget = budget; this.nativeUploadUsed = false; this.urgentBytes = view.moving ? URGENT_MOVING_ADMIT_BYTES : URGENT_ADMIT_BYTES;
         this.isolationBounds = null; this.isolationDepth = 0; this.maskDepth = 0;
         this.externalTargets = 0; this.multiply = false; this.admittedDepth = 0;
         const key = this.key(this.scene!, frame);

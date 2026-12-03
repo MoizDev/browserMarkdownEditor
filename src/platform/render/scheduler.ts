@@ -1027,7 +1027,10 @@ export class FrameScheduler {
                 }
                 return Math.floor(critical ? remaining : Math.min(remaining, item.entry.optionalBytes));
             };
-            const upload = { remainingBytes: availableBytes(), deadline: meter.deadline };
+            // Live, not a copy: the device reports what it wrote (`recordUpload`), a grant's uploads too, and a copy refreshed only on
+            // a claim read room that a claim then refused, so a PDF's rest uploads stopped with grant left (a drag sharp 67 ms after
+            // the release instead of 50).
+            const upload = { get remainingBytes() { return availableBytes(); }, deadline: meter.deadline };
             const budget: FrameBudget = {
                 frameId: item.frame.frameId, token: item.frame.token, cameraEpoch: item.frame.view.epoch, damage: item.frame.damage, phase,
                 prepareDeadline: limit, upload, shouldYield,
@@ -1053,7 +1056,6 @@ export class FrameScheduler {
                     meter.progressUsed ||= progress;
                     meter.admittedBytes += bytes;
                     if (!critical) item.entry.optionalBytes -= bytes;
-                    upload.remainingBytes = availableBytes();
                     return true;
                 },
             };

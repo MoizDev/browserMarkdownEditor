@@ -195,7 +195,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, NO_INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: pace.owed() + wheelInput.pendingY() / view.camera.z };
+            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: pace.owed() + wheelInput.pendingY() / view.camera.z, paceRoute: pace.route() };
     } });
     // The board's wheel over the PDF is resampled to frame time and paced as Original's is (`platform/render/wheelResample.ts`,
     // `wheelPace.ts`), by the pictures this backdrop has.
@@ -213,7 +213,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             if (!isCurrent() || !lease.visible || !options.isVisible()) { wheelInput.reset(); pace.reset(); return false; }
             const step = wheelInput.take(now);
             if (step) {
-                const current = camera.camera, y = pace.wheel(current.y, step.dy / current.z, paceView(camera));
+                const current = camera.camera, y = pace.wheel(current.y, step.dy / current.z, paceView(camera), now);
                 if (y !== current.y) camera.setCamera({ ...current, y });
             }
             if (pace.owed()) {

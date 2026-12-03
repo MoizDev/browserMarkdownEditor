@@ -137,6 +137,9 @@ const SLOW_VIEWPORTS_PER_S = 1;
 const PREVIEW_UPLOADS_PER_FRAME = 2;
 // The measured preview latency moves a quarter of the way to each landed preview's, inside these bounds (seconds).
 const PREVIEW_LATENCY_WEIGHT = 0.25, PREVIEW_LATENCY_MIN_S = 0.03, PREVIEW_LATENCY_MAX_S = 0.3;
+// How often previews land while the renderers are kept busy with them (the next was already asked when one landed): their
+// throughput, which a paced wheel scroll's route plan spaces its pages by (`tileDemand.ts`).
+const PREVIEW_INTERVAL_S = 0.01, PREVIEW_INTERVAL_MAX_S = 0.2;
 // Previews of pages left behind are kept, least recently used first out, up to these bytes (GPU textures / canvas2d bitmaps): a
 // return to a page seen this session shows it at once, and a worker replaced meanwhile costs nothing to the picture.
 const PREVIEW_KEEP_GPU_BYTES = 48 * 1024 * 1024, PREVIEW_KEEP_CPU_BYTES = 12 * 1024 * 1024;
@@ -219,6 +222,8 @@ export class PdfTileLayer implements Layer {
     private scaleChangedAt = 0;
     private restGrant = 0;
     private previewLatency = PREVIEW_LATENCY_S;
+    private previewInterval = PREVIEW_INTERVAL_S;
+    private previewLandedAt: number | null = null;
     private slotWaiting = false;
     private zoomCadence = 0;
     private gestureSteps = 0;
@@ -329,7 +334,7 @@ export class PdfTileLayer implements Layer {
         // Whether the hold rule keeps the old picture over this view's missing pages (`holdsFrame`), as the plan orders by it.
         const pictureHeld = !input.moving && (this.holdSince === null || now - this.holdSince < HOLD_MAX_MS) && this.replacesShown(view, input);
         const planned = planPdfTileDemand({ ...input, previousMotionScale: this.lastMotionScale,
-            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency,
+            zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency, previewInterval: this.previewInterval,
             motionScaleOverride: holdMotionScale ? this.lastMotionScale : undefined, pictureHeld,
             covered: (page, area) => this.covered(page, area, device) });
         if (input.moving && !holdMotionScale) this.motionScaleAt = now;
@@ -490,6 +495,14 @@ export class PdfTileLayer implements Layer {
                 if (request.level === 'low') {
                     const latency = Math.min(PREVIEW_LATENCY_MAX_S, Math.max(PREVIEW_LATENCY_MIN_S, (performance.now() - entry.asked) / 1000));
                     this.previewLatency += (latency - this.previewLatency) * PREVIEW_LATENCY_WEIGHT;
+                    const landed = performance.now();
+                    if (this.previewLandedAt !== null) {
+                        const interval = Math.min(PREVIEW_INTERVAL_MAX_S, (landed - this.previewLandedAt) / 1000);
+                        this.previewInterval += (interval - this.previewInterval) * PREVIEW_LATENCY_WEIGHT;
+                    }
+                    // Only an interval over which the renderers had previews to draw measures how fast they draw them.
+                    this.previewLandedAt = null;
+                    for (const other of this.entries.values()) if (!other.settled && other.request.level === 'low') { this.previewLandedAt = landed; break; }
                 }
                 if (renderAuditEnabled()) entry.auditUniform = isPdfTileUniform(bitmap);
                 const colour = pdfTileUniformColour(bitmap);
@@ -526,6 +539,8 @@ export class PdfTileLayer implements Layer {
         const box = input.stack.rects[page], viewport = input.viewport;
         if (!box || !input.moving) return false;
         if (box.y < viewport.y + viewport.height && box.y + box.height > viewport.y) return true;
+        // A page a paced wheel scroll's route still stops on (`tileDemand.ts` asks only those it can reach in time).
+        if (input.paceRoute?.some(point => point.dueMs > 0 && box.y < point.top + viewport.height && box.y + box.height > point.top)) return true;
         const reach = 1.5 * Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS, Math.max(viewport.height, Math.abs(input.velocity.y) * PREVIEW_LOOKAHEAD_S));
         return input.direction.y >= 0 ? box.y >= viewport.y + viewport.height && box.y < viewport.y + viewport.height + reach
             : box.y + box.height <= viewport.y && box.y + box.height > viewport.y - reach;

@@ -652,7 +652,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             pageVariant: index => pdf.emphasis.variant(index).variant, fontEpoch: profile.current.fontEpoch, geometryDigest,
             viewport: { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: (wheelPace.current?.owed() ?? 0) + wheelInput.pendingY() / view.camera.z }),
+            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: (wheelPace.current?.owed() ?? 0) + wheelInput.pendingY() / view.camera.z,
+            paceRoute: wheelPace.current?.route() }),
         });
     }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration, wheelInput]);
     useEffect(() => {
@@ -732,7 +733,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 const step = active.current.isVisible && !turning() ? wheelInput.take(now) : (wheelInput.reset(), null);
                 if (step) {
                     const old = camera.current;
-                    const y = pace ? pace.wheel(old.y, step.dy / old.z, paceView()) : old.y + step.dy / old.z;
+                    const y = pace ? pace.wheel(old.y, step.dy / old.z, paceView(), now) : old.y + step.dy / old.z;
                     camera.current = clamp({ ...old, x: old.x + step.dx / old.z, y }); persist();
                 }
                 if (wheelInput.live(now) || pace?.owed()) paneRef.current?.current?.invalidate('pdf-wheel');

@@ -176,8 +176,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
 - A paged board's pixel wheel scroll goes through the view's `WheelPacer` when it has one (a PDF backdrop's, paced by the pages it
   has pictures of: `pdf-and-drawings`): the event only records its delta and `event.timeStamp`; the camera moves on the wet layer's
   input frame in `attach.ts` (`onInputFrame` hands it the frame's rAF time) in every frame while the pacer is `live`, resampled to
-  that time, then paced, with `cameraChanged`. `live` (frames must keep coming) is not `owed` (the view is still moving: what
-  `isInteracting` reads, so a stop is never framed late). What it has not shown is dropped by the input host's `cancelViewWork`.
+  that time, then paced (the pacer takes that time too: its bound is in time, never `MAX_LAG_MS` behind the wheel), with
+  `cameraChanged`. `live` (frames must keep coming) is not `owed` (the view is still moving: what `isInteracting` reads, so a stop
+  is never framed late). What it has not shown is dropped by the input host's `cancelViewWork`.
 - Navigation: `input/navigation.ts` and the wheel, touch and pinch modules (`cameraZoom.ts`, `oneFingerZoom.ts`,
   `touchDoubleTap.ts`, `panFling.ts`, `zoomBrush.ts`, `edgeScroll.ts`). Space + arrow pages through
   `viewer/keyboardNavigation.ts`: the glide lasts `PAGE_GLIDE_MS` (320 ms) times the board's animation speed, and

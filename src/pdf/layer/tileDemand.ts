@@ -47,13 +47,24 @@ export interface PdfDemandInput {
     readonly zooming?: boolean;
     /** Seconds a preview asked now takes to land, as the layer has measured it (`PREVIEW_LATENCY_S` before any has). */
     readonly previewLatency?: number;
+    /** Seconds between previews landing while the renderers are kept busy with them, as the layer has measured it. */
+    readonly previewInterval?: number;
     /** World distance a paced wheel scroll still owes the view (signed, + down; `wheelPace.ts`): it waits at the edge of its
      * pictures for the pages ahead. */
     readonly owedScroll?: number;
     /** At rest, the old picture stays on screen where this view's pages are still missing (the layer's hold rule: End, a page
      * number, a link). Only then does a visible page's preview wait for its sharp tiles. */
     readonly pictureHeld?: boolean;
+    /** Once the time bound has carried a paced wheel scroll past its pictures (`WheelPace.route`): the tops the view will show
+     * next, each with how long until it does (ms), soonest first. */
+    readonly paceRoute?: readonly PaceRoutePoint[];
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
+}
+
+/** A top a paced wheel scroll will show, and in how many ms. */
+export interface PaceRoutePoint {
+    readonly top: number;
+    readonly dueMs: number;
 }
 
 /** What a host knows of its document and view; motion is the frozen view's own (`ViewState.moving`, `velocity`, `direction`). */
@@ -156,7 +167,40 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     const bottom = down ? viewport.y + viewport.height + ahead : viewport.y + viewport.height + behind;
     const lowRegion = { x: viewport.x, y: top, width: viewport.width, height: bottom - top };
     const previewPages: Array<{ index: number; gap: number }> = [];
-    for (let index = Math.max(0, pageAt(stack, top)); index < stack.rects.length; index++) {
+    const route = input.paceRoute;
+    // A view the time bound carries moves as the wheel did, several pages a frame, along a route known for the bound's length:
+    // the pages next in order were passed before their previews landed, so only the pages it will STOP on in some frame are
+    // asked, soonest first, from the first it can still reach in time (a 4.4-page-a-frame sweep shows about one page of every
+    // three it crosses). Ordered by when they are due; `gap` (a count, far inside `urgent`) keeps that order and makes them all urgent.
+    if (route?.length) {
+        // Pages due sooner than a preview lands are not asked (one asked earlier is kept by the layer while the route still
+        // shows its page, `stillAhead`): asked, a renderer freed a moment before took them up and the view passed them ~20 ms
+        // later (68 of 270 route previews). Then the page filling most of each frame, then the others: the renderers cannot draw
+        // every page a frame shows, and a frame mostly drawn reads as a page going by where one with a sliver drawn does not.
+        const soonest = (input.previewLatency ?? PREVIEW_LATENCY_S) * 1000, interval = (input.previewInterval ?? 0) * 1000;
+        const seen = new Set<number>(), main: number[] = [], rest: number[] = [];
+        for (const point of route) {
+            if (point.dueMs < soonest) continue;
+            const first = Math.max(0, pageAt(stack, point.top)), shown: Array<{ index: number; area: number }> = [];
+            for (let index = first; index < stack.rects.length && stack.rects[index].y < point.top + viewport.height; index++) {
+                const rect = stack.rects[index];
+                const area = Math.min(rect.y + rect.height, point.top + viewport.height) - Math.max(rect.y, point.top);
+                if (area > 0 && rect.width > 0) shown.push({ index, area });
+            }
+            shown.sort((a, b) => b.area - a.area);
+            shown.forEach(({ index }, order) => {
+                if (seen.has(index)) return;
+                seen.add(index);
+                // The n-th page asked lands about n intervals after the first: one due sooner is skipped for a later one, or one
+                // renderer queued eight, landed the later ones after the view had passed them (61 of 90 cancelled after 166 ms
+                // each) and left 1.09 blank·s.
+                if (point.dueMs >= soonest + (main.length + rest.length) * interval) (order === 0 ? main : rest).push(index);
+            });
+            if (main.length >= PREVIEW_MAX_PAGES) break;
+        }
+        for (const index of [...main, ...rest].slice(0, PREVIEW_MAX_PAGES)) previewPages.push({ index, gap: previewPages.length });
+    }
+    for (let index = Math.max(0, pageAt(stack, top)); !route?.length && index < stack.rects.length; index++) {
         const rect = stack.rects[index];
         if (rect.y >= bottom) break;
         if (rect.y + rect.height <= top || rect.width <= 0 || rect.height <= 0) continue;

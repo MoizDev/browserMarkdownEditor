@@ -1,5 +1,6 @@
 import { pageAt } from '../../platform/render';
 import type { PageStack } from '../../platform/render';
+import type { PaceRoutePoint } from './tileDemand';
 
 /** What a paced wheel scroll reads of the pages it moves over. */
 export interface WheelPaceSource {
@@ -43,13 +44,24 @@ const CUSHION_VIEWPORTS = 0.25;
 // A paced step grows at most this much a frame (or to this much of a viewport): a page landing after a slow stretch otherwise
 // threw the view a page at once.
 const SPEED_GROWTH = 2, SPEED_FLOOR_VIEWPORTS = 0.1;
-// Held this long with nothing landing (a renderer being replaced, a page that takes seconds), the view moves on without pictures.
+// The pacing is bounded in TIME: the view is never further behind the wheel than where the wheel had taken it this long before,
+// so it arrives at most this long after the last wheel event, however fast the wheel ran and however few renderers draw. Past
+// that, it moves on through pages with no picture yet, as the wheel moved, and the pages are drawn where it lands, as in Chrome's
+// own viewer. Bounded only by the pictures, a wheel spun at 4.4 pages an event for 1.5 s (~400 pages) left the view ~300 pages
+// behind, gliding on 4.5 s after the input stopped on four renderers and 8.5 s on one, where Chrome's viewer arrived 0.65-0.9 s
+// after it; bounded, the view arrives 0.56-0.59 s after it on every profile (the bound, plus the resampler's frame and the last
+// present). Shorter would cut into a hard flick on one renderer, whose paced view trails its wheel by up to ~0.6 s at the swipe's
+// middle and still arrives 35-50 ms after its last event (flick60, 2 GB profile): the bound then carries it a few pages onto bare paper.
+const MAX_LAG_MS = 500;
+// Held this long with nothing landing (a renderer being replaced, a page that takes seconds), the view moves on without pictures,
+// as the wheel moved from where the view is: it lags the wheel by no more than it does now. (It used to move on a viewport a
+// frame, which a white page at a stride's phase shows as a still screen, then a jump.)
 const MAX_HOLD_MS = 250;
 const FRAME_MS = 1000 / 60;
 
 /** The top nearest `goal` the view can reach from `from` with a picture in it all the way: through the run of pictured pages the
- *  view is on, as long as each overlaps the next by the margin. A view already on bare paper is not held. */
-function pacedTop(stack: Readonly<PageStack>, pictured: { has(page: number): boolean }, from: number, goal: number, height: number): number {
+ *  view is on, as long as each overlaps the next by the margin. Null when the view is already on bare paper. */
+function pacedTop(stack: Readonly<PageStack>, pictured: { has(page: number): boolean }, from: number, goal: number, height: number): number | null {
     const rects = stack.rects;
     const margin = (index: number) => Math.min(height * MARGIN_VIEWPORTS, rects[index].height / 2);
     // The highest top at which `margin` of the page shows at the view's bottom, and the lowest at which it shows at its top.
@@ -61,13 +73,13 @@ function pacedTop(stack: Readonly<PageStack>, pictured: { has(page: number): boo
             if (lo(index) > (reach ?? from)) break;
             if (pictured.has(index) && hi(index) >= from) reach = Math.max(reach ?? from, hi(index));
         }
-        return reach === null ? goal : Math.min(goal, Math.max(from, reach));
+        return reach === null ? null : Math.min(goal, Math.max(from, reach));
     }
     for (let index = Math.min(rects.length - 1, pageAt(stack, from + height) + 1); index >= 0; index--) {
         if (hi(index) < (reach ?? from)) break;
         if (pictured.has(index) && lo(index) <= from) reach = Math.min(reach ?? from, lo(index));
     }
-    return reach === null ? goal : Math.max(goal, Math.min(from, reach));
+    return reach === null ? null : Math.max(goal, Math.min(from, reach));
 }
 
 /** A wheel scroll paced by what the view can show (see above). Only the wheel is paced: keys, the scrollbar, links, find and zoom
@@ -80,18 +92,42 @@ export class WheelPace {
     private wheeled = 0;
     private frameAt: number | null = null;
     private heldAt: number | null = null;
+    // While something is owed: where the view was when it began, and each top the wheel asked for since with the frame time it
+    // asked at (oldest first), which the time bound reads; and that bound, which a hold lowers to the lag the view had then.
+    private origin = 0;
+    private asked: Array<{ readonly at: number; readonly top: number }> = [];
+    private lagBound = MAX_LAG_MS;
+    // Whether the time bound has carried the view in this scroll, the last frame's time, and the route read from there.
+    private bound = false;
+    private boundAt = 0;
+    private readonly routePoints: PaceRoutePoint[] = [];
 
     constructor(private readonly source: WheelPaceSource) {}
 
     /** World distance the wheel has asked for and the view has not shown yet (signed, + down). */
     owed(): number { return this.debt; }
 
-    reset(): void {
-        this.debt = 0; this.shown = null; this.step = 0; this.wheeled = 0; this.frameAt = null; this.heldAt = null;
+    /** Once the time bound has carried the view in this scroll: the tops it will show next, as far as the wheel has
+     *  asked, with how long until each, soonest first; empty otherwise. Valid until the next frame. */
+    route(): readonly PaceRoutePoint[] {
+        const points = this.routePoints;
+        points.length = 0;
+        if (!this.bound || !this.debt || this.shown === null) return points;
+        const sign = Math.sign(this.debt);
+        for (const entry of this.asked) {
+            if (sign * (entry.top - this.shown) > 0) points.push({ top: entry.top, dueMs: entry.at + this.lagBound - this.boundAt });
+        }
+        return points;
     }
 
-    /** A vertical wheel scroll of `delta` world units from the top `from`: the top to show now. What it cannot show yet is owed. */
-    wheel(from: number, delta: number, view: WheelPaceView): number {
+    reset(): void {
+        this.debt = 0; this.shown = null; this.step = 0; this.wheeled = 0; this.frameAt = null; this.heldAt = null;
+        this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false;
+    }
+
+    /** A vertical wheel scroll of `delta` world units from the top `from`, taken in the frame at `now`: the top to show now. What it
+     *  cannot show yet is owed. */
+    wheel(from: number, delta: number, view: WheelPaceView, now: number): number {
         this.adopt(from, view);
         // A wheel turned the other way ends what is owed where the view is, as a finger landing on the trackpad stops its momentum
         // (which no event tells a page): paid on, the view went on the old way under a swipe back, by as much as it trailed.
@@ -103,7 +139,9 @@ export class WheelPace {
         // exactly summed into it (a whole reading session's), and the first owed frame took that sum as its stride, so it never
         // found its cushion (eased a quarter of its step where it could have followed the wheel) and lifted its speed limit.
         this.wheeled += Math.abs(delta);
+        if (!this.debt) this.origin = from;
         this.debt = goal - from;
+        if (this.debt) this.asked.push({ at: now, top: goal });
         // An owed scroll moves on the next frame (`frame`), once per frame however many wheel events arrived meanwhile.
         return this.show(from);
     }
@@ -114,32 +152,61 @@ export class WheelPace {
         if (!this.debt) return null;
         const elapsed = this.frameAt === null ? FRAME_MS : Math.min(4 * FRAME_MS, Math.max(1, now - this.frameAt));
         this.frameAt = now;
-        const frames = elapsed / FRAME_MS, wheeled = this.wheeled;
+        const frames = elapsed / FRAME_MS, wheeled = this.wheeled, sign = Math.sign(this.debt);
         this.wheeled = 0;
-        const goal = from + this.debt, free = this.clear(from, goal, wheeled, view);
-        let step = free ? Math.min(Math.abs(this.debt), wheeled + view.height * CATCH_UP_VIEWPORTS * frames)
-            : Math.abs(this.reach(from, goal, view.height) - from) * (1 - Math.exp(-elapsed / APPROACH_MS));
+        const goal = from + this.debt, reach = this.reach(from, goal, view.height);
+        let step: number;
+        // On bare paper (the time bound or a hold moved it past its pictures, or they were let go) the view keeps the wheel's own
+        // pace and pays nothing: paying a viewport a frame there crossed white pages a stride a frame, the still screen this pacing
+        // exists to avoid; the time bound carries it on, and pictures landing under it take over.
+        if (reach === null) step = Math.min(Math.abs(this.debt), wheeled);
+        else if (this.clear(from, goal, wheeled, view)) step = Math.min(Math.abs(this.debt), wheeled + view.height * CATCH_UP_VIEWPORTS * frames);
+        else step = Math.abs(reach - from) * (1 - Math.exp(-elapsed / APPROACH_MS));
         step = Math.min(step, Math.max(this.step * SPEED_GROWTH ** frames, wheeled, view.height * SPEED_FLOOR_VIEWPORTS * frames));
-        if (step * view.zoom < 1 && !free) {
+        if (step * view.zoom < 1) {
             this.heldAt ??= now;
-            if (now - this.heldAt > MAX_HOLD_MS) step = Math.min(Math.abs(this.debt), view.height * frames);
+            if (now - this.heldAt > MAX_HOLD_MS) this.lagBound = Math.min(this.lagBound, now - this.askedAt(from, now));
         } else this.heldAt = null;
+        const bound = sign * (this.floor(now) - from);
+        // Once the bound has carried the view (or it is on bare paper), its route stays for the rest of this scroll: read frame by
+        // frame, it came and went whenever the view's own pace won by a pixel (on bare paper the wheel's pace, on a steady sweep the
+        // bound's own), and the previews asked on it were cancelled (306 of 386, after 26 ms each).
+        if (reach === null || bound > 0 && bound >= step) this.bound = true;
+        this.boundAt = now;
+        step = Math.max(step, bound);
         this.step = step;
-        const top = from + Math.sign(this.debt) * step;
+        const top = from + sign * step;
         this.debt = goal - top;
         if (Math.abs(this.debt) * view.zoom < 0.5) { this.debt = 0; return this.show(goal); }
         return this.show(top);
     }
 
-    /** Whether the pictures reach past `goal` by the cushion (or to the end of the document). */
+    /** The top the wheel had asked for `lagBound` before `now`: the view is never short of it. What is older is let go (the bound
+     *  only ever shortens, so it is never read again). */
+    private floor(now: number): number {
+        const before = now - this.lagBound;
+        while (this.asked.length && this.asked[0].at <= before) this.origin = this.asked.shift()!.top;
+        return this.origin;
+    }
+
+    /** When the wheel first asked for a top at or past `top`, the way the debt points (no later than the bound allows). */
+    private askedAt(top: number, now: number): number {
+        const sign = Math.sign(this.debt);
+        for (const entry of this.asked) if (sign * (entry.top - top) >= 0) return entry.at;
+        return now - this.lagBound;
+    }
+
+    /** Whether the pictures reach past `goal` by the cushion (or to the end of the document), or the view is on bare paper. */
     private clear(from: number, goal: number, stride: number, view: WheelPaceView): boolean {
         if (goal === from) return true;
         const sign = Math.sign(goal - from), cushion = stride + view.height * CUSHION_VIEWPORTS;
         const beyond = Math.max(view.minY, Math.min(view.maxY, goal + sign * cushion));
-        return this.reach(from, beyond, view.height) === beyond;
+        const reach = this.reach(from, beyond, view.height);
+        return reach === null || reach === beyond;
     }
 
-    private reach(from: number, goal: number, height: number): number {
+    /** How far the pictures carry the view toward `goal` (`goal` itself when there is nothing to pace by), or null on bare paper. */
+    private reach(from: number, goal: number, height: number): number | null {
         if (goal === from) return goal;
         const pictured = this.source.pictured(), stack = this.source.stack();
         return pictured && pictured.size && stack.rects.length ? pacedTop(stack, pictured, from, goal, height) : goal;
@@ -153,7 +220,7 @@ export class WheelPace {
 
     private show(top: number): number {
         this.shown = top;
-        if (!this.debt) { this.frameAt = null; this.heldAt = null; }
+        if (!this.debt) { this.frameAt = null; this.heldAt = null; this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false; }
         return top;
     }
 }

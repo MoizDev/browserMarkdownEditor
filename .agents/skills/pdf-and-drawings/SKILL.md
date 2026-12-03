@@ -96,7 +96,8 @@ come back to either.
   CPU permit back at once when its worker holds another (`platform/workers/client.ts`: a worker runs one thing at a time).
   Before, one hung worker of four took 8 permits (the governor gives 6), every other worker waited 16 s, and a 60-page swipe
   arrived 3.7 s late (42 pages behind), blurred under "Still drawing" until the watchdog; now within 0.4 s, sharp 118 ms after
-  the stop. The paced wheel's 250 ms hold over the page that was stuck at the moment of the hang remains (one 283 ms freeze):
+  the stop. The paced wheel's 250 ms hold over the page that was stuck at the moment of the hang remains (one 283 ms freeze; it then
+  moves on along the wheel's path, `MAX_LAG_MS`):
   no sooner than `STALL_MS` can a stuck call be told from a slow page. A crash with no culprit (the watchdog's kill) gives what
   it settles one shared cause and counts once per page and per document (`firstOfCrash`): counted per request, two tiles of the
   page on screen quarantined it at once, blank under "Page 160 could not be drawn" after a hang on the 1-worker profile.
@@ -140,8 +141,19 @@ come back to either.
 - **A wheel scroll is paced by the pictures** (`wheelPace.ts` `WheelPace`; Original's `PdfTiledView` wheel and Annotate's board
   wheel through the backdrop's `WheelPacer`, `attach.ts`): it carries the view only as far as at least a third of a viewport of
   some page with a picture (`picturedPages`, failed pages count) stays in view, slowing as it nears that edge rather than stopping
-  dead; the rest is OWED and paid per frame as pages land (at most a viewport a frame beyond the wheel's own step; after 250 ms
-  with nothing landing it moves on anyway). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
+  dead; the rest is OWED and paid per frame as pages land (at most a viewport a frame beyond the wheel's own step). The pacing is
+  BOUNDED IN TIME (`MAX_LAG_MS`, 500): the view is never short of where the wheel had asked it to be that long before, so it
+  arrives at most that long after the last wheel event, whatever the renderers manage; past it, the view moves as the wheel did,
+  through pages with no picture yet, and draws where it lands, as Chrome's viewer does (bounded by pictures alone, a 400-page
+  sweep glided on 4.5 s after the input on four renderers, 8.5 s on one; now 0.56-0.59 s, Chrome's 0.65-0.9 s). Held 250 ms with nothing landing, the bound shortens to
+  the lag the view has then: it moves on along the wheel's own path, never a viewport a frame (white pages a stride a frame read
+  as a still screen). On bare paper (no pictured page under the view) it keeps the wheel's own pace and pays nothing. Once the
+  bound has carried the view, the pacer's `route()` (the bound's next 500 ms of tops, each with when it is due) replaces the
+  preview plan (`paceRoute`, `tileDemand.ts`): only the pages the view will stop on in some frame, the one filling most of each
+  frame first, from the first a preview can still reach (`previewLatency`), the n-th no sooner than n landing intervals later
+  (`previewInterval`, measured while the renderers are busy: one renderer queued eight and landed most after the view had
+  passed); the layer keeps one already asked while the route still shows its page (`stillAhead`). Without the route the sweep was
+  white from 0.8 s to 2.1 s (blank·s 1.19 on four renderers, 1.16 on one; with it 0.19-0.21 and 0.68-0.92, base's paced crawl 0.17/0.35). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
   follows the wheel exactly (followed right to the edge, it held a frame and jumped two: jitter p95 16 on four renderers). Keys, the scrollbar, links,
   find and zoom are never paced, and any camera move it did not make ends the debt, as do a press and a wheel turned the other way
   (a finger on the trackpad stops momentum, and no event says so: paid on, a swipe back went on the old way by what the view

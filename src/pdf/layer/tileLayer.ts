@@ -12,6 +12,7 @@ import { getPdfFontEpoch, pdfMirrorProfilePrefix, pdfVariantRevision } from '../
 import { pdfDocKey } from '../worker/protocol';
 import { consumePdfTileArrival, forgetPdfTileArrival, isPdfTileUniform, pdfTileUniformColour } from '../pool/arrivalWindow';
 import { auditCount, auditDrawn, auditTape, renderAuditEnabled } from '../../platform/render/renderAudit';
+import { MIRROR_PROGRESS_REASON } from '../../platform/render/constants';
 import { QuadList } from './quadList';
 import { isCancellation } from '../../platform/workers/envelope';
 
@@ -1484,7 +1485,7 @@ export class PdfTileLayer implements Layer {
         if (!allocator.whenAvailable) return false;
         if (this.mirrorWaiting) return true;
         this.mirrorWaiting = true;
-        allocator.whenAvailable(() => { this.mirrorWaiting = false; this.host.invalidate('pdf-mirror-capacity'); }, bytes);
+        allocator.whenAvailable(() => { this.mirrorWaiting = false; this.host.invalidate(`${MIRROR_PROGRESS_REASON}pdf-capacity`); }, bytes);
         return true;
     }
 
@@ -1603,7 +1604,7 @@ export class PdfTileLayer implements Layer {
             if (this.mirrorIds.size > MIRROR_VERSION_LIMIT) this.pruneMirrorIds();
             job.index++;
             job.pending = false;
-            if (this.onScreen(entry.request)) this.host.invalidate('pdf-mirror-arrived');
+            if (this.onScreen(entry.request)) this.host.invalidate(`${MIRROR_PROGRESS_REASON}pdf-arrived`);
         }, error => {
             this.host.allocator.cpu.release(lease);
             if (this.mirrorJob === job) { this.mirrorJob = null; this.onError(error, entry.request); }

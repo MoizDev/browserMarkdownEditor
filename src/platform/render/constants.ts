@@ -94,3 +94,10 @@ export const RENDER_CONSTANTS: RenderConstants = Object.freeze({
     webGpuMinProcessMemoryFractionImprovement: 0.25,
     webGpuMinFamilies: 2,
 });
+
+/**
+ * Prefix of the invalidation reasons a layer raises for progress on its session mirror (a copy arrived, capacity for one
+ * freed). A mirror only stands in for the layers' own picture, so these frames change nothing the layers draw, and canvas2d
+ * never lets them supersede an inversion job (`compositor2d.ts` `encode`).
+ */
+export const MIRROR_PROGRESS_REASON = 'mirror-progress:';

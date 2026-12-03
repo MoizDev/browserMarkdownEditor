@@ -5,7 +5,7 @@ import { createColourGroup2d, pageInvertFilter } from './colourGroup2d';
 import type { ColourGroup2d } from './colourGroup2d';
 import { paintPageScope, paintWorldScope, paneCssTransform, projectPage } from './compositorProjection';
 import type { Compositor2DOptions, CompositorAppearance, CompositorCoverage, CompositorLayer, CreatedCompositor2D, IsolationPaintOptions, IsolationReservation, PaneCompositor, PaneSurfaceHost, TexturedQuadOptions, TexturedQuadSpec } from './compositor.types';
-import { RENDER_CONSTANTS as POLICY } from './constants';
+import { MIRROR_PROGRESS_REASON, RENDER_CONSTANTS as POLICY } from './constants';
 import type { ByteLease, DrawableImage, GfxLimits, GpuPass, RectI, TextureHandle } from './gfx/api';
 import type { MemoryCacheHandle } from './memoryGovernor';
 import type { BorrowedMirror } from './mirrorSet';
@@ -461,9 +461,15 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
         // with session mirrors is every frame of a job (the pane's encoding submits nothing). Counted as a change, every job was
         // superseded by its own frames and a resting inverted PDF repainted forever (measured, canvas2d DPR 2: a new job every
         // 14 frames, 7,500 frames in two minutes at rest).
+        // A session mirror's progress is never the layers' picture either: the mirror stands in only while no job runs. Counted as
+        // a change, each copy that arrived restarted the job (running or composited), the restarted job's scratch trimmed the
+        // mirror, which was copied again, for good (measured, canvas2d inverted, DPR 2: 170 presents in 3 s at rest, the
+        // governor trimming 52 MB/s of mirrors, against 0-1 presents with pages not inverted).
+        const mirrorProgress = (reason: string) => reason.startsWith(MIRROR_PROGRESS_REASON);
         const continuation = !!this.job && this.job.stage !== 'composited' && frame.reasons.length > 0
-            && frame.reasons.every(reason => reason.startsWith('2d-') || reason === 'presentation-deferred') && !this.documentWork;
-        if (changed && !continuation) this.drawn++;
+            && frame.reasons.every(reason => reason.startsWith('2d-') || reason === 'presentation-deferred' || mirrorProgress(reason)) && !this.documentWork;
+        const mirrorOnly = !!this.job && frame.reasons.length > 0 && frame.reasons.every(mirrorProgress);
+        if (changed && !continuation && !mirrorOnly) this.drawn++;
         this.lastFrame = frame;
         const snapshot = this.scene;
         const budget = this.budget;

@@ -165,7 +165,9 @@ draws differently because a GPU exists.
   inverted every frame. At rest a job then inverts those same pixels exactly, band by band over several frames, and its
   picture (identical to WebGL2's) replaces the filtered one; its composite names the frame the layers drew in, per layer
   (`PresentedLayerRevision.token`), and its own continuation frames (`2d-*` and the scheduler's `presentation-deferred`)
-  never supersede it (`compositor2d.ts` `encode`). Band-only, every camera move restarted the picture: a scroll showed
+  never supersede it (`compositor2d.ts` `encode`); nor does a layer's session-mirror progress, which a layer raises under
+  `MIRROR_PROGRESS_REASON` (`constants.ts`), running or composited (each arrival restarted the job, whose scratch trimmed the
+  mirror, copied again: 170 presents in 3 s at rest). Band-only, every camera move restarted the picture: a scroll showed
   nothing new until it stopped.
   canvas2d's session-mirror picture (`prepareMirror`) only stands in: never while an inversion job runs (checked again at
   submit, after `encode` may have started one), `sharp` judged on the entries its upload actually drew (it stops at the

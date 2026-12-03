@@ -313,8 +313,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         focus: () => { if (host && !host.contains(document.activeElement)) host.focus({ preventScroll: true }); },
         dragging: value => {
             scrollDragging.current = value;
-            // The platform reads `isInteracting` only in a frame: one is owed when the drag ends, or the view stayed moving.
-            if (!value) paneRef.current?.current?.invalidate('pdf-scroll-drag-end');
+            // The release is the stop: the next frame rests (and is owed, or the view stayed moving), where the camera's stop
+            // window framed it 65-67 ms later.
+            if (!value) paneRef.current?.current?.settleMotion();
         },
     }), [constraint, filePath, host, livePage, updateCamera]);
 
@@ -752,6 +753,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             else {
                 revealMotion.current = null;
                 if (motion.correction) correctReveal(motion.correction.page, motion.correction.box, motion.revision);
+                // The reveal's last step is this frame's: framed at rest, the found page sharpens without the stop window.
+                if (!revealMotion.current) paneRef.current?.current?.settleMotion();
             }
         }, isInteracting: () => revealMotion.current !== null || scrollDragging.current || !!wheelPace.current?.owed() ||
             performance.now() - wheelAt.current < WHEEL_MOTION_MS,
@@ -895,16 +898,26 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 const z = constraint.clampZoom(old.z * (event.key === '-' ? 1 / 1.2 : 1.2), viewport.current);
                 const x = viewport.current.width / 2, y = viewport.current.height / 2;
                 updateCamera({ z, x: old.x + x / old.z - x / z, y: old.y + y / old.z - y / z });
-            } else if (event.key === 'Home' || event.key === 'End') goPage(event.key === 'Home' ? 0 : stack.rects.length - 1);
-            else {
+            } else if (event.key === 'Home' || event.key === 'End') {
+                goPage(event.key === 'Home' ? 0 : stack.rects.length - 1);
+                navigationKeys.add(event.code);
+            } else {
                 const delta = event.key === 'ArrowDown' ? 48 : event.key === 'ArrowUp' ? -48 :
                     event.key === 'PageDown' ? viewport.current.height * 0.85 : event.key === 'PageUp' ? -viewport.current.height * 0.85 : 0;
                 if (!delta) return;
                 recordPdfNavigation(filePath, 'user-scroll');
                 updateCamera({ ...old, y: old.y + delta / old.z });
+                navigationKeys.add(event.code);
             }
             event.preventDefault();
         };
+        // A held navigation key moves the view by its repeats; its release is the stop (once no other such key is held), framed
+        // at once instead of by the camera's stop window (held PageDown sharp ~50 ms after the release instead of ~120).
+        const navigationKeys = new Set<string>();
+        const keyup = (event: KeyboardEvent) => {
+            if (navigationKeys.delete(event.code) && navigationKeys.size === 0) platformPane.current?.settleMotion();
+        };
+        const forgetKeys = () => navigationKeys.clear();
         const pointers = new Map<number, { x: number; y: number }>();
         const pointerDown = (event: PointerEvent) => {
             if (event.pointerType !== 'touch' || !initialized.current || !active.current.isVisible) return;
@@ -934,7 +947,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             }
             recordPdfNavigation(filePath, 'user-scroll');
         };
-        const pointerEnd = (event: PointerEvent) => { pointers.delete(event.pointerId); };
+        // A touch lifted ends the pan (this view does not fling): the last move is framed at rest.
+        const pointerEnd = (event: PointerEvent) => { if (pointers.delete(event.pointerId) && pointers.size === 0) platformPane.current?.settleMotion(); };
         touchHandler.current = (phase, event) => {
             if (phase === 'down') pointerDown(event);
             else if (phase === 'move') pointerMove(event);
@@ -949,7 +963,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         // moved the page under a selection being made.
         const pressEndsPace = () => wheelPace.current?.reset();
         wheelTarget.addEventListener('pointerdown', pressEndsPace, true);
-        host.addEventListener('keydown', keydown);
+        host.addEventListener('keydown', keydown); host.addEventListener('keyup', keyup); host.addEventListener('focusout', forgetKeys);
         if (capabilities.copy !== true) {
             host.addEventListener('pointerdown', pointerDown); host.addEventListener('pointermove', pointerMove);
             host.addEventListener('pointerup', pointerEnd); host.addEventListener('pointercancel', pointerEnd);
@@ -958,6 +972,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             touchHandler.current = () => {}; pointers.clear();
             observer.disconnect(); wheelTarget.removeEventListener('wheel', wheel); host.removeEventListener('keydown', keydown);
             wheelTarget.removeEventListener('pointerdown', pressEndsPace, true);
+            host.removeEventListener('keyup', keyup); host.removeEventListener('focusout', forgetKeys);
             host.removeEventListener('pointerdown', pointerDown); host.removeEventListener('pointermove', pointerMove);
             host.removeEventListener('pointerup', pointerEnd); host.removeEventListener('pointercancel', pointerEnd);
         };

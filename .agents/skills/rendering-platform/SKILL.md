@@ -175,11 +175,19 @@ draws differently because a GPU exists.
   resting view. The frozen view carries the camera's own `velocity` (world units/s over the window) and sticky `direction`. A
   scrollbar thumb drag is a contact (`isInteracting` from its first move): its first step is often many pages, which alone
   reads as a jump (one refused frame at every drag's start).
-  The scheduler frames the pane when the camera has been still `CAMERA_STOPPED_MS` (50 ms; `velocity` is 0 from then) and
+  The scheduler frames the pane when the camera has been still `CAMERA_STOPPED_MS` (45 ms; `velocity` is 0 from then) and
   again when that motion ends (`stillAt`, cause `invalidate:camera-still`), so layers see the stop and the rest without a
   settle timer of their own (framed only at the window's end, a pan that stopped dead planned for its last speed 100 ms more).
-  Never read motion from input events: wheel deltas are spiky, keys set none, and the board's wheel pan said nothing at all
-  (Annotate froze 2.2 s per fling).
+  45, not 50: the stop is framed at the third vsync after the last change, not the fourth (~16 ms off every trackpad stop);
+  never adaptive (a window from the input's cadence stopped a swipe 51 ms in). Never read motion from input events: wheel
+  deltas are spiky, keys set none, and the board's wheel pan said nothing at all (Annotate froze 2.2 s per fling).
+- **An input that knows it ended says so** (`PlatformPane.settleMotion()` → `CameraController.settle(at)`): the frame after
+  the camera's last change is at rest, instead of waiting out the stop window (65-67 ms after a release). Wired: a scrollbar
+  thumb's release (Original, Annotate), the last held navigation key's release (`PdfTiledView` keyup; boards through
+  `keyboard.ts` `navigationReleased`), a touch lifted on a PDF, a find reveal's end, and in the scheduler every glide, zoom
+  animation and fling it ran to its end. A move after the call cancels it; the frame that MAKES the last change is never the
+  resting one (a resting frame that moved is a jump, which the PDF layer may hold 150 ms), so it rests one frame later.
+  Never settle on a release that motion may follow (a wheel has no end event; a trackpad's momentum is more wheel).
 - **Camera motion is the scheduler's.** `glideTo(target, ms)` is on `PlatformPane` and on the `ScheduledPaneLease`:
   the scheduler's own frame loop moves the camera, and each glide cancels the one before it. `animatePan(delta)` is a
   glide of a pan delta over `GLIDE_MS` (320 ms; the board's Space+arrow paging and its pan use it). Reduced motion, a

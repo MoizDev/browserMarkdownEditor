@@ -268,8 +268,12 @@ export const CAMERA_MOTION_WINDOW_MS = 100;
 /** A camera still this long has no velocity, though it counts as moving for the rest of the window, and the pane is framed then
  * (`stillAt`) so its layers plan for the stop: a pan that stopped dead (a scrollbar drag, a sweep, the fast tail of a swipe at
  * twice zoom) was not framed again until the window ended, and a PDF kept planning for the last speed, no sharp tile asked and
- * its rasters busy with pages ahead, for those 100 ms (sharp 200-218 ms after the stop). Longer than held keys' 33 ms repeat. */
-const CAMERA_STOPPED_MS = 50;
+ * its rasters busy with pages ahead, for those 100 ms (sharp 200-218 ms after the stop). Longer than held keys' 33 ms repeat.
+ * 45, not 50: the timer fires, then waits for a frame, so at 50 the stop was framed at the fourth vsync after the last change
+ * (65-67 ms) and at 45 at the third (~16 ms off every trackpad stop: flick25 sharp 118 → 101 ms after it, flick60 118 → 102),
+ * with no false stop in a swipe at 60 Hz or under 4x CPU throttling. Not adaptive: a window taken from the input's own cadence
+ * stopped flick25 51 ms into the swipe. An input that knows it ended says so instead (`settle`). */
+const CAMERA_STOPPED_MS = 45;
 const STILL: Readonly<Point> = Object.freeze({ x: 0, y: 0 });
 
 export class CameraController {
@@ -289,6 +293,7 @@ export class CameraController {
     private steps = 0;
     private stepSmall = false;
     private directionValue: Readonly<Point> = Object.freeze({ x: 0, y: 0 });
+    private settledAt: Readonly<Camera> | null = null;
 
     constructor(camera: Camera, viewport: Viewport, constraint: CameraConstraint) {
         validateViewport(viewport);
@@ -349,8 +354,17 @@ export class CameraController {
      * ends with the window): the scheduler frames the pane then, so the layers see it. Null while the camera is not moving by itself. */
     stillAt(now = performance.now()): number | null {
         if (!this.cameraMoving(now)) return null;
+        if (this.settledAt) return this.changedAt;
         const stopped = this.changedAt + CAMERA_STOPPED_MS;
         return now < stopped ? stopped : this.changedAt + CAMERA_MOTION_WINDOW_MS;
+    }
+
+    /** The input that moved the camera ended and nothing follows it (a released scrollbar thumb or navigation key, the end of a
+     * glide, zoom animation or find reveal): the next frame is at rest, where waiting out `CAMERA_STOPPED_MS` framed the stop
+     * 65-67 ms after the release (a scrollbar drag sharp 50 ms after it instead of ~67-118). `at` is where it ended (the host's
+     * camera, when the host owns one; else this camera): a move after the release is new motion, and cancels it. */
+    settle(at: Camera = this.cameraValue): void {
+        this.settledAt = Object.freeze(constrainCamera(at, this.viewportValue, this.constraint));
     }
 
     private cameraMoving(now: number): boolean {
@@ -429,6 +443,15 @@ export class CameraController {
         // briefly instead of flashing paper. Measured (flings50 in
         // Annotate, the 820-page book): the board's wheel pan never said it was moving, so every frame with a page not yet drawn
         // was held back and the picture froze for 2.2 s, then jumped 23 pages.
+        // A settle rests the frame after the camera's last change, never the frame that makes it: a resting frame that moved is a
+        // jump, which may hold the old picture up to 150 ms (the PDF layer's hold rule) where the motion's own frame shows its
+        // stand-ins. A move since the settle was asked is new motion and cancels it.
+        const settled = this.settledAt;
+        this.settledAt = null;
+        if (settled && settled.x === ideal.x && settled.y === ideal.y && settled.z === ideal.z) {
+            if (changed) this.settledAt = settled;
+            else { this.steps = 0; this.stepSmall = false; this.changedAt = -Infinity; }
+        }
         const moving = this.hostMoving || this.cameraMoving(now);
         if (moving !== this.moving) { this.moving = moving; this.epoch++; }
         const trail = this.trail;

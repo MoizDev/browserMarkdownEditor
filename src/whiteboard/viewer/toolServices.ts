@@ -64,7 +64,7 @@ export interface BoardToolServicesOptions {
     readonly sampleToSurface: (sample: RealSample) => Point;
     readonly clientToSurface: (x: number, y: number) => Point;
     readonly interaction: { invalidate(): void; cameraChanged(): void };
-    readonly platform: () => { animateZoom(targetZ: number, anchor?: Point): void; animatePan(delta: Point, durationMs: number): void; glideTo(target: Camera, durationMs: number): void; startFling(samples: readonly TouchPanSample[]): void; cancelMotion(): void };
+    readonly platform: () => { animateZoom(targetZ: number, anchor?: Point): void; animatePan(delta: Point, durationMs: number): void; glideTo(target: Camera, durationMs: number): void; startFling(samples: readonly TouchPanSample[]): void; cancelMotion(): void; settleMotion(): void };
     readonly ui: {
         readonly mac: boolean;
         readonly text: BoardTextEditorOptions['ui'];
@@ -322,6 +322,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         animateZoom: (zoom, anchor) => { options.platform().cancelMotion(); options.platform().animateZoom(camera.clampZoom(zoom), anchor); },
         startFling: samples => options.platform().startFling(samples),
         cancelMotion: () => options.platform().cancelMotion(),
+        settleMotion: () => options.platform().settleMotion(),
         editing: () => !!text.manager.current, textInput: text.input, isDirectPen: ui.isDirectPen,
         handleDoubleClick: (surface, world, time) => select.doubleClickHandle(surface, world, time),
         commands: { run: (id, event) => {

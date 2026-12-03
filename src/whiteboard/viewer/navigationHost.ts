@@ -9,7 +9,7 @@ import { attachBoardNavigation, type BoardNavigationOptions } from './navigation
 export interface BoardNavigationHostOptions {
     readonly camera: CameraController;
     readonly viewport: () => Viewport;
-    readonly platform: () => Pick<PlatformPane, 'startFling' | 'animateZoom' | 'animatePan' | 'cancelMotion'> | null;
+    readonly platform: () => Pick<PlatformPane, 'startFling' | 'animateZoom' | 'animatePan' | 'cancelMotion' | 'settleMotion'> | null;
     readonly visible: () => boolean;
     readonly current: () => boolean;
     readonly changed: () => void;

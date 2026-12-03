@@ -744,6 +744,11 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
         animatePan(delta, durationMs) { if (!disposed && visible) frameLease?.animatePan(delta, durationMs); },
         glideTo(target, durationMs) { if (!disposed && visible) frameLease?.glideTo(target, durationMs); },
         cancelMotion() { if (!disposed && visible) frameLease?.cancelMotion(); },
+        settleMotion() {
+            if (disposed || !visible) return;
+            camera.settle(options.readCamera());
+            lifecycle?.invalidate('settle');
+        },
         captureRegion(worldRect, maxSidePx, captureOptions) {
             if (disposed) return Promise.reject(new Error('Pane capture is unavailable'));
             // Session capture owns its own revision lease and survives later pane unmount.

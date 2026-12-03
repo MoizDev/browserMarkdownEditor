@@ -1292,6 +1292,13 @@ export class FrameScheduler {
         const motion = entry.motion;
         if (!motion) return;
         const camera = entry.pane.camera;
+        this.stepMotion(entry, motion, camera, timestamp);
+        // The motion this loop ran is over (a glide, a zoom animation, a touch fling): its last step is framed at rest, not
+        // 45 ms later by the camera's stop window.
+        if (entry.motion === null) camera.settle();
+    }
+
+    private stepMotion(entry: PaneEntry, motion: Motion, camera: CameraController, timestamp: number): void {
         if (motion.kind === 'fling') {
             const dt = Math.max(0, timestamp - motion.lastTime) / 1000;
             const decay = Math.exp(-dt / 0.240);

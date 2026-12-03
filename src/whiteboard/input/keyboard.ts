@@ -172,6 +172,8 @@ export interface KeyboardActions {
   navigation?(): KeyboardNavigationPriority
   gestureActive?(): boolean
   typeText?(text: string): boolean
+  /** The last held key that scrolled or panned the view was released: the view's motion ended with it. */
+  navigationReleased?(): void
   clearLatches(): void
 }
 
@@ -187,6 +189,7 @@ const BROWSER_ZOOM_KEYS: ReadonlySet<string> = new Set(['+', '0'])
 
 export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac: boolean): () => void {
   const started = new Map<string, string>()
+  const navigating = new Set<string>()
   let spaceHeld = false
   let spacePage: 'Space' | 'ShiftSpace' | null = null, spacePressed = false, spaceRepeated = false
   let spaceUsed = false, spaceMoved = false, spaceRepeatSeen = false, spaceFrom: { x: number, y: number } | null = null
@@ -238,7 +241,7 @@ export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac
         if ((scrollKey === 'Space' || scrollKey === 'ShiftSpace') && actions.shortcutsEnabled?.() !== false) {
           if (event.repeat) {
             spaceRepeatSeen = true
-            if (spacePage && !spacePressed && !spaceUsed && !spaceMoved) { spaceRepeated = true; navigation.scroll(spacePage) }
+            if (spacePage && !spacePressed && !spaceUsed && !spaceMoved) { spaceRepeated = true; if (navigation.scroll(spacePage)) navigating.add(code) }
             consume(); return
           }
           if (actions.run('pan.hold', event)) {
@@ -247,7 +250,7 @@ export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac
             consume(); return
           }
         }
-        if (navigation.scroll(scrollKey)) { consume(); return }
+        if (navigation.scroll(scrollKey)) { navigating.add(code); consume(); return }
       }
       if (/^Arrow(Left|Right|Up|Down)$/.test(event.key) && actions.shortcutsEnabled?.() !== false) {
         const paging = spaceHeld && !!navigation.page
@@ -255,7 +258,7 @@ export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac
         if (!mayRepeat(id)) { consume(); return }
         const handled = paging ? navigation.page!(event.key)
           : navigation.hasSelection && actions.enabled() ? navigation.nudge(event.key, event.shiftKey) : navigation.pan(event.key, event.shiftKey)
-        if (handled) { if (paging) spaceUsed = true; fired(id); return }
+        if (handled) { if (paging) spaceUsed = true; else if (id.startsWith('pan')) navigating.add(code); fired(id); return }
       }
     }
     const physical: Record<string, string> = { Period: '.', Comma: ',', Equal: '=', Minus: '-', Slash: '/', Quote: "'", BracketLeft: '[', BracketRight: ']' }
@@ -284,6 +287,9 @@ export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac
   }
   const keyup = (event: KeyboardEvent): void => {
     started.delete(event.code || event.key)
+    // A held scroll or pan key moves the view by its repeats, so its release is the stop: framed at once, not by the camera's
+    // stop window (`settleMotion`). Only once no other such key is held, or a frame between two keys' repeats would rest.
+    if (navigating.delete(event.code || event.key) && navigating.size === 0) actions.navigationReleased?.()
     if (actions.visible() && !actions.modalOpen() && !actions.editing() && root.contains(document.activeElement)) {
       const accel = mac ? event.key !== 'Meta' && event.metaKey : event.ctrlKey
       actions.modifierChanged?.({ shift: event.shiftKey, alt: event.altKey, control: event.ctrlKey, accel })
@@ -297,7 +303,7 @@ export function installKeyboard(root: HTMLElement, actions: KeyboardActions, mac
     if (event.key.toLowerCase() === 'z' || event.code === 'KeyZ') actions.run('zoom.release', event)
     if (event.key === ',' || event.code === 'Comma') actions.run('pointer.release', event)
   }
-  const clear = (): void => { started.clear(); spaceHeld = false; spacePage = null; spaceFrom = null; actions.clearLatches() }
+  const clear = (): void => { started.clear(); navigating.clear(); spaceHeld = false; spacePage = null; spaceFrom = null; actions.clearLatches() }
   const blur = (): void => { clear() }
   const visibility = (): void => { if (document.visibilityState === 'hidden') clear() }
   const focusout = (event: FocusEvent): void => {

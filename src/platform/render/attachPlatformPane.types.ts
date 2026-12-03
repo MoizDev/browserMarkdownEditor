@@ -98,6 +98,10 @@ export interface PlatformPane {
     animatePan(delta: Point, durationMs: number): void;
     glideTo(target: Camera, durationMs: number): void;
     cancelMotion(): void;
+    /** The input moving the camera ended and nothing follows it (a released scrollbar thumb or navigation key, a touch lifted
+     * without a fling, the end of a reveal the host animates): the next frame is at rest, without waiting out the camera's stop
+     * window. A move after this call is new motion. Glides, flings and zoom animations settle by themselves. */
+    settleMotion(): void;
     captureRegion(worldRect: Rect, maxSidePx: number, options: CompositorCaptureOptions): Promise<ImageBitmap>;
     captureBlob(worldRect: Rect, maxSidePx: number, options: CompositorCaptureOptions): Promise<Blob>;
     captureExportBlob(worldRect: Rect, maxSidePx: number, options: CaptureExportOptions): Promise<Blob>;

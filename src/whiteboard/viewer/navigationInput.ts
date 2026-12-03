@@ -13,7 +13,7 @@ export interface BoardNavigationOptions {
     visible(): boolean;
     current(): boolean;
     viewport(): Viewport;
-    platform(): Pick<PlatformPane, 'startFling' | 'animateZoom' | 'animatePan' | 'cancelMotion'> | null;
+    platform(): Pick<PlatformPane, 'startFling' | 'animateZoom' | 'animatePan' | 'cancelMotion' | 'settleMotion'> | null;
     changed(): void;
     interactionChanged?(active: boolean): void;
     onError(error: unknown): void;
@@ -177,6 +177,7 @@ export function attachBoardNavigation(options: BoardNavigationOptions): () => vo
             if (id === 'escape') { run(flush); return true; }
             return options.keyboard?.command?.(id) ?? false;
         },
+        navigationReleased: () => run(() => options.platform()?.settleMotion()),
         clearLatches: () => run(flush),
     }, options.mac);
     const blur = () => run(flush);

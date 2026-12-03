@@ -128,7 +128,7 @@ export interface NativeViewLease extends BoardViewLease<object> {
 }
 let serial = 0;
 const detached = (): never => { throw new Error('The board platform is not attached'); };
-const DETACHED_MOTION = Object.freeze({ cancelMotion() {}, animateZoom: detached, animatePan: detached, glideTo: detached, startFling: detached });
+const DETACHED_MOTION = Object.freeze({ cancelMotion() {}, settleMotion() {}, animateZoom: detached, animatePan: detached, glideTo: detached, startFling: detached });
 
 export function createNativeViewLease(options: {
     board: ComposedBoardSession;
@@ -601,8 +601,9 @@ export function createNativeViewLease(options: {
         setScrollDragging(active) {
             if (disposed || scrollDragging === active) return;
             scrollDragging = active;
-            // Read only in a frame: the end of a drag is owed one, or the view stayed moving.
-            if (!active) platformPane?.invalidate('scroll-drag-end');
+            // The release is the stop: the next frame rests (and is owed, or the view stayed moving), where the camera's stop
+            // window framed it 65-67 ms later.
+            if (!active) platformPane?.settleMotion();
         },
         subscribeFrame(listener) { frameListeners.add(listener); return () => frameListeners.delete(listener); },
         zoomBy(factor) {

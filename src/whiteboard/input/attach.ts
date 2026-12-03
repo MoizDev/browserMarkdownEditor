@@ -78,6 +78,7 @@ export interface BoardInputServices {
   cameraChanged(): void
   startFling?(samples: readonly TouchPanSample[]): void
   cancelMotion?(): void
+  settleMotion?(): void
   edgeScrolling?(): boolean
   invertMouseZoom?(): boolean
   mouseWheel?(): boolean
@@ -609,6 +610,7 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     // still landing (a key's nudge, delete, style or turn of many items under a hold; a paste or a duplicate) is left to
     // land. Cancelled, a nudge of 220 PDF annotations followed by a click on the vault switcher was dropped and the switch
     // found nothing to save (aborted 57 ms after the key), and a paste followed by a click on Reload was lost.
+    navigationReleased: () => services.settleMotion?.(),
     clearLatches: () => { services.textInput?.cancelPending(); cancelContinuations(); if (router.activeOwner || !session.isEditLanding) services.cancelPendingGestures(); spaceHeld = false; zoomHeld = false; shiftHeld = false; overview.leave(); showZoomCursor(); cursor.escape(); pointer.interrupt('flush'); modifierRelease.releaseAll(); services.clearLatches?.() },
     run: runBound,
   }, services.mac)

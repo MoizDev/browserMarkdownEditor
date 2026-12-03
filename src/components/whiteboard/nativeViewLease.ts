@@ -38,6 +38,7 @@ import { createBoardNavigationHost } from '../../whiteboard/viewer/navigationHos
 import type { ViewerEngine, ViewerSnapshot, ViewerViewParams } from '../../whiteboard/viewer/types';
 import { paintKey, type BoardViewLease, type BoardViewParameters, type BoardViewSnapshot } from './boardHostRuntime';
 import { createNativeViewPlatform } from './nativeViewPlatform';
+import type { WheelPacer } from '../../whiteboard/input/navigation';
 import { createNativeEditingLease, type NativeEditingToolOptions, type NativeEmbedInfrastructure } from './nativeEditingLease';
 import { createBoardAccessibilityDom } from '../../whiteboard/viewer/accessibilityDom';
 import { createSelectionHandles } from '../../whiteboard/viewer/selectionHandles';
@@ -53,6 +54,7 @@ export interface NativePdfBackdrop {
     isCurrentSource?(): boolean;
     setVisible(visible: boolean, focused: boolean): void;
     notePresentation?(backend: CompositorBackend): void;
+    readonly wheelPace?: WheelPacer;
     dispose(): void;
 }
 
@@ -372,7 +374,7 @@ export function createNativeViewLease(options: {
         camera, viewport: refreshViewport, current: candidate => current() && candidate.documentId === token.documentId &&
             candidate.session === token.session && candidate.vaultEpoch === token.vaultEpoch && candidate.bytesGeneration === token.bytesGeneration,
         visible: () => parameters.visible, focused: () => parameters.focused, paged: board.doc.kind !== 'whiteboard',
-        host, identity, clipboard: edit.clipboard, onEmbedInfrastructure: edit.onEmbedInfrastructure, certifyPresentation,
+        wheelPace: () => backdrop?.wheelPace ?? null, host, identity, clipboard: edit.clipboard, onEmbedInfrastructure: edit.onEmbedInfrastructure, certifyPresentation,
         bindClipboard: element => edit.clipboard.attach(element, lease, () => parameters.theme, options.onNotice, true,
             () => inputPermitted && parameters.mode === 'edit' && edit.canMutate(), edit.print),
         toolOptions: { runtime, engine: viewer, images, camera, token, alwaysSnap: () => getBoardPreferences().isSnapMode,

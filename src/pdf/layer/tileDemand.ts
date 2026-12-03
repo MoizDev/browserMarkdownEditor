@@ -20,8 +20,8 @@ export interface PdfTileRequest {
     /** Sent at the pool's wanted priority (0/1) even when off screen: a preview the motion reaches soon is the only thing that will
      * cover its page. Prefetch priority 2 is preempted and backed off by the pool. */
     readonly urgent: boolean;
-    /** At rest: the preview of the page next to the view on either side, which the first frame of a scroll draws; part of the
-     * view's working set. */
+    /** At rest: the preview of a page next to the view on either side (`REST_NEIGHBOURS`), which the first wheel event of a swipe
+     * reaches; part of the view's working set. */
     readonly adjacent?: boolean;
     readonly distance: number;
 }
@@ -47,6 +47,9 @@ export interface PdfDemandInput {
     readonly zooming?: boolean;
     /** Seconds a preview asked now takes to land, as the layer has measured it (`PREVIEW_LATENCY_S` before any has). */
     readonly previewLatency?: number;
+    /** World distance a paced wheel scroll still owes the view (signed, + down; `wheelPace.ts`): it waits at the edge of its
+     * pictures for the pages ahead. */
+    readonly owedScroll?: number;
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
 
@@ -82,6 +85,12 @@ const PREVIEW_URGENT_S = 0.4;
 // page crossed the screen as paper (canvas2d, flings50: 58-74% of the view blank for three frames).
 export const PREVIEW_LATENCY_S = 0.05;
 const PREVIEW_AHEAD_REST_VIEWPORTS = 1.5, PREVIEW_BEHIND_VIEWPORTS = 0.5, PREVIEW_URGENT_MIN_VIEWPORTS = 0.5;
+// A view at rest keeps ready the previews of the pages a hard flick's first wheel event reaches, either way (the next motion's way is
+// unknown: the last one's said up after a page jump up, and the page below had no picture at the swipe's first frame), as part of
+// its working set: that event alone moves ~3.4 viewports at fit width (2,791 px of an 823 px view, DPR 2), past the next page, and
+// asked as prefetch on a low-memory profile the page after it was refused at rest (90 refusals) and the swipe began by waiting
+// ~100 ms for it. At most two pages each way: zoomed out, those viewports hold many.
+const REST_NEIGHBOUR_VIEWPORTS = 3.5, REST_NEIGHBOURS = 2;
 export const PREVIEW_AHEAD_MAX_VIEWPORTS = 12;
 const PREVIEW_MAX_PAGES = 16;
 // No sharp tile is started while the view crosses more than this many viewports a second: nothing drawn at that speed is seen
@@ -103,6 +112,7 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     // each variant keyed a new tile and re-rastered identical pixels. Twelve significant digits is far below a texel.
     const scale = motionScale ?? exactScale(Number(input.rasterScale.toPrecision(12)));
     const speed = input.moving ? Math.abs(input.velocity.y) : 0;
+    const owed = input.owedScroll ?? 0;
     const down = input.direction.y >= 0;
     const documentToken = renderTokenKey(input.token);
     const centreX = viewport.x + viewport.width / 2, centreY = viewport.y + viewport.height / 2;
@@ -132,12 +142,13 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     };
 
     // Previews along the camera's path.
-    const ahead = Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS,
-        Math.max(viewport.height * PREVIEW_AHEAD_REST_VIEWPORTS, speed * PREVIEW_LOOKAHEAD_S));
-    // At rest the next motion's direction is unknown: the last one's (sticky) said up after a page jump up, and the page below,
-    // where the swipe went, had no picture at its first frame. Both sides are looked ahead of.
-    const behind = viewport.height * (input.moving ? PREVIEW_BEHIND_VIEWPORTS : PREVIEW_AHEAD_REST_VIEWPORTS);
-    const urgent = Math.max(viewport.height * PREVIEW_URGENT_MIN_VIEWPORTS, speed * PREVIEW_URGENT_S);
+    // A view that owes a paced scroll waits for the pages it owes, in order, whatever its own speed says: planned by its speed alone
+    // (or skipping the pages it would leave before a preview landed), the one renderer drew the shown page's sharp tiles or pages
+    // past the debt, and the view stood at the edge of its pictures (prototype, flick60 on one renderer: a page every 133-184 ms).
+    const ahead = Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS, Math.max(viewport.height *
+        (input.moving ? PREVIEW_AHEAD_REST_VIEWPORTS : REST_NEIGHBOUR_VIEWPORTS), speed * PREVIEW_LOOKAHEAD_S, Math.abs(owed) + viewport.height));
+    const behind = viewport.height * (input.moving ? PREVIEW_BEHIND_VIEWPORTS : REST_NEIGHBOUR_VIEWPORTS);
+    const urgent = Math.max(viewport.height * PREVIEW_URGENT_MIN_VIEWPORTS, speed * PREVIEW_URGENT_S, Math.min(Math.abs(owed), viewport.height * 2));
     const top = down ? viewport.y - behind : viewport.y - ahead;
     const bottom = down ? viewport.y + viewport.height + ahead : viewport.y + viewport.height + behind;
     const lowRegion = { x: viewport.x, y: top, width: viewport.width, height: bottom - top };
@@ -147,7 +158,7 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
         if (rect.y >= bottom) break;
         if (rect.y + rect.height <= top || rect.width <= 0 || rect.height <= 0) continue;
         const remaining = down ? rect.y + rect.height - viewport.y : viewport.y + viewport.height - rect.y;
-        if (speed > 0 && remaining < speed * (input.previewLatency ?? PREVIEW_LATENCY_S)) continue;
+        if (!owed && speed > 0 && remaining < speed * (input.previewLatency ?? PREVIEW_LATENCY_S)) continue;
         const onScreen = rect.y < viewport.y + viewport.height && rect.y + rect.height > viewport.y;
         const gap = onScreen ? 0 : down ? rect.y - (viewport.y + viewport.height) : viewport.y - (rect.y + rect.height);
         previewPages.push({ index, gap: gap < 0 ? viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS - gap : gap });
@@ -155,7 +166,7 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     previewPages.sort((a, b) => a.gap - b.gap || a.index - b.index);
     const previewRank = (priority: TileDemandClass, gap: number): PdfRequestRank =>
         priority === 'visible-hole' ? 0 : priority === 'prefetch' && gap <= urgent ? 1 : 3;
-    let adjacentBelow = false, adjacentAbove = false;
+    let neighboursBelow = 0, neighboursAbove = 0;
     for (const { index, gap } of previewPages.slice(0, PREVIEW_MAX_PAGES)) {
         const rect = stack.rects[index];
         const low = lowCoveragePlan(rect.width, rect.height, input.fitWidthZoom, input.nominalDpr);
@@ -172,15 +183,16 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
         const priority = classOf(index, rect);
         const rank = previewRank(priority, gap);
         const below = rect.y >= viewport.y + viewport.height, above = rect.y + rect.height <= viewport.y;
-        const adjacent = !input.moving && priority === 'prefetch' && (below && !adjacentBelow || above && !adjacentAbove);
-        if (adjacent && below) adjacentBelow = true;
-        if (adjacent && above) adjacentAbove = true;
+        const adjacent = !input.moving && priority === 'prefetch' &&
+            (below && neighboursBelow < REST_NEIGHBOURS || above && neighboursAbove < REST_NEIGHBOURS);
+        if (adjacent && below) neighboursBelow++;
+        if (adjacent && above) neighboursAbove++;
         requests.push({ key, text: tileKeyString(key), page: index, tile, scale: previewScale, level: 'low', priority, rank,
             urgent: rank <= 1, adjacent, distance: gap });
     }
 
     // Sharp tiles: on screen and a little ahead, unless the view moves too fast for them to be seen.
-    if (speed < FULL_RES_MAX_VIEWPORTS_PER_S * viewport.height) {
+    if (!owed && speed < FULL_RES_MAX_VIEWPORTS_PER_S * viewport.height) {
         const prefetch = tilePrefetchRegion(viewport, input.velocity, false, input.direction);
         const pages: Array<{ index: number; distance: number }> = [];
         for (let index = Math.max(0, pageAt(stack, prefetch.y)); index < stack.rects.length; index++) {

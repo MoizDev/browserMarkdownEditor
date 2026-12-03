@@ -110,6 +110,17 @@ come back to either.
   tiles ahead. A preview the motion reaches soon is `urgent`: sent at priority 0/1, never the pool's preempted priority 2, and
   its CPU bytes asked as need, not prefetch. No sharp tile starts above `FULL_RES_MAX_VIEWPORTS_PER_S` (3). Measured on the
   820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview and is ~3x sharper.
+- **A wheel scroll is paced by the pictures** (`wheelPace.ts` `WheelPace`; Original's `PdfTiledView` wheel and Annotate's board
+  wheel through the backdrop's `WheelPacer`, `attach.ts`): it carries the view only as far as at least a third of a viewport of
+  some page with a picture (`picturedPages`, failed pages count) stays in view, slowing as it nears that edge rather than stopping
+  dead; the rest is OWED and paid per frame as pages land (at most a viewport a frame beyond the wheel's own step; after 250 ms
+  with nothing landing it moves on anyway). With pictures all the way, and a quarter viewport beyond the wheel's step to spare, it
+  follows the wheel exactly (followed right to the edge, it held a frame and jumped two: jitter p95 16 on four renderers). Keys, the scrollbar, links,
+  find and zoom are never paced, and any camera move it did not make ends the debt, as does a press (a touch stops momentum). Why: a hard flick asks ~120 pages/s and one
+  renderer draws 35-40 previews/s; moved anyway, the view crossed white pages one stride a frame, which the screen shows as a
+  freeze then a 5-10-page teleport (Chrome's viewer trails its flick by up to 15 pages instead). The owed scroll is motion for the
+  plan (`owedScroll`): previews as far ahead as the debt, in order, no "leaves before it lands" skip, no sharp tiles; and a wheel
+  is motion from its first event (`isInteracting`, 34 ms).
 - **Issuing** (`tileLayer.ts` `prepare`): `RASTERS_IN_FLIGHT` (8) moving or not (3/4 left the layer full in ~90% of prepares);
   an in-flight preview whose page is on screen or still ahead is never cancelled by a window that flapped, and one that LANDED
   for such a page is uploaded first, never dropped unuploaded (left out of the plan as "leaving soon", it was thrown away as
@@ -130,9 +141,10 @@ come back to either.
   pages passed stayed resident). A texture the picture waits on asks quietly, then takes only the bytes it needs from the layer's
   own room (`reclaimFor`: kept previews LRU, unplanned sharp tiles, then planned ones farthest first), and only then asks as need:
   dropping every off-view texture at once threw away the landed previews of the next pages (one renderer, flings50: 19 drawn
-  twice). At rest the previews of BOTH neighbouring pages are in the working set (`adjacent`, asked as need): the next motion's
-  direction is unknown, and a swipe's first frame found its next page blank. At rest, sharp tiles no plan wants and more than
-  a viewport from the view are dropped (`trimAtRest`; a fling left ~162 MB resident at rest).
+  twice). At rest the previews of the pages a swipe's first wheel event reaches, two each way (`REST_NEIGHBOURS`, 3.5 viewports),
+  are in the working set (`adjacent`, asked as need): the next motion's direction is unknown, that event alone moves ~3.4 viewports,
+  and asked as prefetch on a low-memory profile the second page was refused and the paced swipe waited ~100 ms for it. At rest,
+  sharp tiles no plan wants and more than a viewport from the view are dropped (`trimAtRest`; a fling left ~162 MB resident at rest).
 - A tile owns a GPU texture taken from the layer's pool (`texturePool.ts` `take`/`release`, at most 8 free, cleared at rest);
   its CPU bitmap lease is released once GPU-resident.
   `evictGpu` clears the free pool, then off-view and other-scale tiles, farthest first; a tile on screen or drawn by

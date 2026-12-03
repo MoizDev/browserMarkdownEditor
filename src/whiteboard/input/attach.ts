@@ -10,7 +10,7 @@ import { createKeyboardCursor } from './keyboardCursor'
 import { LiveInk, WetInkHandover } from './liveInk'
 import { InkContinuationGesture } from './continueInkGesture'
 import type { InkContinuation } from './continueInk'
-import { installWheel, TouchArbiter, type ContactPoint } from './navigation'
+import { installWheel, TouchArbiter, type ContactPoint, type WheelPacer } from './navigation'
 import { MappingHistory } from './pointer'
 import { PointerRouter, type PointerRoute } from './pointerRouter'
 import { ChromeToolDrag } from './chromeDrag'
@@ -51,6 +51,7 @@ export interface BoardInputView {
   readonly current: (token: InputToken) => boolean
   readonly visible: () => boolean
   readonly paged: boolean
+  readonly wheelPace?: () => WheelPacer | null
 }
 export interface BoardInputServices {
   readonly tools: ToolState
@@ -522,8 +523,21 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
       }
     }
   })
+  // A paced wheel scroll (a PDF in Annotate) pays what it owes once per input frame, as pages land.
+  // A press ends it where the view is, as a touch on the trackpad stops its momentum: paid on, the catch-up moved the board under
+  // the new gesture and cancelled a marquee or a drag at every frame.
+  const stopPaceFrames = view.wheelPace ? view.wet.onInputFrame(() => {
+    const pacer = view.wheelPace?.()
+    if (!current() || !pacer?.owed()) return
+    pacer.frame(view.camera, performance.now())
+    cancelForCamera()
+    services.cameraChanged()
+  }) : null
+  const pressEndsPace = () => view.wheelPace?.()?.stop()
+  if (view.wheelPace) view.surface.addEventListener('pointerdown', pressEndsPace, true)
+  const stopPace = () => { stopPaceFrames?.(); view.surface.removeEventListener('pointerdown', pressEndsPace, true) }
   const stopWheel = installWheel(view.surface, {
-    camera: view.camera, paged: view.paged, toSurface: view.clientToSurface, invertZoom: () => services.invertMouseZoom?.() ?? false, mouseWheel: () => services.mouseWheel?.() ?? false,
+    camera: view.camera, paged: view.paged, pacer: () => view.wheelPace?.() ?? null, toSurface: view.clientToSurface, invertZoom: () => services.invertMouseZoom?.() ?? false, mouseWheel: () => services.mouseWheel?.() ?? false,
     owns: event => current() && services.ownsWheel(event),
     changed: () => {
       cancelForCamera()
@@ -788,7 +802,7 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     view.surface.removeEventListener('pointercancel', up, true)
     view.surface.removeEventListener('lostpointercapture', up, true)
     services.tools.releasePenOwner(owner, performance.now()); stopPenContacts(); stopSharedPenMode()
-    stopPenMode?.(); stopKeys(); stopWheel(); stopFrame(); stopSession(); stopMirror()
+    stopPenMode?.(); stopKeys(); stopWheel(); stopPace(); stopFrame(); stopSession(); stopMirror()
     try { stopWet() } finally { handover.dispose() }
     if (attached.get(view.surface) === detach) attached.delete(view.surface)
     services.tools.releaseInput(owner)

@@ -123,9 +123,22 @@ export class TouchArbiter {
   }
 }
 
+/** Paces a paged board's vertical wheel scroll by the pictures its backdrop has (a PDF's pages, `pdf/layer/wheelPace.ts`). */
+export interface WheelPacer {
+  /** A vertical wheel scroll of `deltaY` surface pixels: moves the camera as far as it may go now and owes the rest. */
+  wheel(camera: CameraController, deltaY: number): void
+  /** Once per input frame: pays what is owed; true while something is still owed. */
+  frame(camera: CameraController, now: number): boolean
+  owed(): boolean
+  /** Ends what is owed where the view is (a press, as a touch on the trackpad stops its momentum). */
+  stop(): void
+}
+
 export interface WheelAdapterOptions {
   readonly camera: CameraController
   readonly paged: boolean
+  /** A paged board's pixel wheel scroll goes through this pacer when it has one. */
+  readonly pacer?: () => WheelPacer | null
   readonly toSurface: (x: number, y: number) => Point
   readonly owns: (event: WheelEvent) => boolean
   readonly changed: () => void
@@ -146,7 +159,9 @@ export function installWheel(root: HTMLElement, options: WheelAdapterOptions): (
       const anchor = options.toSurface(event.clientX, event.clientY)
       options.camera.zoomTo(options.camera.camera.z * (1 - direction * turn), anchor)
     } else {
-      options.camera.panWheel({ deltaX: options.paged ? 0 : event.deltaX, deltaY: event.deltaY, deltaMode: mode, shift: !options.paged && event.shiftKey })
+      const pacer = options.paged && mode === 'pixel' ? options.pacer?.() : null
+      if (pacer) pacer.wheel(options.camera, event.deltaY)
+      else options.camera.panWheel({ deltaX: options.paged ? 0 : event.deltaX, deltaY: event.deltaY, deltaMode: mode, shift: !options.paged && event.shiftKey })
     }
     event.preventDefault(); event.stopPropagation(); options.changed()
   }

@@ -1,4 +1,5 @@
 import { fitWidthZ, pageAt, pageInView, pageStack } from '../../platform/render';
+import type { CameraController } from '../../platform/render/camera';
 import type { Camera, Rect, RenderToken, ViewState } from '../../platform/render';
 import type { CaptureRequest, CaptureSnapshot } from '../../platform/render/capture';
 import type { CompositorBackend } from '../../platform/render/compositor.types';
@@ -14,6 +15,7 @@ import { pdfPageLayerDefinition } from '../layer/definition';
 import { createPdfCaptureSnapshot } from '../layer/captureSnapshot';
 import { getPdfSessionMirrors } from '../layer/tileMirror';
 import { createPdfTileProducer } from '../layer/tileProducer';
+import { WheelPace, type WheelPaceView } from '../layer/wheelPace';
 import { consumePdfTileArrival } from '../pool/arrivalWindow';
 import type { PdfPool } from '../pool/types';
 import { pdfDocKey } from '../worker/protocol';
@@ -193,8 +195,31 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
             pageVariant: page => emphasis.variant(page).variant, fontEpoch: getPdfFontEpoch(pdf.docKey), stack, geometryDigest,
             viewport: { x: view.camera.x, y: top, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
             rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, NO_INSETS),
-            nominalDpr: Math.min(view.viewport.dpr, 2) };
+            nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: pace.owed() };
     } });
+    // The board's wheel over the PDF is paced as Original's is (`wheelPace.ts`), by the pictures this backdrop has.
+    const pace = new WheelPace({ stack: () => stack,
+        pictured: () => layer.current()?.picturedPages(presentedOn !== 'canvas2d') ?? null });
+    const paceView = (camera: CameraController): WheelPaceView => {
+        const { z } = camera.camera, bounds = camera.bounds;
+        return { height: camera.viewport.height / z, zoom: z, minY: bounds.minY, maxY: bounds.maxY };
+    };
+    const wheelPace = {
+        wheel(camera: CameraController, deltaY: number) {
+            const current = camera.camera, y = pace.wheel(current.y, deltaY / current.z, paceView(camera));
+            if (y !== current.y) camera.setCamera({ ...current, y });
+        },
+        frame(camera: CameraController, now: number) {
+            if (!pace.owed()) return false;
+            const current = camera.camera;
+            const y = isCurrent() && lease.visible && options.isVisible() ? pace.frame(current.y, paceView(camera), now) : null;
+            if (y === null) { pace.reset(); return false; }
+            if (y !== current.y) camera.setCamera({ ...current, y });
+            return pace.owed() !== 0;
+        },
+        owed: () => pace.owed() !== 0,
+        stop: () => pace.reset(),
+    };
     let unsubscribeTransition: (() => void) | undefined;
     const observeTransition = () => {
         unsubscribeTransition?.(); unsubscribeTransition = undefined;
@@ -285,7 +310,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
                 release() { try { snapshot.release(); } finally { releaseFont(); } } };
         } catch (error) { releaseFont(); throw error; }
     };
-    return { pages: document.pages.map(page => ({ width: page.width, height: page.height })), layers: [definition], setVisible, captureSnapshot,
+    return { pages: document.pages.map(page => ({ width: page.width, height: page.height })), layers: [definition], setVisible, captureSnapshot, wheelPace,
         fontEpoch: () => getPdfFontEpoch(pdf.docKey),
         notePresentation(backend) {
             presentedOn = backend;

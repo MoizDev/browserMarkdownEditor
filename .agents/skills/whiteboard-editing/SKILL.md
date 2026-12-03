@@ -173,6 +173,8 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   `render/conservativeConnector.ts` pads its envelope by the same leg.
 - Translation commits positions rounded to 1e-6 board units (`geom/runtimeTranslation.ts`, `cleanPlacement`); the
   live preview keeps exact arithmetic, so a grid-snapped drop no longer commits 119.99999999999994.
+- A paged board's pixel wheel scroll goes through the view's `WheelPacer` when it has one (a PDF backdrop's, paced by the pages it
+  has pictures of: `pdf-and-drawings`); its debt is paid on the wet layer's input frame in `attach.ts`, with `cameraChanged`.
 - Navigation: `input/navigation.ts` and the wheel, touch and pinch modules (`cameraZoom.ts`, `oneFingerZoom.ts`,
   `touchDoubleTap.ts`, `panFling.ts`, `zoomBrush.ts`, `edgeScroll.ts`). Space + arrow pages through
   `viewer/keyboardNavigation.ts`: the glide lasts `PAGE_GLIDE_MS` (320 ms) times the board's animation speed, and

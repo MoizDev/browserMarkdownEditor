@@ -6,6 +6,7 @@ import type { Viewport } from '../../platform/types';
 import type { BoardRuntime } from '../host/runtime';
 import { attachBoardInput, type BoardInputMode, type BoardInputServices, type BoardInputView, type BoardWetLayer } from '../input/attach';
 import { MappingHistory, presentedMapping } from '../input/pointer';
+import type { WheelPacer } from '../input/navigation';
 import type { InputToken, RealSample } from '../input/tool';
 import type { BoardSession } from '../session/BoardSession';
 import type { PaintSource } from '../render/paintStream';
@@ -36,6 +37,8 @@ export interface BoardInputHostOptions {
     readonly mode: BoardInputMode;
     readonly a11y: BoardInputView['a11y'];
     readonly paged: boolean;
+    /** The pacer of a paged board's wheel scroll, read at each use: a PDF's backdrop is replaced on a rebind. */
+    readonly wheelPace?: () => WheelPacer | null;
     services(surface: HTMLElement, overlay: HTMLElement, wet: BoardWetLayer, ports: BoardInputHostPorts): BoardInputServices;
     released?(): void;
     presented?(revision: number, token: RenderToken, frame?: PaintSource, context?: ViewerPaintPresentation): void;
@@ -128,6 +131,7 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
         const services = options.services(surface, overlay, wet, { mappings, sampleToSurface, clientToSurface, schedule });
         const view: BoardInputView = {
             surface, camera: options.camera, wet, token: inputToken, mappings, a11y: options.a11y, paged: options.paged,
+            ...(options.wheelPace ? { wheelPace: options.wheelPace } : {}),
             visible: () => enabled && current(), current: value => value.vaultEpoch === inputToken.vaultEpoch && value.tabId === inputToken.tabId
                 && value.sessionGeneration === inputToken.sessionGeneration && value.viewGeneration === inputToken.viewGeneration && current(),
             bindFlush(callback) { flush = callback; return () => { if (flush === callback) flush = null; }; },
@@ -194,7 +198,7 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
             const ready = [...scheduled.keys()]; scheduled.clear();
             for (const callback of ready) safe(callback);
         },
-        isInteracting() { return current() && (contacts.size > 0 || options.session.isGestureActive); },
+        isInteracting() { return current() && (contacts.size > 0 || options.session.isGestureActive || !!options.wheelPace?.()?.owed()); },
         setInputEnabled(value: boolean) { if (disposed || enabled === value) return; enabled = value; if (!value) { stopAttachment(); dropScheduled(); } else safe(connect); },
         cancelViewWork(_reason: string) { stopAttachment(); dropScheduled(); presented = null; },
         writeOverlays(frame: ScheduledFrame) {

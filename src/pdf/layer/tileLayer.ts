@@ -252,8 +252,12 @@ export class PdfTileLayer implements Layer {
 
     // Motion is the frozen view's: the platform derives it from the camera itself, whatever moved it (wheel, keys, a glide, the
     // board's wheel pan), so every host and backend agrees on when a view moves and how fast.
+    // A view that owes a paced wheel scroll (`wheelPace.ts`) moves, the way the debt points, though it may wait at the edge of its
+    // pictures for a frame or two: read as resting, it planned the shown page's sharp tiles before the next page's preview.
     private demand(view: ViewState): PdfFrameDemand {
-        return { ...this.viewDemand(view), moving: view.moving, velocity: view.velocity ?? STILL, direction: view.direction ?? STILL };
+        const host = this.viewDemand(view), owed = host.owedScroll ?? 0;
+        return { ...host, moving: view.moving || owed !== 0, velocity: view.velocity ?? STILL,
+            direction: owed ? { x: 0, y: Math.sign(owed) } : view.direction ?? STILL };
     }
 
     constructor(private readonly host: LayerHost, private readonly producer: PdfTileProducer,
@@ -638,6 +642,19 @@ export class PdfTileLayer implements Layer {
             if (!entry || !drawableOn(entry, device) || (device && entry.texture?.device !== device)) return { complete: true, sharp: false };
         }
         return { complete: true, sharp: true };
+    }
+
+    /** Each page some picture of which (its preview or any sharp tile) the given backend can draw now: what a paced wheel scroll
+     *  may carry the view over. A page that could not be drawn counts (see `coverage`): a pace waiting for it would stop at it. */
+    picturedPages(gpu: boolean): ReadonlyMap<number, unknown> | null {
+        if (this.disposed || !this.isCurrent()) return null;
+        const device = gpu ? this.host.device() : null;
+        if (gpu && !device) return null;
+        const boxes = this.coverBoxes(device);
+        if (!this.failed.size) return boxes;
+        const merged = new Map<number, unknown>(boxes);
+        for (const request of this.failed.values()) merged.set(request.page, true);
+        return merged;
     }
 
     drawGpu(pass: GpuPass, view: ViewState): void {

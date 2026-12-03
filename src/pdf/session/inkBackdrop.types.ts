@@ -7,6 +7,7 @@ import type { MemoryAllocator } from '../../platform/render/memoryGovernor';
 import type { PdfPool } from '../pool/types';
 import type { WriterSource } from '../writing/protocol';
 import type { EmphasisAvailability } from '../../types/reading';
+import type { WheelPacer } from '../../whiteboard/input/navigation';
 
 export interface PdfInkBackdropOptions {
     pool: PdfPool;
@@ -34,6 +35,8 @@ export interface PdfInkBackdrop {
         captureRegion(rect: Rect, maxSide: number, signal?: AbortSignal): Promise<ImageBitmap>;
     };
     setVisible(visible: boolean, focused?: boolean): void;
+    /** Paces the board's wheel scroll over the PDF by the pages it has pictures of (`pdf/layer/wheelPace.ts`). */
+    readonly wheelPace: WheelPacer;
     fontEpoch(): number;
     notePresentation(backend: CompositorBackend): void;
     dispose(): void;

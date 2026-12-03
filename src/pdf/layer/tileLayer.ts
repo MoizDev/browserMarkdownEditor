@@ -938,7 +938,8 @@ export class PdfTileLayer implements Layer {
             const gap = down ? (behind ? view.y - (box.y + box.height) : box.y - (view.y + view.height))
                 : (behind ? box.y - (view.y + view.height) : view.y - (box.y + box.height));
             const tier = !desired && preview ? 0 : !desired ? 1 : behind ? 2 : preview ? 4 : 3;
-            victims.push({ key, entry, rank: tier * 1e12 + (tier === 0 ? -entry.used : -gap) });
+            // Ascending: kept previews by last use (oldest out first, as every other release here), the rest farthest first.
+            victims.push({ key, entry, rank: tier * 1e12 + (tier === 0 ? entry.used : -gap) });
         }
         victims.sort((a, b) => a.rank - b.rank);
         let freed = 0;

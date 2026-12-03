@@ -126,6 +126,8 @@ draws differently because a GPU exists.
   misses an image is not presented at all. `urgent` (the picture waits on it: a visible page at rest, a page's only preview)
   admits it over the frame's allowance from a per-frame grant (`URGENT_ADMIT_BYTES`, 24 tiles at rest, 8 moving): at ~4 MiB a frame a resting
   page took ~500 ms to land on canvas2d. Only images a draw asked for in the last two frames are pre-admitted in prepare.
+  A refused reservation gives back the uses no frame draws, then waits for room, sized (`awaitCapacity`): an answer of
+  false with no frame owed left a stand-in on screen for good (canvas2d at a 256 MiB budget, after every flick).
 - `critical` (scheduling: prepared first, uploads granted first) and `holdsFrame` (presentation: an incomplete frame is held
   back, the old picture staying; defaults to `critical`) are separate hooks on the definition. Both compositors refuse only
   for a holding layer (`CompositorLayer.holdsFrame`; canvas2d dropped the hook once and held on ANY incomplete layer).

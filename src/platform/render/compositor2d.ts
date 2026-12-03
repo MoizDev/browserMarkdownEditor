@@ -1114,6 +1114,11 @@ export class Canvas2DCompositor<T extends object> implements PaneCompositor {
             this.busy++;
             try {
                 if (!use.lease) use.lease = this.reserveGpu(use.bytes);
+                // Refused, the uses no frame is drawing give their room back first (as `prepareFrame` does), and still refused, the
+                // pane waits for room, sized. Before, a refusal returned unasked: after a flick at a 256 MiB budget, a sharp tile's
+                // reservation was refused 65 times and nothing framed the pane again, its blurred stand-in on screen for good.
+                if (!use.lease && this.releaseStaleUses()) use.lease = this.reserveGpu(use.bytes);
+                if (!use.lease) { auditCount('compositor2d', 'image:lease-refused', 1, { bytes: use.bytes }); this.awaitCapacity(use.bytes); }
                 if (use.lease && budget.claimUpload(use.bytes)) { use.admission = budget; return true; }
                 if (use.lease && urgent && this.urgentBytes >= use.bytes) {
                     this.urgentBytes -= use.bytes; use.admission = budget; use.grantedFrame = budget.frameId;

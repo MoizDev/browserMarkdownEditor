@@ -225,7 +225,12 @@ export class WheelPace {
         this.wheelAt = now; this.minY = view.minY; this.maxY = view.maxY;
         this.path.push({ at: now, top: goal });
         while (this.path.length > 2 && this.path[1].at <= now - 2 * STEADY_WINDOW_MS) this.path.shift();
-        if (this.shedding) {
+        // How long the wheel has been steady is read off its own motion, from before the bound carries the view: counted from then, a
+        // steady sweep shed ~150 ms later, and its catch-up at twice its pace fell where the one renderer had nothing drawn ahead
+        // (3 of 26 sweeps through the biology book on one renderer went white for 66-100 ms and jumped 31-44 pages; 0 of 15 shed at
+        // once, with no such count).
+        if (!this.shedding) this.steadySince = this.steady(view.height) ? this.steadySince ?? now : null;
+        else {
             const pace = Math.abs(this.pathAt(now) - this.pathAt(now - 2 * STEADY_WINDOW_MS)) / (2 * STEADY_WINDOW_MS);
             this.shedPeak = Math.max(this.shedPeak, pace);
             if (pace * FRAME_MS < view.height || pace < SHED_KEEP_RATIO * this.shedPeak) this.unshed();
@@ -276,9 +281,8 @@ export class WheelPace {
         // frame, it came and went whenever the view's own pace won by a pixel (on bare paper the wheel's pace, on a steady sweep the
         // bound's own), and the previews asked on it were cancelled (306 of 386, after 26 ms each).
         if (reach === null || bound > 0 && bound >= step) this.bound = true;
-        if (this.bound && !this.shedding) {
-            this.steadySince = this.steady(view.height) ? this.steadySince ?? now : null;
-            if (this.steadySince !== null && now - this.steadySince >= STEADY_WINDOW_MS) { this.shedding = true; this.regrowing = false; }
+        if (this.bound && !this.shedding && this.steadySince !== null && now - this.steadySince >= STEADY_WINDOW_MS) {
+            this.shedding = true; this.regrowing = false;
         }
         this.boundAt = now;
         step = Math.max(step, bound);
@@ -290,7 +294,10 @@ export class WheelPace {
         // overshoot where the wheel stops. Slower than a viewport a frame, frames share what they show and resting would stutter:
         // the view keeps the bound's pace (shed: the wheel's).
         const [restFrom, restTo] = this.shedding ? [this.lastFloor ?? floor, floor] : [floor, this.along(now + FRAME_MS - this.lagBound)];
-        if (this.bound && sign * (restTo - restFrom) >= view.height) top = this.rest(top, restFrom, restTo, from, goal, view);
+        // Only while the bound leads the view: one its pictures carried past where the bound will be (the lag growing back, `unshed`,
+        // the view starts at the wheel) rested on its own top, standing still at the edge of its pictures where it would have eased
+        // toward it, until the bound caught up (a wheel left to spin down, one renderer: 66-67 ms still in 2 of 3 runs).
+        if (this.bound && sign * (restTo - restFrom) >= view.height && sign * (restTo - from) > 0) top = this.rest(top, restFrom, restTo, from, goal, view);
         this.lastFloor = this.shedding ? floor : null;
         // Held is the view standing still, judged after the bound: judged on its own pace, a view the bound carried over bare paper
         // after the wheel's last event (its own pace nothing) counted as held, and the bound was cut short under it each frame.

@@ -396,7 +396,14 @@ export class PdfTileLayer implements Layer {
         }
         const resting = !input.moving && !holding && !zooming;
         const rasterCap = RASTERS_IN_FLIGHT;
-        if (resting && device) this.yieldOffViewRasters(planned.requests, input.viewport, rasterCap);
+        // A settling view asks for every visible sharp tile at once, past the in-flight cap, and off-view work yields to them: asked
+        // eight a frame, a drag's 25 tiles left in four batches (66 → 119 ms after the stop) though each takes 0.1-5 ms on a warm
+        // worker, and the pool queues what its workers cannot take yet, in the plan's resting order (`tileDemand.ts`). Never on the
+        // frame of a jump: the next input may move on at once (a sweep's first wheel event read as one), and 25 tiles of a page
+        // left behind held every worker from the previews ahead (investigator S: a first jump of 8.8 pages instead of 4.4 in two of
+        // three sweeps). Their CPU bytes are the view's own floor (`cpuWorkingSet`), so nothing is asked beyond it.
+        const allVisible = settling && !view.jumped;
+        if ((resting || allVisible) && device) this.yieldOffViewRasters(planned.requests, input.viewport, rasterCap, !resting);
         let previewGrants = PREVIEW_UPLOADS_PER_FRAME, uploadsBlocked = false;
         // Landed previews of pages the plan let go of first: those pages are on screen or next, nearest first.
         if (device && landed) {
@@ -414,7 +421,7 @@ export class PdfTileLayer implements Layer {
         }
         let running = 0;
         for (const entry of this.entries.values()) if (!entry.settled) running++;
-        let zoomHeld = false;
+        let zoomHeld = false, jumpCapped = false;
         let aheadRefused = false;
         for (const request of planned.requests) {
             const key = request.text;
@@ -446,7 +453,8 @@ export class PdfTileLayer implements Layer {
                 continue;
             }
             if (this.failed.has(key)) continue;
-            if (running >= rasterCap) { this.slotWaiting = true; continue; }
+            const visibleSharp = request.level === 'exact' && request.priority !== 'prefetch';
+            if (running >= rasterCap && !(allVisible && visibleSharp)) { this.slotWaiting = true; jumpCapped ||= visibleSharp; continue; }
             if (holding && this.covered(request.page, rect(request), device)) { auditCount('pdf-page', zooming ? 'zoom-deferred' : 'zoom-deferred:gesture'); zoomHeld = true; continue; }
             if (budget.shouldYield()) { this.pendingFrame = true; break; }
             const bytes = request.tile.textureWidth * request.tile.textureHeight * 4;
@@ -502,6 +510,8 @@ export class PdfTileLayer implements Layer {
             });
         }
         if (zoomHeld) this.host.wakeAt(holdUntil);
+        // The rest of a jump's sharp tiles go in the next frame, unless an input moves the view on first.
+        if (jumpCapped && settling) this.host.invalidate('pdf-jump-rest');
         this.prepareMirror(view, input, planned.requests, budget);
         if (device) this.releaseUploadedBitmaps(view, input.viewport, device);
         return this.answer(view, budget);
@@ -1227,7 +1237,8 @@ export class PdfTileLayer implements Layer {
                 input.variant === 'plain' ? 'plain' : input.pageVariant?.(request.page) ?? input.variant, input.fontEpoch ?? 0));
     }
 
-    private yieldOffViewRasters(requests: readonly PdfTileRequest[], viewport: Readonly<Rect>, cap: number): void {
+    /** `moving`: the slow tail of a motion, whose wanted previews ahead are kept (the view still reaches them). */
+    private yieldOffViewRasters(requests: readonly PdfTileRequest[], viewport: Readonly<Rect>, cap: number, moving: boolean): void {
         let running = 0, waiting = 0;
         for (const entry of this.entries.values()) if (!entry.settled) running++;
         if (running < cap) return;
@@ -1238,7 +1249,7 @@ export class PdfTileLayer implements Layer {
         if (waiting === 0) return;
         for (const [key, entry] of this.entries) {
             if (waiting <= cap - running) break;
-            if (entry.settled || intersects(rect(entry.request), viewport)) continue;
+            if (entry.settled || intersects(rect(entry.request), viewport) || moving && entry.wanted) continue;
             auditCount('pdf-page', 'raster-yielded');
             this.remove(key, entry); running--;
         }

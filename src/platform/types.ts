@@ -19,6 +19,9 @@ export interface ViewState {
     velocity?: Readonly<{ x: number; y: number }>;
     /** The sign of the camera's last move on each axis, kept once it stops (a frozen frame's view only). */
     direction?: Readonly<{ x: number; y: number }>;
+    /** The camera jumped this frame: one change too large to be motion (End, a page number, a link, a zoom key), the view resting
+     * on it (a frozen frame's view only). The next frame over the same camera is an ordinary rest. */
+    jumped?: boolean;
 }
 
 export interface Rect {

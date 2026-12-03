@@ -207,7 +207,32 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
             if (area) add(index, area, scale, motionScale ? 'motion' : 'exact', priority => priority === 'prefetch' ? 4 : 2);
         }
     }
-    requests.sort((a, b) => a.rank - b.rank || a.distance - b.distance || a.page - b.page ||
-        a.tile.row - b.tile.row || a.tile.column - b.tile.column);
+    // At a stop (no velocity), the order is the one that finishes the view soonest, all of which the layer then asks at once
+    // (`tileLayer.ts` settling). The view's sharp tiles go page by page in turn: a page's first tile on a worker pays its load and
+    // first render (10-15 + 13-19 ms) and its later tiles follow it to that worker (`pool.ts` homes), so nearest-first sent every
+    // tile of the central page before the next page's first, and a neighbouring heavy page started last. A visible page with no
+    // picture yet has its preview asked after them: it held a worker 35-41 ms and never made the view complete sooner than its
+    // sharp tiles did; meanwhile the resting view's hold keeps the old picture (`HOLD_MAX_MS`). Measured (investigator S's
+    // prototype, 820-page book, DPR 2, four workers): a scrollbar drag sharp 67 → 50 ms after the stop (one worker 84 → 67),
+    // End sharp 90 → 78-81 ms after the press.
+    const resting = speed === 0 && !owed;
+    const turn = resting ? restingTurns(requests) : null;
+    const order = (request: PdfTileRequest): number => resting && request.rank === 0 && request.level === 'low' ? 2.5 : request.rank;
+    requests.sort((a, b) => order(a) - order(b) || (turn ? (turn.get(a) ?? 0) - (turn.get(b) ?? 0) : 0) ||
+        a.distance - b.distance || a.page - b.page || a.tile.row - b.tile.row || a.tile.column - b.tile.column);
     return { requests, motionScale };
+}
+
+/** Each visible sharp tile's turn within its page, nearest the view's centre first: the resting order takes every page's first
+ * tile, then every page's second, and so on. */
+function restingTurns(requests: readonly PdfTileRequest[]): Map<PdfTileRequest, number> {
+    const visible = requests.filter(request => request.rank === 2)
+        .sort((a, b) => a.distance - b.distance || a.tile.row - b.tile.row || a.tile.column - b.tile.column);
+    const turns = new Map<PdfTileRequest, number>(), taken = new Map<number, number>();
+    for (const request of visible) {
+        const next = taken.get(request.page) ?? 0;
+        turns.set(request, next);
+        taken.set(request.page, next + 1);
+    }
+    return turns;
 }

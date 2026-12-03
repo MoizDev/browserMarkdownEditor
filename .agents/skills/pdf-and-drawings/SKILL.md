@@ -147,7 +147,12 @@ come back to either.
   freeze then a 5-10-page teleport (Chrome's viewer trails its flick by up to 15 pages instead). The owed scroll is motion for the
   plan (`owedScroll`): previews as far ahead as the debt, in order, no "leaves before it lands" skip, no sharp tiles; and a wheel
   is motion from its first event (`isInteracting`, 34 ms).
-- **Issuing** (`tileLayer.ts` `prepare`): `RASTERS_IN_FLIGHT` (8) moving or not (3/4 left the layer full in ~90% of prepares);
+- **Issuing** (`tileLayer.ts` `prepare`): `RASTERS_IN_FLIGHT` (8) moving or not (3/4 left the layer full in ~90% of prepares),
+  except a SETTLING view's (at rest, or under 1 viewport/s) visible sharp tiles: all asked at once, off-view work yielding to them
+  (a slow tail keeps its wanted previews ahead), never on the frame of a jump (`ViewState.jumped`: the rest go a frame later, unless
+  the next input moves on; issued on it, a sweep's first event left 25 tiles holding every worker from the previews ahead). At rest
+  (no velocity) the plan orders the view's sharp tiles page by page in turn (a page's first tile pays its load on a worker, later
+  ones follow it there) and a visible page's preview after them (the old picture is held meanwhile);
   an in-flight preview whose page is on screen or still ahead is never cancelled by a window that flapped, and one that LANDED
   for such a page is uploaded first, never dropped unuploaded (left out of the plan as "leaving soon", it was thrown away as
   `fallback:raster-unused` and its page crossed the screen as paper: 82% of the view blank at a swipe's start), and so is one

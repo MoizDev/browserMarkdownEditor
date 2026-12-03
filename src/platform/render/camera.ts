@@ -469,7 +469,7 @@ export class CameraController {
         // forever after quality reduction changed the device-pixel phase.
         this.frameId = frameId;
         this.frameState = Object.freeze({ camera: Object.freeze({ ...next }), viewport: this.viewportValue, epoch: this.epoch, moving: this.moving,
-            velocity, direction: this.directionValue });
+            velocity, direction: this.directionValue, jumped: changed && !this.moving });
         return this.frameState;
     }
 

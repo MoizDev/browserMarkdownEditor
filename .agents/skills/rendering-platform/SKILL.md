@@ -174,7 +174,7 @@ draws differently because a GPU exists.
 - **Motion is the camera's.** `ViewState.moving` is true while the host or scheduler says so (`isInteracting`, a fling, a
   glide, a zoom animation) OR the camera itself changed in two frames within `CAMERA_MOTION_WINDOW_MS` (100 ms), or in one
   step under half a viewport (`CameraController.beginFrame`); a larger single change (End, a page jump, a zoom key) is a
-  resting view. The frozen view carries the camera's own `velocity` (world units/s over the window) and sticky `direction`. A
+  resting view, marked `jumped` for that one frame (the next input may move on at once). The frozen view carries the camera's own `velocity` (world units/s over the window) and sticky `direction`. A
   scrollbar thumb drag is a contact (`isInteracting` from its first move): its first step is often many pages, which alone
   reads as a jump (one refused frame at every drag's start).
   The scheduler frames the pane when the camera has been still `CAMERA_STOPPED_MS` (45 ms; `velocity` is 0 from then) and

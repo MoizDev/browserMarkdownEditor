@@ -66,9 +66,23 @@ const MAX_LAG_MS = 500;
 // by up to ~0.4-0.6 s and still arrives 35-50 ms after its last event, and a shorter bound carried it onto bare paper; such a wheel
 // keeps the full bound.
 const SHED_RATE = 1;
-// The wheel is steady while it moved at least this share of the distance over the last `STEADY_WINDOW_MS` that it moved over the
-// same time before: a flick's momentum moves ~0.77 of it (its events shrink ~16 % per 100 ms), a constant spin 1.0 (± a few %).
+// The wheel is steady while it moved between this share and its inverse of the distance over the last `STEADY_WINDOW_MS` that it
+// moved over the same time before: a flick's momentum moves ~0.77 of it (its events shrink ~16 % per 100 ms), a constant spin 1.0
+// (± a few %). And the lag is shed only once the wheel has been steady for a whole window. Why both: judged on one frame and with
+// no upper limit, a hard swipe landing on the last one's momentum read as steady for up to 300 ms (its fast start against the old
+// momentum's tail, then its own first window), and the lag was shed under a swipe that then slowed (three 60-page swipes 600 ms
+// apart, one renderer, DPR 2: shed in 3 of 3 runs, white paper 0.43-0.48 area·s where the trailing view had 0.31-0.35).
 const STEADY_RATIO = 0.9, STEADY_WINDOW_MS = 150;
+// A shed scroll ends once the wheel moves slower than this share of its fastest two windows since the lag was shed, or less than a
+// viewport a frame, and the lag then grows back to the bound at `REGROW_RATE` ms per ms (the bound reads the wheel's path at half
+// its pace meanwhile, so the view, paced by its pictures again, never stands still for them). Why: shed, the view is where the wheel
+// is, and a wheel that slows passes through whole page strides a frame (3, 2, 1), where every frame shows a white page at the same
+// place: a free-spinning wheel spun for 0.8 s and left to spin down (one renderer, DPR 2) froze 66-67 ms and jumped 6.1 pages in 3
+// of 3 runs, where the trailing view had no freeze. Why not the full bound at once: the view, then paced only by its pictures,
+// stood at their edge until a page landed (a sweep whose events came unevenly on one renderer, DPR 1: a 233 ms freeze). Two
+// windows, not one: one event a frame late moves a 150 ms window's pace by ~11 % each way, and against the fastest such window a
+// steady sweep's next one read 0.8 of it (one run of six, which then arrived 267 ms after its last event instead of 36-41).
+const SHED_KEEP_RATIO = 0.8, REGROW_RATE = 0.5;
 // Held this long with nothing landing (a renderer being replaced, a page that takes seconds), the view moves on without pictures,
 // as the wheel moved from where the view is: it lags the wheel by no more than it does now. (It used to move on a viewport a
 // frame, which a white page at a stride's phase shows as a still screen, then a jump.)
@@ -126,6 +140,10 @@ export class WheelPace {
     private readonly path: Array<{ readonly at: number; readonly top: number }> = [];
     private wheelAt = Number.NEGATIVE_INFINITY;
     private heading = 0;
+    private steadySince: number | null = null;
+    private shedPeak = 0;
+    // Whether the lag grows back after a shed scroll ended (`REGROW_RATE`): the scroll is kept, caught up or not, as when shedding.
+    private regrowing = false;
     private minY = Number.NEGATIVE_INFINITY;
     private maxY = Number.POSITIVE_INFINITY;
 
@@ -137,8 +155,10 @@ export class WheelPace {
     /** Whether the wheel's motion is shown as it arrives (`WheelResample.flush`) instead of resampled to even steps: once the lag is
      *  shed (see `SHED_RATE`) the view moves a viewport or more a frame and the rest rule sets its steps, and the resampler only
      *  held the last event a frame: the sweep arrived 50-68 ms after it, now 33-62 (Chrome's viewer 27-93). The cost: a frame the
-     *  input skipped repeats (one screen-measured 67 ms hold in 36 sweeps; Chrome's viewer holds 67-100 ms in every one). */
-    unresampled(): boolean { return this.shedding; }
+     *  input skipped repeats (one screen-measured 67 ms hold in 36 sweeps; Chrome's viewer holds 67-100 ms in every one). Only
+     *  while the wheel goes on (`now`, the frame's time): a shed scroll the view caught up with lasts until the next wheel event,
+     *  which would otherwise begin the next swipe, however much later, unresampled. */
+    unresampled(now: number): boolean { return this.shedding && now - this.wheelAt <= WHEEL_STREAM_GAP_MS; }
 
     /** Once the time bound has carried the view in this scroll: the tops it will show next, as far as the wheel has
      *  asked, with how long until each, soonest first, and while the lag is shed under a steady wheel, on along the wheel's own
@@ -148,6 +168,7 @@ export class WheelPace {
         points.length = 0;
         if (!this.bound || this.shown === null) return points;
         if (!this.shedding) {
+            // Regrowing, the bound reads the path slower than it will once the lag is back (`dueIn`), so the dues are its own.
             if (!this.debt) return points;
             const sign = Math.sign(this.debt);
             for (const entry of this.asked) {
@@ -184,29 +205,36 @@ export class WheelPace {
     reset(): void {
         this.debt = 0; this.shown = null; this.step = 0; this.wheeled = 0; this.frameAt = null; this.heldAt = null;
         this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false; this.shedding = false; this.path.length = 0;
-        this.lastFloor = null;
+        this.lastFloor = null; this.steadySince = null; this.shedPeak = 0; this.regrowing = false;
     }
 
     /** A vertical wheel scroll of `delta` world units from the top `from`, taken in the frame at `now`: the top to show now. What it
      *  cannot show yet is owed. */
     wheel(from: number, delta: number, view: WheelPaceView, now: number): number {
         this.adopt(from, view);
-        // A view that caught up with a shedding scroll keeps its state (`show`) only while the wheel goes on: a pause ends it.
-        if (this.shedding && !this.debt && now - this.wheelAt > WHEEL_STREAM_GAP_MS) this.reset();
+        // A view that caught up with a shedding (or regrowing) scroll keeps its state (`show`) only while the wheel goes on: a pause
+        // ends it.
+        const kept = this.shedding || this.regrowing;
+        if (kept && !this.debt && now - this.wheelAt > WHEEL_STREAM_GAP_MS) this.reset();
         // A wheel turned the other way ends what is owed where the view is, as a finger landing on the trackpad stops its momentum
         // (which no event tells a page): paid on, the view went on the old way under a swipe back, by as much as it trailed.
         // So does one turned the other way under a shed scroll that has caught up with it (owing nothing, `show`).
-        if (delta && (this.debt ? Math.sign(delta) !== Math.sign(this.debt) : this.shedding && Math.sign(delta) !== this.heading)) this.reset();
+        if (delta && (this.debt ? Math.sign(delta) !== Math.sign(this.debt) : kept && Math.sign(delta) !== this.heading)) this.reset();
         if (delta) this.heading = Math.sign(delta);
         const goal = Math.max(view.minY, Math.min(view.maxY, from + this.debt + delta));
         this.wheelAt = now; this.minY = view.minY; this.maxY = view.maxY;
         this.path.push({ at: now, top: goal });
         while (this.path.length > 2 && this.path[1].at <= now - 2 * STEADY_WINDOW_MS) this.path.shift();
+        if (this.shedding) {
+            const pace = Math.abs(this.pathAt(now) - this.pathAt(now - 2 * STEADY_WINDOW_MS)) / (2 * STEADY_WINDOW_MS);
+            this.shedPeak = Math.max(this.shedPeak, pace);
+            if (pace * FRAME_MS < view.height || pace < SHED_KEEP_RATIO * this.shedPeak) this.unshed();
+        }
         // Nothing owed and pictures all the way, with room to spare: the view follows the wheel exactly, as an unpaced one does. Not
         // once shedding (the view at the wheel already): that skipped `frame`, whose time the route's dues are read from, and with
         // the previews read ahead landed past the wheel the route ran 70-230 ms late, asked for pages the view had passed, and the
         // 400-page sweep on one renderer went by as paper from 1.1 s to its end (blank·s 0.65 where 0.26-0.29 otherwise).
-        if (!this.debt && !this.shedding && this.clear(from, goal, Math.abs(delta), view)) {
+        if (!this.debt && !this.shedding && !this.regrowing && this.clear(from, goal, Math.abs(delta), view)) {
             this.step = Math.abs(goal - from);
             return this.show(goal);
         }
@@ -228,6 +256,10 @@ export class WheelPace {
         const elapsed = this.frameAt === null ? FRAME_MS : Math.min(4 * FRAME_MS, Math.max(1, now - this.frameAt));
         this.frameAt = now;
         if (this.shedding) this.lagBound = Math.max(0, this.lagBound - SHED_RATE * elapsed);
+        else if (this.regrowing) {
+            this.lagBound = Math.min(MAX_LAG_MS, this.lagBound + REGROW_RATE * elapsed);
+            this.regrowing = this.lagBound < MAX_LAG_MS;
+        }
         const frames = elapsed / FRAME_MS, wheeled = this.wheeled, sign = Math.sign(this.debt);
         this.wheeled = 0;
         const goal = from + this.debt, reach = this.reach(from, goal, view.height);
@@ -244,7 +276,10 @@ export class WheelPace {
         // frame, it came and went whenever the view's own pace won by a pixel (on bare paper the wheel's pace, on a steady sweep the
         // bound's own), and the previews asked on it were cancelled (306 of 386, after 26 ms each).
         if (reach === null || bound > 0 && bound >= step) this.bound = true;
-        if (this.bound && !this.shedding && this.steady(view.height)) this.shedding = true;
+        if (this.bound && !this.shedding) {
+            this.steadySince = this.steady(view.height) ? this.steadySince ?? now : null;
+            if (this.steadySince !== null && now - this.steadySince >= STEADY_WINDOW_MS) { this.shedding = true; this.regrowing = false; }
+        }
         this.boundAt = now;
         step = Math.max(step, bound);
         let top = from + sign * step;
@@ -261,7 +296,7 @@ export class WheelPace {
         // after the wheel's last event (its own pace nothing) counted as held, and the bound was cut short under it each frame.
         if (Math.abs(top - from) * view.zoom < 1) {
             this.heldAt ??= now;
-            if (now - this.heldAt > MAX_HOLD_MS) this.lagBound = Math.min(this.lagBound, now - this.askedAt(from, now));
+            if (now - this.heldAt > MAX_HOLD_MS) { this.lagBound = Math.min(this.lagBound, now - this.askedAt(from, now)); this.regrowing = false; }
         } else this.heldAt = null;
         this.step = Math.abs(top - from);
         this.debt = goal - top;
@@ -269,13 +304,19 @@ export class WheelPace {
         return this.show(top);
     }
 
-    /** How long until the bound reads the wheel's path at the frame time `at`: the bound reads a frame's worth of it a frame, and
-     *  while shedding the lag, (1 + `SHED_RATE`) of it until the lag is a frame. */
+    /** Ends a shed scroll under a wheel that slowed (see `SHED_KEEP_RATIO`): the lag grows back from what is left of it. */
+    private unshed(): void {
+        this.shedding = false; this.steadySince = null; this.shedPeak = 0; this.lastFloor = null; this.regrowing = true;
+    }
+
+    /** How long until the bound reads the wheel's path at the frame time `at`: the bound reads a frame's worth of it a frame, while
+     *  shedding the lag (1 + `SHED_RATE`) of it until the lag is gone, and while regrowing it (1 - `REGROW_RATE`) until it is back. */
     private dueIn(at: number): number {
         const ahead = at - (this.boundAt - this.lagBound);
-        if (!this.shedding) return ahead;
-        const shedFor = this.lagBound / SHED_RATE, shed = (1 + SHED_RATE) * shedFor;
-        return ahead <= shed ? ahead / (1 + SHED_RATE) : shedFor + ahead - shed;
+        if (!this.shedding && !this.regrowing) return ahead;
+        const rate = this.shedding ? SHED_RATE : -REGROW_RATE;
+        const changeFor = (this.shedding ? this.lagBound : MAX_LAG_MS - this.lagBound) / Math.abs(rate), read = (1 + rate) * changeFor;
+        return ahead <= read ? ahead / (1 + rate) : changeFor + ahead - read;
     }
 
     /** The wheel's top on its path at the frame time `at`, between the frames it asked at (its first top before them). */
@@ -293,13 +334,15 @@ export class WheelPace {
         return (this.pathAt(at) - this.pathAt(at - STEADY_WINDOW_MS)) / STEADY_WINDOW_MS;
     }
 
-    /** Whether the wheel moves a viewport or more a frame and is not slowing down (see `SHED_RATE`): its path reaches back two
-     *  windows, and it went at least `STEADY_RATIO` as far, the same way, over the last as over the one before. */
+    /** Whether the wheel moves a viewport or more a frame and is neither slowing down nor speeding up (see `SHED_RATE`): its path
+     *  reaches back two windows, and it went between `STEADY_RATIO` and its inverse as far, the same way, over the last as over the
+     *  one before. */
     private steady(height: number): boolean {
         const newest = this.path[this.path.length - 1];
         if (!newest || this.path[0].at > newest.at - 2 * STEADY_WINDOW_MS) return false;
         const last = this.rate(newest.at), before = this.rate(newest.at - STEADY_WINDOW_MS);
-        return Math.abs(last) * FRAME_MS >= height && Math.sign(last) === Math.sign(before) && Math.abs(last) >= STEADY_RATIO * Math.abs(before);
+        return Math.abs(last) * FRAME_MS >= height && Math.sign(last) === Math.sign(before) && Math.abs(last) >= STEADY_RATIO * Math.abs(before) &&
+            STEADY_RATIO * Math.abs(last) <= Math.abs(before);
     }
 
     /** Where the wheel had taken the view `lagBound` before `now`: the view is never short of it. Read along the wheel's path between
@@ -404,8 +447,9 @@ export class WheelPace {
             this.frameAt = null; this.heldAt = null;
             // Shed to a frame, the view shows where the wheel is in any frame in which it moved less than a viewport, and the next
             // frame's motion must not start a new scroll (paced again by the pictures, half a second of crawling to rebuild a lag
-            // that buys nothing): the scroll goes on until the wheel pauses (`wheel`) or anything else moves the view (`adopt`).
-            if (!this.shedding) { this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false; }
+            // that buys nothing): the scroll goes on until the wheel pauses (`wheel`) or anything else moves the view (`adopt`). So
+            // does one whose lag grows back (`unshed`): started anew, it stood at the edge of its pictures, as the full bound did.
+            if (!this.shedding && !this.regrowing) { this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false; }
         }
         return top;
     }

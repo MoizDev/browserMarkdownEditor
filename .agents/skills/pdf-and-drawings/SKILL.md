@@ -175,8 +175,9 @@ come back to either.
   velocity jitter p95 1.0 there (0.2-0.4 before; Chrome's viewer 12-30, which shows its pages at ~10 fps in 9-26-page jumps). Without the route the sweep was
   white from 0.8 s to 2.1 s (blank·s 1.19 on four renderers, 1.16 on one).
   **The lag is SHED under a steady wheel** (`SHED_RATE`, `steady`): once the bound carries the view and the wheel moves a viewport
-  or more a frame without slowing (over the last 150 ms it went ≥ 0.9 as far as over the 150 ms before: a constant spin ~1.0, a
-  flick's momentum ~0.77, never more than 0.86 measured), `lagBound` falls by a ms a ms (the view at twice the wheel's pace) to
+  or more a frame without slowing or speeding up (over the last 150 ms it went 0.9-1/0.9 as far as over the 150 ms before, and
+  for a whole 150 ms: a constant spin ~1.0, a flick's momentum ~0.77, never more than 0.86 measured; one frame with no upper limit
+  read a hard swipe landing on the last one's momentum as steady, its fast start against the old tail), `lagBound` falls by a ms a ms (the view at twice the wheel's pace) to
   NOTHING: the bound is the wheel, and the view rests a frame BEHIND it, on a drawn page between where the bound was a frame ago
   and where it is (never ahead: it would overshoot the stop), else shows the wheel's top. Trailing there buys no pictures (the
   renderers' rate, not the lag, sets how many frames show a drawn page); it only arrived late: 0.55-0.58 s after the last wheel
@@ -193,7 +194,13 @@ come back to either.
   route ran 70-230 ms late and one renderer's sweep went by as paper, blank·s 0.65); a wheel turned back ends it even owing nothing. And shed, the wheel is not resampled
   (`unresampled()` → `WheelResample.flush`): even steps are invisible at several pages a frame, and the resampler held the last
   event (or 2-3 % of it) a frame. A flick keeps the full bound (on one renderer its paced view trails ~0.4-0.6 s and the
-  renderers catch up as it slows; shorter, it went onto bare paper). Measured, 400-page sweep, 36 runs (DPR 1 and 2, both
+  renderers catch up as it slows; shorter, it went onto bare paper). **A shed scroll ENDS when the wheel slows** (`unshed`: its
+  300 ms pace under 0.8 of its fastest 300 ms since shedding, or under a viewport a frame) and the lag GROWS BACK at 0.5 ms a ms
+  (`REGROW_RATE`; the bound reads the path at half pace, the scroll kept like a shed one): shed through the slowdown of a
+  free-spinning wheel left to spin down, the view sat on the wheel as it passed whole page strides a frame, white at one place
+  (66-67 ms freeze, 6.1-page jump, 3 of 3 runs, one renderer); the full bound back at once left the view standing at its pictures'
+  edge (233 ms). 300 ms windows because one late event moves a 150 ms window ~11 %. `unresampled(now)` holds only while the wheel
+  goes on (a caught-up shed scroll lasts until the next event). Measured, 400-page sweep, 36 runs (DPR 1 and 2, both
   backends, 4 renderers / 8 GB / 1 renderer): arrives 33-62 ms after the last wheel event instead of 551-575 (Chrome's viewer
   27-93 at DPR 1, 770-905 at DPR 2), sharp 121-161 ms after it instead of 623-652; back to back, blank·s the same or lower (one
   renderer 0.17-0.35 vs 0.21-0.33, four 0.076-0.086 vs 0.078-0.090) and as many frames show a drawn page. The cost: shown

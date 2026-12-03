@@ -58,7 +58,8 @@ export interface PdfDemandInput {
      * number, a link). Only then does a visible page's preview wait for its sharp tiles. */
     readonly pictureHeld?: boolean;
     /** Once the time bound has carried a paced wheel scroll past its pictures (`WheelPace.route`): the tops the view will show
-     * next, each with how long until it does (ms), soonest first. */
+     * next, each with how long until it does (ms), soonest first (once the lag is shed under a steady wheel, read ahead off its
+     * pace, each due at the last frame it may be shown). */
     readonly paceRoute?: readonly PaceRoutePoint[];
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
@@ -67,6 +68,9 @@ export interface PdfDemandInput {
 export interface PaceRoutePoint {
     readonly top: number;
     readonly dueMs: number;
+    /** Read ahead off a steady wheel's pace (the lag shed), not asked for by the wheel yet: where the wheel stops instead, the view
+     *  never goes. */
+    readonly read?: boolean;
 }
 
 /** What a host knows of its document and view; motion is the frozen view's own (`ViewState.moving`, `velocity`, `direction`). */

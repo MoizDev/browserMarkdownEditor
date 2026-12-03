@@ -23,7 +23,7 @@
 
 /** How long a pause in the wheel's events starts a new swipe, ms: the next event then moves the view at once, never spread back
  *  over the pause (a mouse wheel's notches, a new swipe after a still one). Longer than any trackpad stream's gaps (16.7 ms). */
-const STREAM_GAP_MS = 50;
+export const WHEEL_STREAM_GAP_MS = 50;
 /** The delivery delay may grow at most this many intervals past the swipe's quickest delivery (frames or events, whichever are
  *  further apart: on a 120 Hz screen fed 60 Hz events, one late event needs a whole event interval): one late event costs one
  *  interval of smoothing; a main thread blocked for 100 ms must not add 100 ms of lag to the rest of the swipe. */
@@ -89,7 +89,7 @@ export class WheelResample {
 
     /** True while a swipe is live: some of its motion is not shown yet, or its last event is so recent that the next one would
      *  continue it. Every frame while live calls `take` (see above). `now` is the frame's time. */
-    live(now: number): boolean { return this.samples.length > 0 || now - this.lastEvent <= STREAM_GAP_MS; }
+    live(now: number): boolean { return this.samples.length > 0 || now - this.lastEvent <= WHEEL_STREAM_GAP_MS; }
 
     /** Forgets what has not been shown (a press stopped the motion, the view went away): the next event starts a new swipe. */
     reset(): void {
@@ -103,7 +103,7 @@ export class WheelResample {
         // asking for frames, for as long as it stayed ahead.
         const stamp = Number.isFinite(timeStamp) ? Math.min(timeStamp, performance.now()) : performance.now(), gap = stamp - this.lastEvent;
         this.lastEvent = Math.max(stamp, this.lastEvent);
-        if (!(gap <= STREAM_GAP_MS) || this.lastTime === null) {
+        if (!(gap <= WHEEL_STREAM_GAP_MS) || this.lastTime === null) {
             this.lastTime = stamp;
             this.samples.push({ t: stamp, span: 0, dx, dy, seen: null });
             return;
@@ -172,6 +172,19 @@ export class WheelResample {
         }
         this.clock = read;
         return step;
+    }
+
+    /** All the motion received and not shown yet, for the frame at `now`, or null when there is none: for a view that moves faster
+     *  than even steps can be seen, a viewport or more a frame (a paced wheel that has shed its lag, `pdf/layer/wheelPace.ts`). There
+     *  the resampler only held the wheel's last event, or a few % of it, a frame past it, and the view arrived a frame late. */
+    flush(now: number): WheelStep | null {
+        this.lastFrame = now;
+        if (!this.samples.length) return null;
+        let x = -this.shownX, y = -this.shownY;
+        for (const sample of this.samples) { x += sample.dx; y += sample.dy; }
+        this.clock = this.samples[this.samples.length - 1].t;
+        this.samples = []; this.shownX = 0; this.shownY = 0;
+        return x || y ? { dx: x, dy: y } : null;
     }
 
     // Shows the curve up to input time `read`: every event wholly before it, and the part of the next one that its span reached.

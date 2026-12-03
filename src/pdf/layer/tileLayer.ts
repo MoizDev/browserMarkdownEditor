@@ -53,6 +53,9 @@ interface Entry {
     drawnFrame?: number;
     /** Sent at the pool's wanted priority (0/1), at its ask or since a later plan promoted it. */
     wanted?: boolean;
+    /** A preview asked while a paced wheel scroll's route was read ahead off the wheel's pace (`PaceRoutePoint.read`): kept unlanded
+     *  only while a route keeps it (`routeQueue`). */
+    routed?: boolean;
     auditDrawnAt?: number;
     auditUniform?: boolean;
     solid?: Uint8Array;
@@ -370,8 +373,14 @@ export class PdfTileLayer implements Layer {
             // So is one already resident: the plan also leaves out a page it expects the view to leave before a preview could land,
             // by a latency that queueing inflates on one worker (~0.3 s), and a preview that had landed for it was taken back as
             // unwanted room just before its page came on screen (1-worker profile: pages 104 and 105 landed, never drawn, blank).
-            if (!this.desired.has(key) && entry.request.level === 'low' &&
-                (routeQueue && !entry.settled ? routeQueue.has(entry) : this.stillAhead(entry.request.page, input))) {
+            // Unlanded, one asked while the route was read ahead off a steady wheel's pace goes with the route (`routeQueue`), and
+            // with no route left (the wheel stopped), it stays only for a page on screen: kept for the motion's look-ahead, the pages
+            // read past where the wheel stopped held the one renderer ahead of the page the view stopped on, which then stood as
+            // paper for 100-118 ms (a 400-page sweep through the 820-page biology book, DPR 1). One a route of asked tops planned
+            // keeps the look-ahead: such a route ends with the debt while a flick goes on (one renderer, a 60-page flick at DPR 2),
+            // and the pages it asked are the ones the flick still reaches.
+            if (!this.desired.has(key) && entry.request.level === 'low' && (!entry.settled && (routeQueue || entry.routed)
+                ? routeQueue?.has(entry) ?? this.pageOnScreen(entry.request.page, input) : this.stillAhead(entry.request.page, input))) {
                 this.desired.add(key);
                 if (entry.settled && device && entry.bitmap && entry.texture?.device !== device) (landed ??= []).push(entry);
                 continue;
@@ -489,7 +498,7 @@ export class PdfTileLayer implements Layer {
             }
             if (!lease) { if (ahead) aheadRefused = true; else if (!offscreenUrgent) this.awaitCpuCapacity(bytes); continue; }
             const entry: Entry = { request, lease, controller: new AbortController(), asked: now, used: ++this.sequence,
-                wanted: request.priority !== 'prefetch' || request.urgent };
+                wanted: request.priority !== 'prefetch' || request.urgent, routed: request.level === 'low' && !!input.paceRoute?.some(point => point.read) };
             this.entries.set(key, entry); running++;
             void Promise.resolve().then(() => this.producer.render(request, entry.controller.signal)).then(bitmap => {
                 this.slotFreed();
@@ -550,12 +559,17 @@ export class PdfTileLayer implements Layer {
     private stillAhead(page: number, input: PdfFrameDemand): boolean {
         const box = input.stack.rects[page], viewport = input.viewport;
         if (!box || !input.moving) return false;
-        if (box.y < viewport.y + viewport.height && box.y + box.height > viewport.y) return true;
+        if (this.pageOnScreen(page, input)) return true;
         // A page a paced wheel scroll's route still stops on (`tileDemand.ts` asks only those it can reach in time).
         if (input.paceRoute?.some(point => point.dueMs > 0 && box.y < point.top + viewport.height && box.y + box.height > point.top)) return true;
         const reach = 1.5 * Math.min(viewport.height * PREVIEW_AHEAD_MAX_VIEWPORTS, Math.max(viewport.height, Math.abs(input.velocity.y) * PREVIEW_LOOKAHEAD_S));
         return input.direction.y >= 0 ? box.y >= viewport.y + viewport.height && box.y < viewport.y + viewport.height + reach
             : box.y + box.height <= viewport.y && box.y + box.height > viewport.y - reach;
+    }
+
+    private pageOnScreen(page: number, input: PdfFrameDemand): boolean {
+        const box = input.stack.rects[page], viewport = input.viewport;
+        return !!box && box.y < viewport.y + viewport.height && box.y + box.height > viewport.y;
     }
 
     /** At rest, sharp tiles no plan wants and nowhere near the view go: a fling left ~162 MB of passed tiles resident at rest. */

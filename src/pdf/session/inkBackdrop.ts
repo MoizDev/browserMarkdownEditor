@@ -211,7 +211,7 @@ export async function createPdfInkBackdrop(options: PdfInkBackdropOptions): Prom
         frame(camera: CameraController, now: number) {
             if (!wheelInput.live(now) && !pace.owed()) return false;
             if (!isCurrent() || !lease.visible || !options.isVisible()) { wheelInput.reset(); pace.reset(); return false; }
-            const step = wheelInput.take(now);
+            const step = pace.unresampled() ? wheelInput.flush(now) : wheelInput.take(now);
             if (step) {
                 const current = camera.camera, y = pace.wheel(current.y, step.dy / current.z, paceView(camera), now);
                 if (y !== current.y) camera.setCamera({ ...current, y });

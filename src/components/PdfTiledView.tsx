@@ -757,6 +757,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             performance.now() - wheelAt.current < WHEEL_MOTION_MS,
         setInputEnabled: () => {},
         cancelViewWork: () => {
+            // A hidden pane lets go of a paced wheel scroll: no frame pays it while hidden, so the pane said "interacting" for as long
+            // as it stayed hidden (the governor's quality recovery waits for no gesture) and scrolled on by itself once shown again.
+            wheelPace.current?.reset();
             if (sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }
             for (const task of linkTasks.current.values()) task.abort();
             linkTasks.current.clear();

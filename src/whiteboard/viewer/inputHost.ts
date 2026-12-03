@@ -200,7 +200,9 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
         },
         isInteracting() { return current() && (contacts.size > 0 || options.session.isGestureActive || !!options.wheelPace?.()?.owed()); },
         setInputEnabled(value: boolean) { if (disposed || enabled === value) return; enabled = value; if (!value) { stopAttachment(); dropScheduled(); } else safe(connect); },
-        cancelViewWork(_reason: string) { stopAttachment(); dropScheduled(); presented = null; },
+        // A hidden view also lets go of a paced wheel scroll: no frame pays it while hidden, so it said "interacting" for as long as
+        // the board stayed hidden (the governor's quality recovery waits for no gesture) and scrolled on by itself once shown again.
+        cancelViewWork(_reason: string) { stopAttachment(); dropScheduled(); presented = null; options.wheelPace?.()?.stop(); },
         writeOverlays(frame: ScheduledFrame) {
             if (!binding || !current() || !presented || presented.frameId !== frame.frameId || !sameToken(frame.token, token)) return;
             safe(() => {

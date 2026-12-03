@@ -50,6 +50,9 @@ export interface PdfDemandInput {
     /** World distance a paced wheel scroll still owes the view (signed, + down; `wheelPace.ts`): it waits at the edge of its
      * pictures for the pages ahead. */
     readonly owedScroll?: number;
+    /** At rest, the old picture stays on screen where this view's pages are still missing (the layer's hold rule: End, a page
+     * number, a link). Only then does a visible page's preview wait for its sharp tiles. */
+    readonly pictureHeld?: boolean;
     covered(page: number, worldRegion: Readonly<Rect>): boolean;
 }
 
@@ -211,13 +214,16 @@ export function planPdfTileDemand(input: PdfDemandInput): PdfDemandSet {
     // (`tileLayer.ts` settling). The view's sharp tiles go page by page in turn: a page's first tile on a worker pays its load and
     // first render (10-15 + 13-19 ms) and its later tiles follow it to that worker (`pool.ts` homes), so nearest-first sent every
     // tile of the central page before the next page's first, and a neighbouring heavy page started last. A visible page with no
-    // picture yet has its preview asked after them: it held a worker 35-41 ms and never made the view complete sooner than its
-    // sharp tiles did; meanwhile the resting view's hold keeps the old picture (`HOLD_MAX_MS`). Measured (investigator S's
-    // prototype, 820-page book, DPR 2, four workers): a scrollbar drag sharp 67 → 50 ms after the stop (one worker 84 → 67),
-    // End sharp 90 → 78-81 ms after the press.
+    // picture yet has its preview asked after them while the resting view's hold keeps the old picture over it (`pictureHeld`,
+    // `HOLD_MAX_MS`): there it held a worker 35-41 ms and never made the view complete sooner than its sharp tiles did. Measured
+    // (investigator S's prototype, 820-page book, DPR 2, four workers): End sharp 90 → 78-81 ms after the press. Where paper is on
+    // screen already (a scrollbar drag's release), the preview still goes first: asked after the sharp tiles, the released page
+    // stayed paper, then a patchwork of sharp tiles over paper, for 108 ms on one renderer (canvas2d 278, four renderers 76), where
+    // first it covers the page in 57 ms (58, 51).
     const resting = speed === 0 && !owed;
     const turn = resting ? restingTurns(requests) : null;
-    const order = (request: PdfTileRequest): number => resting && request.rank === 0 && request.level === 'low' ? 2.5 : request.rank;
+    const previewLast = resting && !!input.pictureHeld;
+    const order = (request: PdfTileRequest): number => previewLast && request.rank === 0 && request.level === 'low' ? 2.5 : request.rank;
     requests.sort((a, b) => order(a) - order(b) || (turn ? (turn.get(a) ?? 0) - (turn.get(b) ?? 0) : 0) ||
         a.distance - b.distance || a.page - b.page || a.tile.row - b.tile.row || a.tile.column - b.tile.column);
     return { requests, motionScale };

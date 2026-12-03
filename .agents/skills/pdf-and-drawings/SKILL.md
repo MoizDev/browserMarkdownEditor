@@ -120,7 +120,7 @@ come back to either.
   re-rastered at rest. Previews are planned for the visible pages and the pages the camera reaches within 0.6 s at its own
   velocity (`ViewState.velocity`; 1.5 viewports ahead at rest, 12 at most), skipping a page that leaves before a preview could
   land (by the layer's measured preview latency, `previewLatency`: a fixed 0.1 s skipped the page entering the screen at a
-  swipe's start, whose preview lands in 31-53 ms on four workers). Ranks: a visible page with nothing on it → previews reached within 0.4 s → visible sharp tiles → other previews → sharp
+  swipe's start, whose preview lands in 31-53 ms on four workers). Ranks: a visible page with nothing on it (under a held picture at rest, after the visible sharp tiles: Issuing) → previews reached within 0.4 s → visible sharp tiles → other previews → sharp
   tiles ahead. A preview the motion reaches soon is `urgent`: sent at priority 0/1, never the pool's preempted priority 2, and
   its CPU bytes asked as need, not prefetch. No sharp tile starts above `FULL_RES_MAX_VIEWPORTS_PER_S` (3). Measured on the
   820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview and is ~3x sharper.
@@ -156,7 +156,10 @@ come back to either.
   (a slow tail keeps its wanted previews ahead), never on the frame of a jump (`ViewState.jumped`: the rest go a frame later, unless
   the next input moves on; issued on it, a sweep's first event left 25 tiles holding every worker from the previews ahead). At rest
   (no velocity) the plan orders the view's sharp tiles page by page in turn (a page's first tile pays its load on a worker, later
-  ones follow it there) and a visible page's preview after them (the old picture is held meanwhile);
+  ones follow it there), and a visible page's preview goes after them only while the hold keeps the old picture over the view
+  (`pictureHeld`: End, a page number, a link); where paper shows already (a scrollbar drag's release) it goes first (after them,
+  the page stayed paper, then a patchwork of sharp tiles over paper, for 108 ms on one renderer, 278 on canvas2d, 76 on four;
+  first, it covers the page in 51-58 ms);
   an in-flight preview whose page is on screen or still ahead is never cancelled by a window that flapped, and one that LANDED
   for such a page is uploaded first, never dropped unuploaded (left out of the plan as "leaving soon", it was thrown away as
   `fallback:raster-unused` and its page crossed the screen as paper: 82% of the view blank at a swipe's start), and so is one

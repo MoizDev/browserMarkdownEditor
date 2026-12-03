@@ -326,9 +326,11 @@ export class PdfTileLayer implements Layer {
             this.scaleChangedAt = now;
         }
         const holdMotionScale = input.moving && this.lastMotionScale && now - this.motionScaleAt < 50;
+        // Whether the hold rule keeps the old picture over this view's missing pages (`holdsFrame`), as the plan orders by it.
+        const pictureHeld = !input.moving && (this.holdSince === null || now - this.holdSince < HOLD_MAX_MS) && this.replacesShown(view, input);
         const planned = planPdfTileDemand({ ...input, previousMotionScale: this.lastMotionScale,
             zooming: now - this.scaleChangedAt < ZOOM_ACTIVE_MS, previewLatency: this.previewLatency,
-            motionScaleOverride: holdMotionScale ? this.lastMotionScale : undefined,
+            motionScaleOverride: holdMotionScale ? this.lastMotionScale : undefined, pictureHeld,
             covered: (page, area) => this.covered(page, area, device) });
         if (input.moving && !holdMotionScale) this.motionScaleAt = now;
         if (renderAuditEnabled()) this.auditPlan(planned.requests, input);
@@ -1044,10 +1046,11 @@ export class PdfTileLayer implements Layer {
     }
 
     /** Whether this view's paper (page area no tile covers) falls on screen where the last presented frame showed page content. */
-    private replacesShown(view: ViewState): boolean {
+    private replacesShown(view: ViewState, input?: PdfFrameDemand): boolean {
         const shown = this.shownRects;
         if (!shown.length) return false;
-        const input = this.demand(view), device = this.host.device();
+        input ??= this.demand(view);
+        const device = this.host.device();
         const scratch: Rect = { x: 0, y: 0, width: 0, height: 0 };
         for (const index of this.visiblePageIndices(input)) {
             const page = input.stack.rects[index];

@@ -496,7 +496,7 @@ export class GpuCompositor implements PaneCompositor {
                         const layersComplete = !deferred && allComplete;
                         if (snapshot.metrics!.qualityScale !== 1 && renderAuditEnabled()) auditCount('compositor', 'coverage:quality-' + snapshot.metrics!.qualityScale.toFixed(2));
                         this.#report = Object.freeze({ frameId: frame.frameId, token: Object.freeze({ ...frame.token }), presented: true,
-                            complete: true, sharp: snapshot.metrics!.qualityScale === 1 && allSharp,
+                            complete: true, sharp: allSharp,
                             staleVersion: anyStale, layersComplete,
                             qualityScale: snapshot.metrics!.qualityScale });
                         if (tally) auditPresent({ pane: this.#options.paneId ?? null, frame: frame.frameId, rawTick: frame.timestamp, view: presentView(frame.view),
@@ -612,7 +612,7 @@ export class GpuCompositor implements PaneCompositor {
     nowSharp(frame: ScheduledFrame): boolean {
         const prepared = this.#prepared, snapshot = this.#snapshot;
         if (!prepared || !snapshot?.metrics || prepared.snapshot !== snapshot || snapshot.view !== frame.view || prepared.frameId !== frame.frameId ||
-            !sameToken(prepared.token, frame.token) || snapshot.metrics.qualityScale !== 1) return false;
+            !sameToken(prepared.token, frame.token)) return false;
         for (let i = 0; i < snapshot.layers.length; i++) {
             const verdict = snapshot.layers[i].coverage(frame, this.backend);
             if (!verdict.complete || !verdict.sharp || verdict.staleVersion) return false;

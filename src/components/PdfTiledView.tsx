@@ -164,10 +164,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         sessionNotices.set(session, next);
         setNoticeState({ session, notice: next });
     }, [session]);
-    const clearQualityNotice = useCallback(() => {
+    const clearQualityNotice = useCallback((fullQuality: boolean) => {
         if (!mounted.current || liveSession.current !== session) return;
         const current = sessionNotices.get(session);
-        if (!current || current.error || !PASSING_NOTICES.has(current.message)) return;
+        if (!current || current.error || !PASSING_NOTICES.has(current.message) || (!fullQuality && current.message === MEMORY_NOTICES['memory-pressure'])) return;
         sessionNotices.delete(session);
         setNoticeState({ session, notice: undefined });
     }, [session]);
@@ -764,9 +764,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             links.current?.setView(frame.view, stack.rects);
             onFindView(frame.view);
             // `moving` ends 100 ms after the camera's last change, with a frame drawn then (CameraController.stillAt), and
-            // each tile landing after it frames the pane again. Settled is the layer's coverage, not the pane's `sharp`, which
-            // also needs full quality: at a 256 MiB budget it never came and every rest waited out SIDE_WORK_WAIT_MS (links
-            // 574 ms after the stop, the tiles drawn at 252).
+            // each tile landing after it frames the pane again. Settled is the layer's coverage of this frame, not the pane's
+            // `sharp`, which arrives with the present after it: when that once also needed full quality, at a 256 MiB budget it
+            // never came and every rest waited out SIDE_WORK_WAIT_MS (links 574 ms after the stop, the tiles drawn at 252).
             const view = frame.view, coverage = view.moving ? null : pageLayer.current()?.coverage(view, presentedBackend.current !== 'canvas2d');
             const settled = !!coverage?.complete && coverage.sharp;
             if ((view.moving || settled) && sideWorkTimer.current) { clearTimeout(sideWorkTimer.current); sideWorkTimer.current = null; }
@@ -786,7 +786,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 token?.vaultEpoch === session.token.vaultEpoch && token.documentId === session.token.documentId &&
                 token.bytesGeneration === session.token.bytesGeneration && token.session === session.token.session && token.viewLease === lease;
             if (currentSharp.current && updatingRef.current) { updatingRef.current = false; setUpdating(false); }
-            if (currentSharp.current) clearQualityNotice();
+            // `sharp` is judged at the granted quality: only a frame at full quality withdraws "quality was reduced".
+            if (presentation && currentSharp.current) clearQualityNotice(presentation.qualityScale === 1);
 
         }, onError: () => reportRenderNotice('The PDF viewer encountered a rendering error.', true),
         onNotice: (message, cause) => reportRenderNotice(message === 'memory-pressure' || message === 'cpu-floor-denied' ? MEMORY_NOTICES[message]

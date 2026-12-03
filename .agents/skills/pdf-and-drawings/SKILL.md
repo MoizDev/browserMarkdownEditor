@@ -141,8 +141,8 @@ come back to either.
 - A tile rejected by a cancellation (`isCancellation`: the pool's `'Cancelled'`, e.g. a recycled worker, or an
   `AbortError`) is removed unmarked and asked for again, never failed with "could not be rendered".
 - The pane's notice bar offers **Retry** (reloads the document) only for a failed page or an error notice; memory and
-  mode notices get Dismiss only, and the post-retry note clears on the next sharp frame (`PASSING_NOTICES`). Failed pages
-  are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
+  mode notices get Dismiss only, and the post-retry note clears on the next sharp frame (`PASSING_NOTICES`); "quality was
+  reduced" only on a sharp frame at `qualityScale === 1` (or the platform's `onNoticeCleared`). Failed pages are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
   progress for 2 s, `pageStatus.ts`) passes by itself and has no button.
 - A failed tile the current plan still asks for is settled coverage (`failedBoxes`): counted as missing, a page that
   could not be drawn held back every present (a scan of 12 OOM pages never showed paper). Links and mirror text load in
@@ -170,8 +170,9 @@ come back to either.
   about 10x the PDFium CPU.
 - Tiles mirror into the session (`tileMirror.ts`): pixels belong to the document session, not the layer. After a
   byte-generation change, `versionBridge.ts` shows old mirrors as non-current stand-ins; cover "Updating" until a
-  current, complete, sharp frame presents. Never replay a raw frame or accept a stale geometry proof. That frame is
-  proved on the backend that presented it (`coverage(view, backend !== 'canvas2d')`): a WebGL2 tile drops its bitmap
+  current, complete, sharp frame presents (sharp at the governor's granted quality, `rendering-platform`; the same for
+  Annotate's own cover, `nativeViewLease.ts` `certifyPresentation`, and the rotation stand-in). Never replay a raw frame
+  or accept a stale geometry proof. That frame is proved on the backend that presented it (`coverage(view, backend !== 'canvas2d')`): a WebGL2 tile drops its bitmap
   once uploaded, so a canvas2d proof never passes there, and a board covered at a bridge's expiry stayed under
   "Updating PDF view…" for good. An expiry over pages already shown sharp covers nothing (`inkBackdrop.ts`).
 - Until its first present, `PdfTiledView` lays blank paper (`.pdf-tiled-paper`, `pagePresentation` boxes) under the

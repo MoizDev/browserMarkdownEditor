@@ -73,7 +73,7 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
     let lastView: ViewState = { camera: { ...camera.camera }, viewport: { ...camera.viewport }, epoch: 0, moving: false };
     let lastQuality: number | null = null;
     let lastReport: { frameId: number; revision: string; backend: PaneCompositor['backend']; complete: boolean; sharp: boolean;
-        staleVersion: boolean | undefined; camera: { x: number; y: number; z: number }; drawn: { x: number; y: number; z: number };
+        staleVersion: boolean | undefined; qualityScale: number; camera: { x: number; y: number; z: number }; drawn: { x: number; y: number; z: number };
         geometry: number | undefined; appearance: CompositorAppearance } | null = null;
     let lastMirroredScale: number | null = null;
     let sampledCamera = { ...camera.camera };
@@ -586,12 +586,12 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
                                         auditCount('pane', 'bridge:released');
                                     }
                                 }
-                                lastReport = { frameId: frame.frameId, revision, backend: drawing.backend, complete, sharp, staleVersion,
+                                lastReport = { frameId: frame.frameId, revision, backend: drawing.backend, complete, sharp, staleVersion, qualityScale,
                                     camera: { x: liveCamera.x, y: liveCamera.y, z: liveCamera.z },
                                     drawn: { x: frame.view.camera.x, y: frame.view.camera.y, z: frame.view.camera.z }, geometry: geometry?.generation,
                                     appearance: options.readAppearance() };
                                 options.onPresentation({ frameId: frame.frameId, token: frame.token, backend: drawing.backend,
-                                    complete, sharp, staleVersion,
+                                    complete, sharp, staleVersion, qualityScale,
                                     viewEpoch: frame.view.epoch, revision, drawnFrameId: frame.frameId });
                                 if (lastQuality !== qualityScale) {
                                     lastQuality = qualityScale;
@@ -621,7 +621,7 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
                         if (liveCamera.x !== last.camera.x || liveCamera.y !== last.camera.y || liveCamera.z !== last.camera.z) return true;
                         if (!last.sharp && drawing.nowSharp?.(frame)) { if (renderAuditEnabled()) auditCount('pane', 'present-kept:sharpened'); return false; }
                         options.onPresentation({ frameId: frame.frameId, token: frame.token, backend: last.backend, complete: last.complete,
-                            sharp: last.sharp, staleVersion: last.staleVersion, viewEpoch: frame.view.epoch, revision: last.revision, drawnFrameId: last.frameId });
+                            sharp: last.sharp, staleVersion: last.staleVersion, qualityScale: last.qualityScale, viewEpoch: frame.view.epoch, revision: last.revision, drawnFrameId: last.frameId });
                         return true;
                     },
                     encodeOffscreen: (frame: ScheduledFrame) => {

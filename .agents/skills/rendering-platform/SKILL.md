@@ -150,6 +150,12 @@ draws differently because a GPU exists.
 - Rest snapping (`snapCamera`) is presentation only; never write it back into the semantic camera (that advanced the
   epoch every frame and cancelled CPU colour jobs forever). Use `pagePresentation`/`projectPage` for paint, overlays
   and measurement alike.
+- **A present is `sharp` when every layer drew its exact picture AT THE QUALITY THE GOVERNOR GRANTED** (`CompositorCoverage`,
+  `PlatformPresentation`, `nowSharp`, both backends alike); whether that quality is full is `qualityScale`'s to say, carried
+  beside it. Never fold quality into `sharp`: a grant can stay below 1 for good (a 4 GB device; 8 GB with a 2560x1440 window at
+  DPR 2, quality 0.819), and every wait on `sharp` then waited forever (measured: Annotate's cover never lifted, 0 frames of
+  a flick shown, ⌘S never saved; the rotation stand-in, `present-kept:sharpened` and `offscreen-sharpen` wait on it too).
+  Only "at full quality" questions (withdrawing the reduced-quality notice) read `qualityScale === 1`.
 - `encode`/`submit` may return null: never acknowledge a present or advance overlays without a complete current
   frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d inverts in two steps. The document layers
   draw whole, in one frame, into one full-size buffer kept while pages are inverted, shown at once through the native

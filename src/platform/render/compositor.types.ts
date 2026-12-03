@@ -138,6 +138,11 @@ export interface CompositorCoverage extends LayerCoverage {
     readonly frameId: number;
     readonly token: FrameToken;
     readonly presented: boolean;
+    /** `sharp` means every layer drew its exact picture AT THIS QUALITY, the governor's grant: a pane whose grant stays below 1
+     * (a 4 GB device; an 8 GB one with a 2560x1440 window at DPR 2, quality 0.819) is as sharp as it will ever be. Required to
+     * be 1 as well, sharp never came there and everything waiting for it waited for good (measured: Annotate's cover never
+     * lifted, "Updating PDF view…" over a blank pane, 0 frames of a 25-page flick shown, ⌘S not saved after 47 s; the same
+     * wait guards the rotation stand-in, `nowSharp` and the offscreen-sharpen frame). Whether quality is full is this field's to say. */
     readonly qualityScale: number;
     readonly layersComplete: boolean;
 }

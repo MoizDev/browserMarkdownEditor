@@ -41,6 +41,9 @@ export interface PlatformPresentation extends LayerCoverage {
     readonly viewEpoch: number;
     readonly revision: string;
     readonly drawnFrameId?: number;
+    /** The quality the governor granted the frame (`CompositorCoverage.qualityScale`): `sharp` is judged at it, so whatever
+     * means "at full quality" (withdrawing the reduced-quality notice) reads this, never `sharp`. */
+    readonly qualityScale: number;
 }
 
 export interface PlatformPaneOptions<T extends object> {

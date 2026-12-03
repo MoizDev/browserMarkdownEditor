@@ -518,8 +518,9 @@ export function createNativeViewLease(options: {
                 viewer.presentationAccepted(presentation && certifyPresentation(presentation) ? presentation : null);
                 if (presentation && certifyPresentation(presentation)) backdrop?.notePresentation?.(presentation.backend);
                 if (presentation && certifyPresentation(presentation)) recordBoardPresentation(performance.now(), presentation.backend);
+                // `sharp` is judged at the granted quality, so a frame drawn below full quality says nothing about the notice.
                 if (qualityNotice === noticeText('memory-pressure') && presentation && presentedFrame !== null && presentation.complete && presentation.sharp
-                    && !presentation.staleVersion && certifyPresentation(presentation)) clearQualityNotice();
+                    && presentation.qualityScale === 1 && !presentation.staleVersion && certifyPresentation(presentation)) clearQualityNotice();
             }, onError: options.onError,
             onNoticeCleared: (code, cause) => {
                 if (code === 'gpu-unavailable') options.onNoticeCleared?.(gpuUnavailableText(cause));

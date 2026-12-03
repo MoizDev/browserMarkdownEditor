@@ -373,7 +373,16 @@ export class PdfTileLayer implements Layer {
                 if (entry.settled && device && entry.bitmap && entry.texture?.device !== device) (landed ??= []).push(entry);
                 continue;
             }
-            if (!entry.settled && !this.desired.has(key)) this.remove(key, entry);
+            if (!entry.settled && !this.desired.has(key)) {
+                // A preview let go unlanded took at least this long: counted only when one lands, the measure kept only the quick
+                // ones, and a paced route asked its pages too close ahead on one renderer (53 of 82 passed before they landed,
+                // asked 186 ms before against a measured 166 ms).
+                const age = (now - entry.asked) / 1000;
+                if (entry.request.level === 'low' && age > this.previewLatency) {
+                    this.previewLatency += (Math.min(PREVIEW_LATENCY_MAX_S, age) - this.previewLatency) * PREVIEW_LATENCY_WEIGHT;
+                }
+                this.remove(key, entry);
+            }
             else if (device && entry.settled && entry.texture?.device !== device && !this.desired.has(key)) {
                 auditCount('pdf-page', 'fallback:raster-unused');
                 this.remove(key, entry);

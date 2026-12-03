@@ -121,7 +121,8 @@ come back to either.
   re-rastered at rest. Previews are planned for the visible pages and the pages the camera reaches within 0.6 s at its own
   velocity (`ViewState.velocity`; 1.5 viewports ahead at rest, 12 at most), skipping a page that leaves before a preview could
   land (by the layer's measured preview latency, `previewLatency`: a fixed 0.1 s skipped the page entering the screen at a
-  swipe's start, whose preview lands in 31-53 ms on four workers). Ranks: a visible page with nothing on it (under a held picture at rest, after the visible sharp tiles: Issuing) → previews reached within 0.4 s → visible sharp tiles → other previews → sharp
+  swipe's start, whose preview lands in 31-53 ms on four workers; a preview let go before it landed counts as taking at least
+  its age, or the measure kept only the quick ones). Ranks: a visible page with nothing on it (under a held picture at rest, after the visible sharp tiles: Issuing) → previews reached within 0.4 s → visible sharp tiles → other previews → sharp
   tiles ahead. A preview the motion reaches soon is `urgent`: sent at priority 0/1, never the pool's preempted priority 2, and
   its CPU bytes asked as need, not prefetch. No sharp tile starts above `FULL_RES_MAX_VIEWPORTS_PER_S` (3). Measured on the
   820-page book: a whole page at exact/4 costs the same 13–23 ms cold as the old 512-px preview and is ~3x sharper.

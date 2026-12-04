@@ -170,7 +170,15 @@ come back to either.
   frame (no two frames share a page, so a page is on screen ONE frame, and a preview a few ms late is never seen), the view
   RESTS on a page that has a picture (`rest`): the nearest top at which such a page fills the view, never short of the bound and
   at most a frame ahead of it, so a drawn page shows in up to two frames, never a still screen longer (slower, frames share what
-  they show and resting would stutter). One renderer, 400-page sweep: a drawn page in 58-74 of ~89 frames instead of 13-41, blank·s
+  they show and resting would stutter). A frame there with NO picture in view never repeats the last one's screen (`unstill`):
+  wholly inside an undrawn page (1.9 viewports tall at fit width) every such frame is the same white pane, and a step near a whole
+  number of strides (the shed's ~8.8) kept that phase for 3-4 frames, a still screen then a 22-31-page jump (one renderer, DPR 1,
+  canvas2d, 2 of 9 sweeps; Chrome's worst 17.6), so within the same window it shows a page gap a sixth of a viewport from where the
+  last frame showed one; any other frame moving a viewport or more over white (the wheel's pace on bare paper, the lag growing
+  back) holds back by up to half its step to do the same, never short of the bound (a spin-down's ~2 strides a frame: 67 ms, 6
+  pages, 5 of 28), never ahead (carried past the first page drawn under it, the view stayed on bare paper to the end), and pays
+  it back the next frame (`heldBack`: kept, bare paper never pays it, ~25 ms later arrival); never on the frame that arrives.
+  One renderer, 400-page sweep: a drawn page in 58-74 of ~89 frames instead of 13-41, blank·s
   0.23-0.44 instead of 0.69-1.05 (four renderers 0.06-0.12 instead of 0.15-0.21; DPR 1 and 2, both backends), arriving as before;
   velocity jitter p95 1.0 there (0.2-0.4 before; Chrome's viewer 12-30, which shows its pages at ~10 fps in 9-26-page jumps). Without the route the sweep was
   white from 0.8 s to 2.1 s (blank·s 1.19 on four renderers, 1.16 on one).

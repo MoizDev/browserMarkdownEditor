@@ -88,6 +88,15 @@ const SHED_KEEP_RATIO = 0.8, REGROW_RATE = 0.5;
 // frame, which a white page at a stride's phase shows as a still screen, then a jump.)
 const MAX_HOLD_MS = 250;
 const FRAME_MS = 1000 / 60;
+// A frame carried a viewport or more over pages with no picture shows them as plain white, and where the view is wholly inside one
+// page (a page is 1.9 viewports tall at the textbook's fit width) every such frame is the same white pane: a still screen while the
+// wheel goes on, then a jump to the next drawn page. It happened whenever the step was near a whole number of page strides, as the
+// shed catch-up's ~8.8 strides a frame is (the phase drifting 0.1-0.2 of a page a frame): one renderer, DPR 1, canvas2d, a 400-page
+// sweep through the 820-page biology book, 2 of 9 runs still for 66-67 ms and then 22-31 pages beyond the wheel (Chrome's own
+// viewer at worst 17.6; on WebGL2 1 of 5, 100 ms and 22 pages). So such a frame never repeats the last one's screen (`unstill`): it
+// shows a page gap at least this share of the viewport from where the last frame showed one, and this share clear of the view's
+// edges, where the gap is plain to see.
+const GAP_MOVE_VIEWPORTS = 1 / 6, GAP_EDGE_VIEWPORTS = 1 / 8;
 
 /** The top nearest `goal` the view can reach from `from` with a picture in it all the way: through the run of pictured pages the
  *  view is on, as long as each overlaps the next by the margin. Null when the view is already on bare paper. */
@@ -144,6 +153,10 @@ export class WheelPace {
     private shedPeak = 0;
     // Whether the lag grows back after a shed scroll ended (`REGROW_RATE`): the scroll is kept, caught up or not, as when shedding.
     private regrowing = false;
+    // Where the last frame showed page gaps (world units from the view's top) when it showed no picture, else null (see `unstill`).
+    private lastGaps: number[] | null = null;
+    // How far the last frame was held back over bare paper (`unstill`), paid back in the next.
+    private heldBack = 0;
     private minY = Number.NEGATIVE_INFINITY;
     private maxY = Number.POSITIVE_INFINITY;
 
@@ -206,6 +219,7 @@ export class WheelPace {
         this.debt = 0; this.shown = null; this.step = 0; this.wheeled = 0; this.frameAt = null; this.heldAt = null;
         this.asked.length = 0; this.lagBound = MAX_LAG_MS; this.bound = false; this.shedding = false; this.path.length = 0;
         this.lastFloor = null; this.steadySince = null; this.shedPeak = 0; this.regrowing = false;
+        this.lastGaps = null; this.heldBack = 0;
     }
 
     /** A vertical wheel scroll of `delta` world units from the top `from`, taken in the frame at `now`: the top to show now. What it
@@ -265,17 +279,20 @@ export class WheelPace {
             this.lagBound = Math.min(MAX_LAG_MS, this.lagBound + REGROW_RATE * elapsed);
             this.regrowing = this.lagBound < MAX_LAG_MS;
         }
-        const frames = elapsed / FRAME_MS, wheeled = this.wheeled, sign = Math.sign(this.debt);
-        this.wheeled = 0;
+        const frames = elapsed / FRAME_MS, wheeled = this.wheeled, sign = Math.sign(this.debt), heldBack = this.heldBack;
+        this.wheeled = 0; this.heldBack = 0;
         const goal = from + this.debt, reach = this.reach(from, goal, view.height);
         let step: number;
         // On bare paper (the time bound or a hold moved it past its pictures, or they were let go) the view keeps the wheel's own
         // pace and pays nothing: paying a viewport a frame there crossed white pages a stride a frame, the still screen this pacing
         // exists to avoid; the time bound carries it on, and pictures landing under it take over.
-        if (reach === null) step = Math.min(Math.abs(this.debt), wheeled);
+        // What `unstill` held back last frame is paid now: kept, it was lag that bare paper never pays (a spin-down arrived a median
+        // 213 ms after its last event instead of 189).
+        if (reach === null) step = Math.min(Math.abs(this.debt), wheeled + heldBack);
         else if (this.clear(from, goal, wheeled, view)) step = Math.min(Math.abs(this.debt), wheeled + view.height * CATCH_UP_VIEWPORTS * frames);
         else step = Math.abs(reach - from) * (1 - Math.exp(-elapsed / APPROACH_MS));
-        step = Math.min(step, Math.max(this.step * SPEED_GROWTH ** frames, wheeled, view.height * SPEED_FLOOR_VIEWPORTS * frames));
+        const limit = Math.max(this.step * SPEED_GROWTH ** frames, wheeled + heldBack, view.height * SPEED_FLOOR_VIEWPORTS * frames);
+        step = Math.min(step, limit);
         const floor = this.floor(now), bound = sign * (floor - from);
         // Once the bound has carried the view (or it is on bare paper), its route stays for the rest of this scroll: read frame by
         // frame, it came and went whenever the view's own pace won by a pixel (on bare paper the wheel's pace, on a steady sweep the
@@ -297,7 +314,22 @@ export class WheelPace {
         // Only while the bound leads the view: one its pictures carried past where the bound will be (the lag growing back, `unshed`,
         // the view starts at the wheel) rested on its own top, standing still at the edge of its pictures where it would have eased
         // toward it, until the bound caught up (a wheel left to spin down, one renderer: 66-67 ms still in 2 of 3 runs).
-        if (this.bound && sign * (restTo - restFrom) >= view.height && sign * (restTo - from) > 0) top = this.rest(top, restFrom, restTo, from, goal, view);
+        if (this.bound && sign * (restTo - restFrom) >= view.height && sign * (restTo - from) > 0) {
+            const [low, high] = this.window(restFrom, restTo, from, goal);
+            top = this.unstill(this.rest(top, low, high, view), low, high, from, goal, view);
+        } else {
+            // Elsewhere (the wheel's own pace over bare paper, the lag growing back) a frame that would repeat a white screen holds
+            // back by up to half its step, never short of the bound: a wheel left to spin down crossed bare paper at 2.3, 2.2, 2.1,
+            // 1.9 page strides a frame, the same white page for 67 ms, then 6 pages on (one renderer, DPR 2, 5 of 28 runs). Never
+            // ahead: carried past the first page drawn under it, the view stayed on bare paper at the wheel's pace to the end of
+            // the spin-down instead of easing onto its pictures (white paper 0.8 area·s instead of 0.5, 3 of 7 runs). On bare paper
+            // the next frame pays back what this one held (`heldBack`).
+            const half = Math.abs(top - from) / 2;
+            const [low, high] = this.window(sign > 0 ? Math.max(floor, top - half) : Math.min(floor, top + half), top, from, goal);
+            const natural = top;
+            top = this.unstill(top, low, high, from, goal, view);
+            if (reach === null) this.heldBack = Math.abs(natural - top);
+        }
         this.lastFloor = this.shedding ? floor : null;
         // Held is the view standing still, judged after the bound: judged on its own pace, a view the bound carried over bare paper
         // after the wheel's last event (its own pace nothing) counted as held, and the bound was cut short under it each frame.
@@ -393,24 +425,19 @@ export class WheelPace {
     }
 
     /** Where the view shows this frame once the bound carries it faster than a viewport a frame: `top`, or, where a page between
-     *  `back` and `ahead` has a picture, the nearest top at which such a page fills the view: from the bound to where it will be a frame
-     *  from now, or, with the lag shed, from where the bound was a frame ago to the bound (so the view shows each such page in up to
-     *  two frames and stays within a frame of the bound).
+     *  `low` and `high` (`window`) has a picture, the nearest top at which such a page fills the view: from the bound to where it
+     *  will be a frame from now, or, with the lag shed, from where the bound was a frame ago to the bound (so the view shows each
+     *  such page in up to two frames and stays within a frame of the bound).
      *  Why: at that pace no two frames show the same page, so a page is on screen for ONE frame, and on one renderer the
      *  route's previews landed 4-16 ms after their frame (11 of 49 in a 400-page sweep through the 820-page biology book, 15 more
      *  cancelled unlanded): the view crossed white pages in all but 13-41 of its ~89 frames; resting (with the route plan's
      *  queue and lead, `tileDemand.ts`), a drawn page is on screen in 58-74 of them, and on four renderers in 84-88 instead of 72-80.
      *  Slower than a viewport a frame, frames share what they show, and resting there would be seen as a stutter: the view keeps
      *  the bound's own pace. */
-    private rest(top: number, back: number, ahead: number, from: number, goal: number, view: WheelPaceView): number {
-        const sign = Math.sign(goal - from);
-        if (!sign) return top;
+    private rest(top: number, low: number, high: number, view: WheelPaceView): number {
         const pictured = this.source.pictured(), stack = this.source.stack();
         if (!pictured?.size || !stack.rects.length) return top;
-        // The tops allowed this frame: never short of `back` or behind where the view is, never past the goal or `ahead`.
-        const near = sign > 0 ? Math.max(back, from) : Math.min(back, from);
-        const far = sign > 0 ? Math.max(near, Math.min(goal, ahead)) : Math.min(near, Math.max(goal, ahead));
-        const low = Math.min(near, far), high = Math.max(near, far), rects = stack.rects;
+        const rects = stack.rects;
         const first = Math.max(0, pageAt(stack, low) - 1), last = Math.min(rects.length - 1, pageAt(stack, high + view.height) + 1);
         let best = top, distance = Infinity;
         for (let index = first; index <= last; index++) {
@@ -424,6 +451,71 @@ export class WheelPace {
             if (Math.abs(candidate - top) < distance) { best = candidate; distance = Math.abs(candidate - top); }
         }
         return best;
+    }
+
+    /** The tops a frame may show between `back` and `ahead` (see `rest`), low to high: never short of `back` or behind where the view
+     *  is, never past the goal or `ahead`. */
+    private window(back: number, ahead: number, from: number, goal: number): [number, number] {
+        const sign = Math.sign(goal - from) || 1;
+        const near = sign > 0 ? Math.max(back, from) : Math.min(back, from);
+        const far = sign > 0 ? Math.max(near, Math.min(goal, ahead)) : Math.min(near, Math.max(goal, ahead));
+        return [Math.min(near, far), Math.max(near, far)];
+    }
+
+    /** The page gaps a view at `top` shows clear of its edges (world units from its top, top to bottom), or null when it shows a
+     *  page with a picture (or there is nothing to pace by). */
+    private gapsAt(top: number, view: WheelPaceView): number[] | null {
+        const pictured = this.source.pictured(), stack = this.source.stack(), rects = stack.rects;
+        if (!pictured || !rects.length) return null;
+        const edge = view.height * GAP_EDGE_VIEWPORTS, gaps: number[] = [];
+        const first = pageAt(stack, Math.max(0, top)), last = pageAt(stack, Math.max(0, top + view.height));
+        for (let index = first; index <= last; index++) {
+            const rect = rects[index];
+            if (rect.y < top + view.height && rect.y + rect.height > top && pictured.has(index)) return null;
+            if (index > first) {
+                const offset = (rects[index - 1].y + rects[index - 1].height + rect.y) / 2 - top;
+                if (offset >= edge && offset <= view.height - edge) gaps.push(offset);
+            }
+        }
+        return gaps;
+    }
+
+    /** Where a frame moved a viewport or more shows: `top`, or, when that shows no picture and the same screen as the last frame
+     *  (no page gap in either, or each gap within `GAP_MOVE_VIEWPORTS` of where it was), the nearest top between `low` and `high` at
+     *  which it does not (see `GAP_MOVE_VIEWPORTS`). */
+    private unstill(top: number, low: number, high: number, from: number, goal: number, view: WheelPaceView): number {
+        const last = this.lastGaps, gaps = this.gapsAt(top, view);
+        this.lastGaps = gaps;
+        // A view held where it was (resting on a picture, or the wheel sent nothing this frame) shows what it showed: that is no
+        // freeze. Nor is the view arriving where the wheel stopped, which it would only reach a frame later (a sweep arrived a median
+        // 44 ms after its last event instead of 37).
+        if (!gaps || !last || Math.abs(top - from) < view.height || Math.abs(goal - top) * view.zoom < 0.5) return top;
+        if (!this.sameScreen(gaps, last, view)) return top;
+        const stack = this.source.stack(), rects = stack.rects;
+        const edge = view.height * GAP_EDGE_VIEWPORTS, move = view.height * GAP_MOVE_VIEWPORTS;
+        let best = top, distance = Infinity;
+        const firstPage = Math.max(1, pageAt(stack, Math.max(0, low))), lastPage = pageAt(stack, Math.max(0, high + view.height));
+        for (let index = firstPage; index <= lastPage; index++) {
+            // The tops at which this gap shows clear of the view's edges, and of where the last frame showed one.
+            const gap = (rects[index - 1].y + rects[index - 1].height + rects[index].y) / 2;
+            const lo = Math.max(low, gap - view.height + edge), hi = Math.min(high, gap - edge);
+            if (lo > hi) continue;
+            for (const want of [top, ...last.flatMap(offset => [gap - offset - move, gap - offset + move])]) {
+                const candidate = Math.max(lo, Math.min(hi, want));
+                if (Math.abs(candidate - top) >= distance) continue;
+                const shown = this.gapsAt(candidate, view);
+                if (shown && this.sameScreen(shown, last, view)) continue;
+                best = candidate; distance = Math.abs(candidate - top);
+            }
+        }
+        if (best !== top) this.lastGaps = this.gapsAt(best, view);
+        return best;
+    }
+
+    /** Whether two frames with no picture look the same: no gap in either, or each gap within `GAP_MOVE_VIEWPORTS` of the other's. */
+    private sameScreen(a: readonly number[], b: readonly number[], view: WheelPaceView): boolean {
+        const move = view.height * GAP_MOVE_VIEWPORTS;
+        return a.length === b.length && a.every((offset, index) => Math.abs(offset - b[index]) < move);
     }
 
     /** Whether the pictures reach past `goal` by the cushion (or to the end of the document), or the view is on bare paper. */

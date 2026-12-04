@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { CSSProperties } from 'react';
 export type { PdfTiledPresentation, PdfTiledSource, PdfTiledSourceFactory } from '../pdf/session/hostTypes';
 import PdfTiledPageField, { PdfTiledZoomValue } from './PdfTiledPageField';
 import { createPdfLiveValue } from './pdfLiveValue';
@@ -7,7 +8,7 @@ import PdfScrollbar, { type PdfScrollbarHandle, type PdfScrollPort } from './Pdf
 import PdfCapabilitiesNotice from './PdfCapabilitiesNotice';
 import { assertPdfCaptureAllowed, assertPdfCopyAllowed, assertPdfRenderAllowed, PDF_ENCRYPTED_READ_ONLY, tiledPdfCapabilities } from '../utils/pdfCapabilities';
 import { cameraForPagedPosition, fitWidthZ, pageAt, pageInView, pagePresentation, pageStack, pagedConstraint, pagedPosition, WheelResample } from '../platform/render';
-import type { PageStack } from '../platform/render';
+import type { CameraConstraint, PageStack, ViewportInsets } from '../platform/render';
 import type { Camera, PlatformPaneOptions, Rect, Viewport, ViewState } from '../platform/render';
 import type { PlatformPresentation } from '../platform/render/attachPlatformPane.types';
 import type { PdfTiledPresentation } from '../pdf/session/hostTypes';
@@ -33,8 +34,8 @@ import type { PdfReadingBinding, ReaderCapabilities } from '../types/reading';
 import { pdfAgentPages } from '../pdf/text/agentText';
 import { addPdfRotationBackdrop, beginPdfRotationTurn, pdfRotationActive, pdfRotationDrawSerial, pdfRotationHasPicture, pdfRotationView,
     pdfRotationWantsBackdrop, pdfStandInFrame, setPdfStandInFrame, subscribePdfRotationStandIn, type PdfPagePicture } from '../utils/pdfRotationStandIn';
-import { flushPdfViewPositions, getPdfInverted, readPdfNavigationRevision, readPdfViewPos, readThumbnailsOpen, recordPdfNavigation, subscribePdfInverted,
-    writePdfViewPos, writeThumbnailsOpen } from '../utils/pdfViewState';
+import { flushPdfViewPositions, getPdfInverted, readPdfContentsOpen, readPdfContentsWidth, readPdfNavigationRevision, readPdfViewPos, readThumbnailsOpen,
+    recordPdfNavigation, subscribePdfInverted, writePdfContentsOpen, writePdfContentsWidth, writePdfViewPos, writeThumbnailsOpen } from '../utils/pdfViewState';
 import PdfInvertToggle from './PdfInvertToggle';
 import PdfThumbnails, { ThumbnailsToggle, type PdfThumbnailsHandle } from './PdfThumbnails';
 import { usePlatformPane } from './platformPane/usePlatformPane';
@@ -42,7 +43,7 @@ import { usePdfTextMirror } from './usePdfTextMirror';
 import { usePdfTiledFind } from './usePdfTiledFind';
 import { usePdfTiledSelection } from './usePdfTiledSelection';
 import { usePdfTiledCopyMenu } from './usePdfTiledCopyMenu';
-import { usePdfTiledOutline } from './usePdfTiledOutline';
+import PdfContents, { ContentsToggle, type PdfContentsPort } from './PdfContents';
 import { registerView, type PdfViewInfo } from '../utils/viewRegistry';
 import { gpuUnavailableText } from '../utils/renderStatus';
 import { isCancellation } from '../platform/workers/envelope';
@@ -51,6 +52,12 @@ import './PdfTiledView.css';
 
 const INSETS = { left: 28, right: 28, top: 16, bottom: 0 };
 const LIMITS = { min: 0.4, max: 4 };
+// The table of contents' card sits this far from the pane's edge and takes at most this share of a narrow pane (the CSS in
+// PdfContents.css and PdfTiledView.css says the same); the pages keep their own margin beside it.
+const CONTENTS_GAP = 10, CONTENTS_MAX_SHARE = 0.45;
+function contentsInset(open: boolean, width: number, paneWidth: number): number {
+    return INSETS.left + (open ? CONTENTS_GAP + Math.min(width, paneWidth * CONTENTS_MAX_SHARE) : 0);
+}
 // A resting view's own tiles come first: what a page needs beyond its pixels waits for every tile its plan asks for to be
 // drawn (at whatever quality memory allows), or this long. Asked at the rest frame, 4 link and text jobs took worker
 // places between the tiles re-rastered for the rest and delayed its sharp picture by 67 ms (118 → 301 ms after the stop).
@@ -143,7 +150,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         if (!isVisible) pdf.emphasis.setVisiblePages([], -1, false);
         return () => pdf.emphasis.setVisiblePages([], -1, false);
     }, [pdf, isVisible]);
-    const [thumbs, setThumbs] = useState(readThumbnailsOpen);
+    // One sidebar at a time, as Preview's: the table of contents or the page thumbnails.
+    const [contents, setContents] = useState(readPdfContentsOpen);
+    const [contentsWidth, setContentsWidth] = useState(readPdfContentsWidth);
+    const [thumbs, setThumbs] = useState(() => readThumbnailsOpen() && !readPdfContentsOpen());
     const [paper, setPaper] = useState<readonly { left: number; top: number; width: number; height: number }[] | null>(null);
     const paperShown = useRef(false);
     // Failed pages are what is on screen now, not a record of having failed once: a session notice raised by the first
@@ -226,7 +236,21 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         onCapabilities(nativeCapabilities);
         reading.onReaderCapabilities(reading.identity, nativeCapabilities);
     }, [capabilities, reading, session, pdf, settledPage, emphasisRevision, pageQuality, isVisible, onCapabilities]);
-    const constraint = useMemo(() => pagedConstraint(stack, LIMITS, INSETS), [stack]);
+    // The camera's insets: the table of contents lies over the left of the content, which keeps its size, and widens the left inset
+    // instead. Resized, the content went through the platform's resize bridge, the old canvas kept for ~5 frames (80 ms): closing
+    // the sidebar showed a 258 px strip of empty pane beside the pages; now a toggle is one camera step, drawn in the frame
+    // that shows the sidebar come or go. Mutable and of stable identity: the pane's services must not change with it.
+    const [insets] = useState<ViewportInsets>(() => ({ ...INSETS }));
+    const constraint = useMemo<CameraConstraint>(() => {
+        let left = Number.NaN, current: CameraConstraint | null = null;
+        const now = (): CameraConstraint => {
+            if (!current || insets.left !== left) { left = insets.left; current = pagedConstraint(stack, LIMITS, insets); }
+            return current;
+        };
+        return { clampZoom: (z, size) => now().clampZoom(z, size), bounds: (camera, size) => now().bounds(camera, size),
+            resize: (camera, previous, next) => now().resize(camera, previous, next),
+            allowsHorizontalPan: (camera, size) => now().allowsHorizontalPan(camera, size) };
+    }, [stack, insets]);
     const initial = useRef(readPdfViewPos(filePath));
     const camera = useRef<Camera>({ x: 0, y: 0, z: 1 });
     const viewport = useRef<Viewport>({ width: 0, height: 0, dpr: 1 });
@@ -268,9 +292,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
 
     const persist = useCallback(() => {
         if (!initialized.current || turning()) return;
-        const pos = pagedPosition(camera.current, viewport.current, stack, INSETS);
+        const pos = pagedPosition(camera.current, viewport.current, stack, insets);
         if (!pos) return;
-        const shown = pageInView(camera.current, viewport.current, stack, INSETS);
+        const shown = pageInView(camera.current, viewport.current, stack, insets);
         livePage.set(shown);
         scrollbar.current?.sync();
         writePdfViewPos(filePath, pos, false);
@@ -278,7 +302,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         positionFlush.current = setTimeout(flushPdfViewPositions, 400);
         zoomPercent.set(Math.round(pos.zoom * 100));
         thumbsRef.current?.setCurrentPage(shown);
-    }, [filePath, stack, turning, livePage, zoomPercent]);
+    }, [filePath, stack, turning, livePage, zoomPercent, insets]);
 
     const clamp = useCallback((next: Camera): Camera => {
         const z = constraint.clampZoom(next.z, viewport.current);
@@ -296,6 +320,23 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         persist();
         paneRef.current?.current?.invalidate('pdf-camera');
     }, [clamp, persist, turning]);
+
+    // The table of contents moves the pages' left edge, keeping their zoom against the width they fit, their centre line and the
+    // spot at the top of the view: the page being read stays where it was, refit beside the sidebar.
+    const sidebar = useRef({ open: contents, width: contentsWidth });
+    const applyInset = useCallback(() => {
+        const size = viewport.current, left = contentsInset(sidebar.current.open, sidebar.current.width, size.width);
+        if (left === insets.left) return;
+        const old = camera.current, before = fitWidthZ(size, stack, insets);
+        const centre = old.x + (insets.left + (size.width - insets.left - insets.right) / 2) / old.z, anchor = old.y + insets.top / old.z;
+        insets.left = left;
+        if (!initialized.current || !before || turning()) return;
+        const z = constraint.clampZoom(fitWidthZ(size, stack, insets) * old.z / before, size);
+        camera.current = clamp({ x: centre - (left + (size.width - left - insets.right) / 2) / z, y: anchor - insets.top / z, z });
+        persist();
+        paneRef.current?.current?.invalidate('pdf-contents');
+    }, [clamp, constraint, insets, persist, stack, turning]);
+    useLayoutEffect(() => { sidebar.current = { open: contents, width: contentsWidth }; applyInset(); }, [contents, contentsWidth, applyInset]);
 
     // The scrollbar's range is the camera's own: the top of the view from its first to its last place at this zoom.
     const scrollPort = useMemo<PdfScrollPort>(() => ({
@@ -355,8 +396,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         recordPdfNavigation(filePath, 'user-navigation');
         // The page lands below the top inset, where opening, Home and Annotate's own jump put it: against the pane's top
         // edge, the 16 px above the anchor were page, and ⌘E then showed that page 16 px up, its top under Annotate's bar.
-        updateCamera({ ...camera.current, y: target.y - INSETS.top / camera.current.z });
-    }, [filePath, stack, updateCamera]);
+        updateCamera({ ...camera.current, y: target.y - insets.top / camera.current.z });
+    }, [filePath, stack, updateCamera, insets]);
 
     const capturePictures = useCallback((wanted: ReadonlySet<number>, applied: (page: number) => number): Map<number, PdfPagePicture> => {
         const pictures = new Map<number, PdfPagePicture>(), view = mirror.lastView();
@@ -397,10 +438,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         const turn = pdfRotationView(documentId, session.token.bytesGeneration, pdf.pages.length);
         if (!turn || !root || !contentHost || !size.width || !size.height) return [];
         const turned: PageStack = pageStack(pdf.pages.map((page, i) => turn.pending(i) % 2 ? { width: page.height, height: page.width } : page));
-        const position = pagedPosition(camera.current, size, stack, INSETS) ?? { page: 0, offset: 0, zoom: 1 };
-        const fresh = cameraForPagedPosition(position, size, turned, INSETS, LIMITS);
+        const position = pagedPosition(camera.current, size, stack, insets) ?? { page: 0, offset: 0, zoom: 1 };
+        const fresh = cameraForPagedPosition(position, size, turned, insets, LIMITS);
         if (!fresh) return [];
-        const constraint = pagedConstraint(turned, LIMITS, INSETS), z = constraint.clampZoom(fresh.z, size);
+        const constraint = pagedConstraint(turned, LIMITS, insets), z = constraint.clampZoom(fresh.z, size);
         const bounds = constraint.bounds({ ...fresh, z }, size);
         const next = { z, x: Math.max(bounds.minX, Math.min(bounds.maxX, fresh.x)), y: Math.max(bounds.minY, Math.min(bounds.maxY, fresh.y)) };
         const canvas = document.createElement('canvas'), dpr = size.dpr, scale = next.z * dpr;
@@ -428,10 +469,10 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         }
         const host = contentHost.getBoundingClientRect(), pane = root.getBoundingClientRect();
         setPdfStandInFrame(documentId, root, { canvas, left: host.left - pane.left, top: host.top - pane.top, width: size.width, height: size.height });
-        const turnedPosition = pagedPosition(next, size, turned, INSETS);
+        const turnedPosition = pagedPosition(next, size, turned, insets);
         if (turnedPosition) writePdfViewPos(filePath, turnedPosition);
         return shown;
-    }, [contentHost, documentId, filePath, pdf, session, stack]);
+    }, [contentHost, documentId, filePath, pdf, session, stack, insets]);
 
     const backdrops = useRef(new Map<number, AbortController>());
     useEffect(() => () => { for (const task of backdrops.current.values()) task.abort(); backdrops.current.clear(); }, [session]);
@@ -495,8 +536,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 target.view === 'FitH' || target.view === 'FitBH' || target.view === 'FitV' || target.view === 'FitBV' ? 1 : 0;
             if (!box || !target.view || !target.params || target.params.length !== count) { goPage(target.page); return; }
             const old = camera.current, size = viewport.current;
-            const availableWidth = Math.max(1, size.width - INSETS.left - INSETS.right);
-            const availableHeight = Math.max(1, size.height - INSETS.top - INSETS.bottom);
+            const availableWidth = Math.max(1, size.width - insets.left - insets.right);
+            const availableHeight = Math.max(1, size.height - insets.top - insets.bottom);
             let z = old.z, x = box.x, y = box.y;
             const [a, b, c, d] = target.params;
             switch (target.view) {
@@ -513,26 +554,62 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             }
             z = constraint.clampZoom(z, size);
             recordPdfNavigation(filePath, 'link');
-            updateCamera({ z, x: x - INSETS.left / z, y: y - INSETS.top / z });
+            updateCamera({ z, x: x - insets.left / z, y: y - insets.top / z });
         } else goPage(target.name === 'FirstPage' ? 0 : target.name === 'LastPage' ? stack.rects.length - 1 :
             current + (target.name === 'NextPage' ? 1 : -1));
-    }, [constraint, filePath, goPage, stack, updateCamera]);
+    }, [constraint, filePath, goPage, stack, updateCamera, insets]);
 
     const outlineTask = useRef<AbortController | null>(null);
     useEffect(() => () => { outlineTask.current?.abort(); outlineTask.current = null; }, [session, isVisible]);
-    const navigateOutline = useCallback((dest: PdfLinkDestination) => {
+    const navigateOutline = useCallback((dest: PdfLinkDestination): Promise<number | null> => {
         outlineTask.current?.abort();
         const controller = new AbortController(), revision = readPdfNavigationRevision(filePath);
         outlineTask.current = controller;
-        void pdf.poolDocument.resolveGeometry(dest.page, { priority: 0, signal: controller.signal }).then(geometry => {
-            if (controller.signal.aborted || !active.current.isVisible || !session.isCurrent() || readPdfNavigationRevision(filePath) !== revision) return;
+        return pdf.poolDocument.resolveGeometry(dest.page, { priority: 0, signal: controller.signal }).then(geometry => {
+            if (controller.signal.aborted || !active.current.isVisible || !session.isCurrent() || readPdfNavigationRevision(filePath) !== revision) return null;
             const extent = stack.rects[dest.page];
             if (!extent || extent.width !== geometry.width || extent.height !== geometry.height) throw new Error('PDF geometry changed');
             navigate({ kind: 'destination', ...dest });
-        }).catch(() => { if (!controller.signal.aborted && session.isCurrent()) onNotice('PDF contents destination is unavailable.'); })
-            .finally(() => { if (outlineTask.current === controller) outlineTask.current = null; });
+            return readPdfNavigationRevision(filePath);
+        }).catch(() => {
+            if (!controller.signal.aborted && session.isCurrent()) onNotice('This entry of the table of contents could not be opened.');
+            return null;
+        }).finally(() => { if (outlineTask.current === controller) outlineTask.current = null; });
     }, [filePath, pdf, session, stack, navigate, onNotice]);
-    const outline = usePdfTiledOutline({ document: pdf.poolDocument, isVisible, onNavigate: navigateOutline, onNotice });
+    // The reading position for the table of contents, told when the page shown changes (`livePage`, once per page a swipe
+    // crosses) and when the view comes to rest somewhere new, never per frame: it costs the scroll nothing while no entry changes.
+    const [contentsRest] = useState(() => createPdfLiveValue(0));
+    const restedAt = useRef<Camera | null>(null);
+    const contentsPort = useMemo<PdfContentsPort>(() => ({
+        subscribe: listener => {
+            const page = livePage.subscribe(listener), rest = contentsRest.subscribe(listener);
+            return () => { page(); rest(); };
+        },
+        point: () => {
+            const size = viewport.current, current = camera.current, page = livePage.get(), rect = stack.rects[page];
+            if (!restedAt.current || !initialized.current || !rect || !size.height) return null;
+            // The reading line, a quarter down the view below its inset: an entry is reached once its heading is in the top of
+            // the view, and one the view was sent to (placed at the inset) is reached at once.
+            const line = current.y + (insets.top + (size.height - insets.top) / 4) / current.z;
+            return { page, y: Math.max(0, line - rect.y) };
+        },
+        revision: () => readPdfNavigationRevision(filePath),
+    }), [contentsRest, filePath, livePage, stack, insets]);
+    // A drag moves the pages with the sidebar's edge every pointer move, through the camera alone; the width is kept on release.
+    const resizeContents = useCallback((width: number, done: boolean) => {
+        sidebar.current = { ...sidebar.current, width }; applyInset();
+        if (done) { setContentsWidth(width); writePdfContentsWidth(width); }
+    }, [applyInset]);
+    const toggleContents = () => {
+        const next = !contents;
+        setContents(next); writePdfContentsOpen(next);
+        if (next && thumbs) { setThumbs(false); writeThumbnailsOpen(false); }
+    };
+    const toggleThumbs = () => {
+        const next = !thumbs;
+        setThumbs(next); writeThumbnailsOpen(next);
+        if (next && contents) { setContents(false); writePdfContentsOpen(false); }
+    };
 
     useEffect(() => {
         if (!overlay) return;
@@ -651,11 +728,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         demand: (view: ViewState) => ({ token: session.token, source: session.source, variant: profile.current.enabled ? 'emphasis' : 'plain', stack,
             pageVariant: index => pdf.emphasis.variant(index).variant, fontEpoch: profile.current.fontEpoch, geometryDigest,
             viewport: { x: view.camera.x, y: view.camera.y, width: view.viewport.width / view.camera.z, height: view.viewport.height / view.camera.z },
-            rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, INSETS),
+            rasterScale: view.camera.z * Math.min(view.viewport.dpr, 2), fitWidthZoom: fitWidthZ(view.viewport, stack, insets),
             nominalDpr: Math.min(view.viewport.dpr, 2), owedScroll: (wheelPace.current?.owed() ?? 0) + wheelInput.pendingY() / view.camera.z,
             paceRoute: wheelPace.current?.route() }),
         });
-    }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration, wheelInput]);
+    }, [pdf, session, stack, geometryDigest, mirror, mirrorView, bridge, capabilities, reportRenderNotice, retryGeneration, wheelInput, insets]);
     useEffect(() => {
         wheelPace.current = new WheelPace({ stack: () => stack,
             pictured: () => pageLayer.current()?.picturedPages(presentedBackend.current !== 'canvas2d') ?? null });
@@ -704,14 +781,18 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             })
                 .finally(() => { if (linkTasks.current.get(index) === controller) linkTasks.current.delete(index); });
         }
-        const shown = Math.max(first, pageInView(view.camera, view.viewport, stack, INSETS));
+        const shown = Math.max(first, pageInView(view.camera, view.viewport, stack, insets));
         pdf.emphasis.setVisiblePages([...visible], active.current.isFocused ? shown : -1, active.current.isVisible, pdfEmphasisMotion(view, settled));
         for (const index of loadedLinks.current) if (!visible.has(index)) { links.current?.removePage(index); loadedLinks.current.delete(index); }
         for (const [index, task] of linkTasks.current) if (!visible.has(index)) { task.abort(); linkTasks.current.delete(index); }
         thumbsRef.current?.setPaused(!settled);
         // After the emphasis call, so the capabilities this pushes read the page as being checked rather than unchecked.
         if (settled) setSettledPage(shown);
-    }, [pdf, session, stack, updateTextMirrorView]);
+        const rested = restedAt.current;
+        if (settled && (rested?.y !== view.camera.y || rested.z !== view.camera.z || rested.x !== view.camera.x)) {
+            restedAt.current = view.camera; contentsRest.set(contentsRest.get() + 1);
+        }
+    }, [pdf, session, stack, updateTextMirrorView, contentsRest, insets]);
 
     const services = useMemo<Omit<PlatformPaneOptions<PdfMirrorPixels>, 'documentToken' | 'initialVisible' | 'initialFocused' | 'layers'>>(() => ({
         paneId: `pdf:${session.token.documentId}:${lease}`, viewLease: lease,
@@ -853,13 +934,15 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             const next = { width: host.clientWidth, height: host.clientHeight, dpr: window.devicePixelRatio || 1 };
             viewport.current = next;
             if (!next.width || !next.height) return;
+            // The sidebar's share of a narrow pane changes with the pane's width.
+            insets.left = contentsInset(sidebar.current.open, sidebar.current.width, next.width);
             if (!initialized.current) {
                 const pos = initial.current ?? { page: 0, offset: 0, zoom: 1 };
-                const restored = cameraForPagedPosition({ ...pos, zoom: pos.zoom ?? 1 }, next, stack, INSETS, LIMITS);
+                const restored = cameraForPagedPosition({ ...pos, zoom: pos.zoom ?? 1 }, next, stack, insets, LIMITS);
                 if (restored) {
                     camera.current = clamp(restored); initialized.current = true;
-                    const opened = pagedPosition(camera.current, next, stack, INSETS);
-                    const openedPage = opened ? pageInView(camera.current, next, stack, INSETS) : pos.page;
+                    const opened = pagedPosition(camera.current, next, stack, insets);
+                    const openedPage = opened ? pageInView(camera.current, next, stack, insets) : pos.page;
                     livePage.set(openedPage); setSettledPage(openedPage); thumbsRef.current?.setCurrentPage(openedPage);
                     if (opened) zoomPercent.set(Math.round(opened.zoom * 100));
                     if (!paperShown.current) {
@@ -991,7 +1074,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             host.removeEventListener('pointerdown', pointerDown); host.removeEventListener('pointermove', pointerMove);
             host.removeEventListener('pointerup', pointerEnd); host.removeEventListener('pointercancel', pointerEnd);
         };
-    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, livePage, zoomPercent, onNotice, onRotate, persist, platformPane, rotate, stack, updateCamera, wheelInput]);
+    }, [host, contentHost, clamp, constraint, capabilities, filePath, find.find, goPage, livePage, zoomPercent, onNotice, onRotate, persist, platformPane, rotate, stack, updateCamera, wheelInput, insets]);
 
     useEffect(() => {
         const renderPageWithInfo = async (pageNumber: number, maxSide: number) => {
@@ -1012,7 +1095,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         return registerView(filePath, {
         kind: 'pdf',
         describe(): PdfViewInfo {
-            const position = pagedPosition(camera.current, viewport.current, stack, INSETS) ?? { page: 0, offset: 0, zoom: 1 };
+            const position = pagedPosition(camera.current, viewport.current, stack, insets) ?? { page: 0, offset: 0, zoom: 1 };
             const bottom = camera.current.y + viewport.current.height / camera.current.z;
             const visiblePages: number[] = [];
             for (let index = Math.max(0, pageAt(stack, camera.current.y)); index < stack.rects.length; index++) {
@@ -1021,7 +1104,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             }
             const selected = selectedText().trim();
             return { kind: 'pdf', surface: 'original', pageCount: pdf.pages.length,
-                page: Math.max(0, pageInView(camera.current, viewport.current, stack, INSETS)) + 1,
+                page: Math.max(0, pageInView(camera.current, viewport.current, stack, insets)) + 1,
                 offset: position.offset, zoom: position.zoom, visiblePages,
                 selectedText: selected ? selected.length > 20_000 ? `${selected.slice(0, 20_000)}…` : selected : null,
                 inverted: getPdfInverted() };
@@ -1046,7 +1129,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             return result;
         },
         });
-    }, [capabilities, capturer, filePath, pdf, platformPane, selectedText, session, stack]);
+    }, [capabilities, capturer, filePath, pdf, platformPane, selectedText, session, stack, insets]);
     useEffect(() => { platformPane.current?.invalidate('pdf-invert'); }, [inverted, platformPane]);
     useEffect(() => {
         const observer = new MutationObserver(() => platformPane.current?.invalidate('pdf-theme'));
@@ -1077,9 +1160,11 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         : pageSlow ? `Still drawing page ${settledPage + 1}…` : undefined);
     const visibleNotice = pageNotice ?? notice?.message;
     const offerRetry = !!failureNotice || (!pageNotice && !!notice?.error);
-    return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}`}>
+    return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}${contents ? ' has-contents' : ''}`}
+        style={contents ? { '--pdf-contents-width': `${contentsWidth}px` } as CSSProperties : undefined}>
         {find.bar}
-        {outline.panel}
+        {contents && isVisible && <PdfContents document={pdf.poolDocument} port={contentsPort} width={contentsWidth}
+            onNavigate={navigateOutline} onResize={resizeContents} />}
         {visibleNotice && <div className="pdf-tiled-notice" role="status">
             <div>{visibleNotice}</div>
             <div className="pdf-tiled-notice-actions">
@@ -1098,7 +1183,7 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             {updating && <div className="pdf-tiled-updating" role="status">Updating PDF…</div>}</div>
         <div className="pdf-viewer-controls">
             {copyMenu.copyStatus && <div className="pdf-tiled-copy-status" role="status" aria-live="polite">{copyMenu.copyStatus}</div>}
-            <div className="pdf-viewer-pill">{outline.button}<ThumbnailsToggle open={thumbs} onToggle={() => setThumbs(previous => { writeThumbnailsOpen(!previous); return !previous; })} />
+            <div className="pdf-viewer-pill"><ContentsToggle open={contents} onToggle={toggleContents} /><ThumbnailsToggle open={thumbs} onToggle={toggleThumbs} />
                 <PdfInvertToggle />
                 {onRotate && <PdfTiledRotateControls page={livePage.get} onRotate={rotate}
                     disabledReason={capabilities.encrypted ? PDF_ENCRYPTED_READ_ONLY : undefined} />}

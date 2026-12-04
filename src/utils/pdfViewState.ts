@@ -1,4 +1,4 @@
-import { flushRecord, readRecord, scopedKey, writeStoredValue } from './storage';
+import { flushRecord, readRecord, readStoredValue, scopedKey, writeStoredValue } from './storage';
 
 const POSITIONS_KEY = 'pdfViewPositions';
 const THUMBNAILS_KEY = 'pdfThumbnailsOpen';
@@ -42,6 +42,31 @@ export function readThumbnailsOpen(): boolean {
 
 export function writeThumbnailsOpen(open: boolean): void {
     writeStoredValue(THUMBNAILS_KEY, String(open));
+}
+
+const CONTENTS_OPEN_KEY = 'pdfContentsOpen';
+const CONTENTS_WIDTH_KEY = 'pdfContentsWidth';
+export const PDF_CONTENTS_WIDTH = { min: 180, max: 480, initial: 248 } as const;
+
+export function clampPdfContentsWidth(width: number): number {
+    return Number.isFinite(width) ? Math.min(PDF_CONTENTS_WIDTH.max, Math.max(PDF_CONTENTS_WIDTH.min, Math.round(width))) : PDF_CONTENTS_WIDTH.initial;
+}
+
+export function readPdfContentsOpen(): boolean {
+    return readStoredValue(CONTENTS_OPEN_KEY) === 'true';
+}
+
+export function writePdfContentsOpen(open: boolean): void {
+    writeStoredValue(CONTENTS_OPEN_KEY, String(open));
+}
+
+export function readPdfContentsWidth(): number {
+    const stored = readStoredValue(CONTENTS_WIDTH_KEY);
+    return clampPdfContentsWidth(stored === null ? Number.NaN : Number(stored));
+}
+
+export function writePdfContentsWidth(width: number): void {
+    writeStoredValue(CONTENTS_WIDTH_KEY, String(clampPdfContentsWidth(width)));
 }
 
 const INVERT_KEY = 'pdfInverted';

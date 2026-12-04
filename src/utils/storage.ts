@@ -16,7 +16,7 @@ export const LOCAL_STORAGE_KEYS = [
     'codeBlockColor', 'sidebarCollapsed', 'agentPanelOpen', 'terminalOpen', 'agentPanelWidth',
     'terminalHeight', 'vaultAgentChoice', 'vaultAgentUpdateDismissed', 'vaultAgentDrafts',
     'terminalFdaNoticeDismissed', 'vaultAgentOpenChat', 'canvasStylePanelCollapsed',
-    'pdfThumbnailsOpen', 'pdfInverted', 'readingPreferences', 'vaultAgentConnectedOnce',
+    'pdfThumbnailsOpen', 'pdfContentsOpen', 'pdfContentsWidth', 'pdfInverted', 'readingPreferences', 'vaultAgentConnectedOnce',
     'agentReplyMode', 'penScale', 'terminalFontFamily', 'terminalFontSize',
     'fileTreeSortOrder', 'fileTreeAutoReveal', 'expandedPaths', 'vaultSessions',
     'fileScrollAnchors', 'collapsedHeadings', 'canvasViewPositions', 'pdfViewPositions',

@@ -4,6 +4,12 @@
     overflow: hidden;
 }
 .pdf-tiled-view.has-thumbs .pdf-tiled-content { left: var(--pdf-thumbs-width); }
+/* The table of contents lies over the left of the content, never more than 45% of a narrow pane; the pages refit beside it
+   through the camera's left inset (PdfTiledView `contentsInset`, which uses the same numbers). */
+.pdf-tiled-view {
+    --pdf-contents-gap: 10px;
+    --pdf-contents-space: min(var(--pdf-contents-width, 248px), 45%);
+}
 .pdf-tiled-surface, .pdf-tiled-overlays { position: absolute; inset: 0; }
 .pdf-tiled-surface { overflow: hidden; touch-action: none; }
 .pdf-tiled-surface canvas { position: absolute; inset: 0; }
@@ -46,5 +52,7 @@
     color: var(--text-normal);
     font-size: 12px;
 }
+.pdf-tiled-view.has-thumbs .pdf-tiled-notice { left: calc(var(--pdf-thumbs-width) + 12px); }
+.pdf-tiled-view.has-contents .pdf-tiled-notice { left: calc(var(--pdf-contents-space) + var(--pdf-contents-gap) + 12px); }
 .pdf-tiled-notice-actions { display: flex; gap: 6px; margin-top: 6px; }
 .pdf-tiled-notice-hint { margin-top: 5px; color: var(--text-muted); }

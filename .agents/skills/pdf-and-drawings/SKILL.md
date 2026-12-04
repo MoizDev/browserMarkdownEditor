@@ -321,6 +321,13 @@ come back to either.
   (`textInput.ts` captures the content's pointer). Annotate forwards a wheel over it to the board's interaction root.
   The thumb is hit across the bar's whole width; while held the bar stacks above the find bar and the board chrome (its
   page bubble), and Annotate's board chrome sits 16px from the edge beside it, as Original's controls do.
+- **The table of contents** (`PdfContents`, Original only) lies OVER the left of `.pdf-tiled-content` and widens the camera's
+  left inset (`PdfTiledView` `contentsInset`/`applyInset`, a mutable `insets` behind a stable constraint, so the pane's services
+  never change); it never resizes the content. Resized, the canvas went through the platform's resize bridge: the old-size canvas
+  stayed ~5 frames (80 ms) and closing the sidebar showed a 258 px strip of empty pane; as an inset a toggle or a drag is one
+  camera step drawn in the frame that shows the sidebar move (sharp 66-79 ms after, both backends). Anything else docked beside
+  the pages should do the same. The outline is read once per document by its text worker, only after the view first rests;
+  the highlight follows `livePage` and rests (`contentsRest`), at most every 100 ms, never per frame.
 - `drawnPageRects()` lists pages painted at least once at the current source and layout; a board over the PDF claims
   only those as opaque (`board-gpu-path`).
 - PDF Text uses the same source and pool without mounting Original's compositor. Word emphasis stays in the original

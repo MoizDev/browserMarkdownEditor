@@ -586,15 +586,25 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
             return () => { page(); rest(); };
         },
         point: () => {
-            const size = viewport.current, current = camera.current, page = livePage.get(), rect = stack.rects[page];
-            if (!restedAt.current || !initialized.current || !rect || !size.height) return null;
+            const size = viewport.current, current = camera.current;
+            if (!restedAt.current || !initialized.current || !stack.rects.length || !size.height || !(current.z > 0)) return null;
             // The reading line, a quarter down the view below its inset: an entry is reached once its heading is in the top of
-            // the view, and one the view was sent to (placed at the inset) is reached at once.
-            const line = current.y + (insets.top + (size.height - insets.top) / 4) / current.z;
-            return { page, y: Math.max(0, line - rect.y) };
+            // the view, and one the view was sent to (placed at the inset) is reached at once. Near the end of the book the line
+            // stays as far above the view's bottom as there is scroll left, reaching it where the book stops: a line kept a
+            // quarter down could never reach the entries in the last three quarters of a view, and one dropped to the bottom
+            // only at the end made the highlight jump (a 3,000-entry outline: from its last entry to its 2,042nd on 180 px).
+            // A book shorter than that sweeps the line over its whole scroll; one that does not scroll keeps it a quarter down.
+            const quarter = insets.top + (size.height - insets.top) / 4, bottom = size.height - insets.bottom, bounds = constraint.bounds(current, size);
+            const left = Math.max(0, (bounds.maxY - current.y) * current.z), span = Math.min(bottom - quarter, (bounds.maxY - bounds.minY) * current.z);
+            const line = current.y + (span > 0 && left < span ? bottom - left * (bottom - quarter) / span : quarter) / current.z;
+            // The page under that line, not the page filling most of the view (`livePage`): with the next page's top a third
+            // down the view, the line was still on this page and was measured from the next one's top, so a heading low on
+            // this page never lit and the next page's first entry lit while it was still below the line.
+            const page = pageAt(stack, line);
+            return { page, y: Math.max(0, line - stack.rects[page].y) };
         },
         revision: () => readPdfNavigationRevision(filePath),
-    }), [contentsRest, filePath, livePage, stack, insets]);
+    }), [contentsRest, filePath, livePage, stack, insets, constraint]);
     // A drag moves the pages with the sidebar's edge every pointer move, through the camera alone; the width is kept on release.
     const resizeContents = useCallback((width: number, done: boolean) => {
         sidebar.current = { ...sidebar.current, width }; applyInset();

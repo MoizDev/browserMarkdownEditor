@@ -327,7 +327,8 @@ come back to either.
   stayed ~5 frames (80 ms) and closing the sidebar showed a 258 px strip of empty pane; as an inset a toggle or a drag is one
   camera step drawn in the frame that shows the sidebar move (sharp 66-79 ms after, both backends). Anything else docked beside
   the pages should do the same. The outline is read once per document by its text worker, only after the view first rests;
-  the highlight follows `livePage` and rests (`contentsRest`), at most every 100 ms, never per frame.
+  the highlight is re-read when `livePage` changes and at rest (`contentsRest`), at most every 100 ms, never per frame, at the
+  page under the reading line (`contentsPort.point`), never `livePage` itself: the page filling most of the view is often not it.
 - `drawnPageRects()` lists pages painted at least once at the current source and layout; a board over the PDF claims
   only those as opaque (`board-gpu-path`).
 - PDF Text uses the same source and pool without mounting Original's compositor. Word emphasis stays in the original

@@ -46,7 +46,7 @@ export function writeThumbnailsOpen(open: boolean): void {
 
 const CONTENTS_OPEN_KEY = 'pdfContentsOpen';
 const CONTENTS_WIDTH_KEY = 'pdfContentsWidth';
-export const PDF_CONTENTS_WIDTH = { min: 180, max: 480, initial: 248 } as const;
+export const PDF_CONTENTS_WIDTH = { min: 160, max: 480, initial: 200 } as const;
 
 export function clampPdfContentsWidth(width: number): number {
     return Number.isFinite(width) ? Math.min(PDF_CONTENTS_WIDTH.max, Math.max(PDF_CONTENTS_WIDTH.min, Math.round(width))) : PDF_CONTENTS_WIDTH.initial;

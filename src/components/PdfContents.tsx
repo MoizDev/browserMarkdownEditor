@@ -25,7 +25,11 @@ interface Props {
     readonly onResize: (width: number, done: boolean) => void;
 }
 
-const ROW = 28, PAD = 6, OVERSCAN = 8, INDENT = 14, BASE_INDENT = 24, MAX_INDENT = 196;
+// Preview's proportions, measured on the reference screenshot of its sidebar on the biology book: small type on an airy
+// row (its pitch 3.2 times the type, ours 2.5 at 11 px) in a medium weight, the top level's titles 1.55 em in from the
+// card's edge, each level 1 em further, the chevron centred 0.65 em before its title and the highlight 2 px in from the
+// card's sides (PdfContents.css), in a card about 18 em wide (Preview's 16) that cuts long titles short (`PDF_CONTENTS_WIDTH`).
+const ROW = 28, PAD = 6, OVERSCAN = 8, INDENT = 11, BASE_INDENT = 13, CHEVRON = 12, CHEVRON_GAP = 7;
 // The highlight follows the reading position at most this often while the view moves: a swipe crosses up to two pages a frame,
 // and each change of the lit entry re-renders the list (a page-by-page update would be one render per frame of a hard swipe).
 const FOLLOW_MS = 100;
@@ -44,7 +48,7 @@ function memoryOf(document: PdfPoolDocument): Memory {
 }
 
 function Chevron() {
-    return <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+    return <svg viewBox="0 0 10 10" width="12" height="12" aria-hidden="true"><path d="M3.6 2 6.6 5 3.6 8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
 function PdfContents({ document: pdf, port, width, onNavigate, onResize }: Props) {
@@ -245,10 +249,12 @@ function PdfContents({ document: pdf, port, width, onNavigate, onResize }: Props
         event.stopPropagation();
     };
 
+    // Deeper levels line up at 40% of the card: a fixed cap of 160 px left a 12th level 25 px of title ("Dept…") at 200 px.
+    const maxIndent = Math.max(BASE_INDENT, Math.round(width * 0.4));
     const first = Math.max(0, Math.floor((scroll - PAD) / ROW) - OVERSCAN);
     const last = Math.min(rows.length, Math.ceil((scroll + height) / ROW) + OVERSCAN);
     const message = load.state === 'failed' ? null : load.state !== 'ready' ? (waitLabel ? 'Loading contents…' : '')
-        : !rows.length ? 'This PDF has no table of contents.' : null;
+        : !rows.length ? 'No table of contents.' : null;
     // Nothing to list (no contents, or they could not be read): the card fits its sentence instead of standing as an empty panel,
     // and the pages keep their place beside it.
     const compact = load.state === 'failed' || (load.state === 'ready' && !rows.length);
@@ -265,14 +271,14 @@ function PdfContents({ document: pdf, port, width, onNavigate, onResize }: Props
             <div className="pdf-contents-rows" style={{ height: rows.length * ROW + 2 * PAD }}>
                 {rows.slice(first, last).map((entry, offset) => {
                     const row = first + offset, item = outline!.entries[entry], branch = hasChildren(outline!, entry), open = expanded.has(entry);
-                    const indent = Math.min(MAX_INDENT, BASE_INDENT + item.depth * INDENT);
+                    const indent = Math.min(maxIndent, BASE_INDENT + item.depth * INDENT);
                     return <div key={entry} id={`${prefix}-${entry}`} role="treeitem" aria-level={item.depth + 1}
                         aria-expanded={branch ? open : undefined} aria-selected={entry === shown} aria-current={entry === shown ? 'location' : undefined}
                         data-tooltip-position="right"
                         className={`pdf-contents-row${entry === shown ? ' is-current' : ''}${row === cursorRow ? ' is-cursor' : ''}`}
                         style={{ top: PAD + row * ROW, paddingLeft: indent }}
                         onClick={() => { setCursor(entry); activate(entry); }}>
-                        {branch && <span className={`pdf-contents-chevron${open ? ' is-open' : ''}`} style={{ left: indent - 17 }}
+                        {branch && <span className={`pdf-contents-chevron${open ? ' is-open' : ''}`} style={{ left: indent - CHEVRON_GAP - CHEVRON / 2 }}
                             aria-hidden="true" onClick={event => { event.stopPropagation(); setCursor(entry); toggle(entry); }}><Chevron /></span>}
                         <span className="pdf-contents-title">{item.title}</span>
                     </div>;

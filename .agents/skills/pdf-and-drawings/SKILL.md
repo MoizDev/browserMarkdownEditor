@@ -175,8 +175,9 @@ come back to either.
   number of strides (the shed's ~8.8) kept that phase for 3-4 frames, a still screen then a 22-31-page jump (one renderer, DPR 1,
   canvas2d, 2 of 9 sweeps; Chrome's worst 17.6), so within the same window it shows a page gap a sixth of a viewport from where the
   last frame showed one; any other frame moving a viewport or more over white (the wheel's pace on bare paper, the lag growing
-  back) holds back by up to half its step to do the same, never short of the bound (a spin-down's ~2 strides a frame: 67 ms, 6
-  pages, 5 of 28), never ahead (carried past the first page drawn under it, the view stayed on bare paper to the end), and pays
+  back, a view its own pace carried past the rest window: kept to it, a spin-down repeated a white pane once a run) holds back
+  by up to half its step to do the same, never short of the bound (a spin-down's ~2 strides a frame: 67 ms, 6 pages, 5 of 28),
+  never ahead (carried past the first page drawn under it, the view stayed on bare paper to the end), and pays
   it back the next frame (`heldBack`: kept, bare paper never pays it, ~25 ms later arrival); never on the frame that arrives.
   One renderer, 400-page sweep: a drawn page in 58-74 of ~89 frames instead of 13-41, blank·s
   0.23-0.44 instead of 0.69-1.05 (four renderers 0.06-0.12 instead of 0.15-0.21; DPR 1 and 2, both backends), arriving as before;

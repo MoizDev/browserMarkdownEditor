@@ -8,17 +8,19 @@ import {
     setTerminalFontFamily, setTerminalFontSize, subscribeTerminalSettings,
 } from '../utils/terminalSettings';
 import type { CaretStyle, SettingsDefaults } from '../types';
+import { AGENT_CHAT_FONT_SIZE_DEFAULT, AGENT_CHAT_FONT_SIZE_MAX, AGENT_CHAT_FONT_SIZE_MIN } from '../utils/agentChatFontSize';
 import { VaultFolderSetting } from './VaultFolderSetting';
 import { StorageDurabilitySetting } from './StorageDurabilitySetting';
 import { AVAILABLE_PDF_VIEWERS, CANVAS_KINDS, developerEnabled, emergencyKey, incrementalEditorEnabled, routeEngines, setDeveloperSetting } from '../utils/engineRouting';
 
-const DEFAULTS: SettingsDefaults = { editorFontSize: 16, codeFontSize: 14, rainbowBrackets: true, treeFontSize: 13, editorPadding: 6, tabSize: 4, caretStyle: 'line', caretThickness: 10, smoothCaret: true, caretSpeed: 80, accentColor: '', codeBlockColor: '', recentVaultLimit: DEFAULT_RECENT_VAULT_LIMIT, showVaultInTitle: true };
+const DEFAULTS: SettingsDefaults = { editorFontSize: 16, codeFontSize: 14, agentChatFontSize: AGENT_CHAT_FONT_SIZE_DEFAULT, rainbowBrackets: true, treeFontSize: 13, editorPadding: 6, tabSize: 4, caretStyle: 'line', caretThickness: 10, smoothCaret: true, caretSpeed: 80, accentColor: '', codeBlockColor: '', recentVaultLimit: DEFAULT_RECENT_VAULT_LIMIT, showVaultInTitle: true };
 
 const ACCENT_SWATCH_FALLBACK = '#8b6cef';
 
 interface SettingsPanelProps {
     editorFontSize: number;
     codeFontSize: number;
+    agentChatFontSize: number;
     rainbowBrackets: boolean;
     treeFontSize: number;
     editorPadding: number;
@@ -34,6 +36,7 @@ interface SettingsPanelProps {
     showVaultInTitle: boolean;
     onEditorFontSizeChange: (v: number) => void;
     onCodeFontSizeChange: (v: number) => void;
+    onAgentChatFontSizeChange: (v: number) => void;
     vaultId: string | null;
     onRainbowBracketsChange: (v: boolean) => void;
     onTreeFontSizeChange: (v: number) => void;
@@ -52,7 +55,7 @@ interface SettingsPanelProps {
     onClose: () => void;
 }
 
-export default function SettingsPanel({ editorFontSize, codeFontSize, rainbowBrackets, vaultId, treeFontSize, editorPadding, tabSize, fontFamily, caretStyle, caretThickness, smoothCaret, caretSpeed, accentColor, codeBlockColor, recentVaultLimit, showVaultInTitle, onEditorFontSizeChange, onCodeFontSizeChange, onRainbowBracketsChange, onTreeFontSizeChange, onEditorPaddingChange, onTabSizeChange, onFontFamilyChange, onCaretStyleChange, onCaretThicknessChange, onSmoothCaretChange, onCaretSpeedChange, onAccentColorChange, onCodeBlockColorChange, onRecentVaultLimitChange, onShowVaultInTitleChange, onResetDefaults, onClose }: SettingsPanelProps) {
+export default function SettingsPanel({ editorFontSize, codeFontSize, agentChatFontSize, rainbowBrackets, vaultId, treeFontSize, editorPadding, tabSize, fontFamily, caretStyle, caretThickness, smoothCaret, caretSpeed, accentColor, codeBlockColor, recentVaultLimit, showVaultInTitle, onEditorFontSizeChange, onCodeFontSizeChange, onAgentChatFontSizeChange, onRainbowBracketsChange, onTreeFontSizeChange, onEditorPaddingChange, onTabSizeChange, onFontFamilyChange, onCaretStyleChange, onCaretThicknessChange, onSmoothCaretChange, onCaretSpeedChange, onAccentColorChange, onCodeBlockColorChange, onRecentVaultLimitChange, onShowVaultInTitleChange, onResetDefaults, onClose }: SettingsPanelProps) {
     const fontInputRef = useRef<HTMLInputElement | null>(null);
     const applyFont = () => onFontFamilyChange((fontInputRef.current?.value || '').trim());
     const titleId = useId();
@@ -134,6 +137,26 @@ export default function SettingsPanel({ editorFontSize, codeFontSize, rainbowBra
                                 step="1"
                                 value={codeFontSize}
                                 onChange={(e) => onCodeFontSizeChange(parseInt(e.target.value, 10))}
+                                className="settings-slider"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="setting-row">
+                        <div className="setting-info">
+                            <div className="setting-name">Agent chat font size</div>
+                            <div className="settings-hint">The AI agent's conversation; its tool rows, code and diffs scale along.</div>
+                        </div>
+                        <div className="setting-control">
+                            <span className="settings-value">{agentChatFontSize}px</span>
+                            <input
+                                id="agent-chat-font-size-input"
+                                type="range"
+                                min={AGENT_CHAT_FONT_SIZE_MIN}
+                                max={AGENT_CHAT_FONT_SIZE_MAX}
+                                step="1"
+                                value={agentChatFontSize}
+                                onChange={(e) => onAgentChatFontSizeChange(parseInt(e.target.value, 10))}
                                 className="settings-slider"
                             />
                         </div>

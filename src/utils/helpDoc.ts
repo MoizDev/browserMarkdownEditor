@@ -735,6 +735,8 @@ The sparkles button at the bottom of the sidebar (or \`Cmd + Shift + X\` / \`Ctr
 ### Chatting
 Opening the panel puts you straight in the box at the bottom, and closing it puts you back where you were. Type there and press **Enter** to send (**Shift + Enter** for a new line). Paste images straight from the clipboard, drop them onto the box, or use the attach button. Right-click the box to **Paste**, or selected text anywhere in the panel to **Copy** it. Pick the agent in the panel's **⋯** menu, which also shows whether each one is installed and logged in, and the model and how hard it should think (effort) beside the message box — the model list opens with the few worth choosing between, and **Show all** has the rest — each chat remembers its own choice, and a new chat starts with the last one you used. Switching the agent starts a new chat. **Stop** ends a reply early.
 
+**Settings → Appearance → Agent chat font size** sets how big the conversation's text is, separately from your notes; the tool rows, code and diffs in it grow and shrink along with it.
+
 ### How it answers, and Learning Mode
 Answers are meant to be short: the agent is told to lead with the answer, keep to a few sentences unless you ask for more, skip the preamble and the recap, and never paste back a diff the panel already shows you. Maths comes back as real maths, typeset the way your notes do it — it is told to write LaTeX (\`$x^2$\`, or \`$$…$$\` on its own line) and never to fake a formula with symbols like ∑ and √.
 

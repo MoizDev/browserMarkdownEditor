@@ -142,6 +142,7 @@ export type TrashRestoreResult =
 export interface SettingsDefaults {
   editorFontSize: number;
   codeFontSize: number;
+  agentChatFontSize: number;
   rainbowBrackets: boolean;
   treeFontSize: number;
   editorPadding: number;

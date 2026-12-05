@@ -186,7 +186,7 @@ export default function App() {
 
   const {
     theme, toggleTheme, editorFontSize, setEditorFontSize, codeFontSize, setCodeFontSize,
-    rainbowBrackets, setRainbowBrackets, treeFontSize, setTreeFontSize, editorPadding, setEditorPadding,
+    agentChatFontSize, setAgentChatFontSize, rainbowBrackets, setRainbowBrackets, treeFontSize, setTreeFontSize, editorPadding, setEditorPadding,
     tabSize, setTabSize, recentVaultLimit, setRecentVaultLimit, showVaultInTitle, setShowVaultInTitle,
     caretStyle, setCaretStyle, caretThickness, setCaretThickness, smoothCaret, setSmoothCaret,
     caretSpeed, setCaretSpeed, fontFamily, setFontFamily, accentColor, setAccentColor, codeBlockColor,
@@ -734,6 +734,7 @@ export default function App() {
         <SettingsPanel
           editorFontSize={editorFontSize}
           codeFontSize={codeFontSize}
+          agentChatFontSize={agentChatFontSize}
           rainbowBrackets={rainbowBrackets}
           vaultId={settingsVaultId}
           treeFontSize={treeFontSize}
@@ -750,6 +751,7 @@ export default function App() {
           showVaultInTitle={showVaultInTitle}
           onEditorFontSizeChange={setEditorFontSize}
           onCodeFontSizeChange={setCodeFontSize}
+          onAgentChatFontSizeChange={setAgentChatFontSize}
           onRainbowBracketsChange={setRainbowBrackets}
           onTreeFontSizeChange={setTreeFontSize}
           onEditorPaddingChange={setEditorPadding}

@@ -4,6 +4,7 @@ import { clampRecentVaultLimit, DEFAULT_RECENT_VAULT_LIMIT } from '../utils/rece
 import { readStoredValue, writeStoredValue } from '../utils/storage';
 import type { CaretStyle, FileSystemContextValue, SettingsDefaults, Theme } from '../types';
 import { APP_TITLE } from '../utils/appTitle';
+import { AGENT_CHAT_FONT_SIZE_DEFAULT, clampAgentChatFontSize } from '../utils/agentChatFontSize';
 
 function clampCodeFontSize(value: number): number {
     return Number.isFinite(value) ? Math.min(24, Math.max(10, Math.round(value))) : 14;
@@ -20,6 +21,7 @@ export function useAppSettings(deps: UseAppSettingsDeps) {
 
   const [editorFontSize, setEditorFontSize] = useState<number>(() => parseInt(readStoredValue('editorFontSize') || '16', 10));
   const [codeFontSize, setCodeFontSize] = useState<number>(() => clampCodeFontSize(parseInt(readStoredValue('codeFontSize') || '', 10)));
+  const [agentChatFontSize, setAgentChatFontSize] = useState<number>(() => clampAgentChatFontSize(parseInt(readStoredValue('agentChatFontSize') || '', 10)));
   const [rainbowBrackets, setRainbowBrackets] = useState<boolean>(() => readStoredValue('rainbowBrackets') !== 'false');
   const [treeFontSize, setTreeFontSize] = useState<number>(() => parseInt(readStoredValue('treeFontSize') || '13', 10));
   const [editorPadding, setEditorPadding] = useState<number>(() => {
@@ -63,6 +65,12 @@ export function useAppSettings(deps: UseAppSettingsDeps) {
     document.documentElement.style.setProperty('--code-font-size', codeFontSize + 'px');
     writeStoredValue('codeFontSize', String(codeFontSize));
   }, [codeFontSize]);
+
+  useEffect(() => {
+    // A unitless ratio, not a length: the transcript's sizes are fixed px per element, each multiplied by it.
+    document.documentElement.style.setProperty('--agent-chat-scale', String(agentChatFontSize / AGENT_CHAT_FONT_SIZE_DEFAULT));
+    writeStoredValue('agentChatFontSize', String(agentChatFontSize));
+  }, [agentChatFontSize]);
 
   useEffect(() => {
     writeStoredValue('rainbowBrackets', String(rainbowBrackets));
@@ -165,6 +173,7 @@ export function useAppSettings(deps: UseAppSettingsDeps) {
   const handleResetDefaults = useCallback((defaults: SettingsDefaults) => {
     setEditorFontSize(defaults.editorFontSize);
     setCodeFontSize(defaults.codeFontSize);
+    setAgentChatFontSize(defaults.agentChatFontSize);
     setRainbowBrackets(defaults.rainbowBrackets);
     setTreeFontSize(defaults.treeFontSize);
     setEditorPadding(defaults.editorPadding);
@@ -185,6 +194,7 @@ export function useAppSettings(deps: UseAppSettingsDeps) {
     theme, toggleTheme,
     editorFontSize, setEditorFontSize,
     codeFontSize, setCodeFontSize,
+    agentChatFontSize, setAgentChatFontSize,
     rainbowBrackets, setRainbowBrackets,
     treeFontSize, setTreeFontSize,
     editorPadding, setEditorPadding,

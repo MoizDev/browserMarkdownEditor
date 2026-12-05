@@ -329,7 +329,16 @@
   padding: 20px 16px 24px;
 }
 
+/* The "Agent chat font size" setting: `--agent-chat-scale` (on <html>) is that size over the default 14px.
+   Scoped here so the composer, header and popovers, which share the aicss rules, keep their size. Each
+   transcript size below multiplies by it rather than being an em, so the fixed px design stays exact at 1. */
+.agent-panel {
+  --chat-scale: 1;
+}
+
 .agent-messages {
+  --chat-scale: var(--agent-chat-scale, 1);
+  font-size: calc(13px * var(--chat-scale));
   position: relative;
   flex: 1;
   min-height: 0;
@@ -356,7 +365,7 @@
   align-items: center;
   gap: 8px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale));
 }
 
 .agent-welcome {
@@ -448,7 +457,7 @@
   min-width: 2.2em;
   text-align: center;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: calc(11px * var(--chat-scale));
   font-variant-numeric: tabular-nums;
 }
 
@@ -489,7 +498,7 @@
   border-radius: 999px;
   background: var(--interactive-accent);
   color: #fff;
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale));
   font-weight: 600;
   cursor: pointer;
 }
@@ -515,7 +524,7 @@
 
 .agent-user-image-count {
   color: var(--text-faint);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale));
 }
 
 .agent-user-context {
@@ -538,7 +547,7 @@
   border: 0;
   background: none;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--chat-scale));
   cursor: pointer;
 }
 
@@ -555,13 +564,13 @@
 }
 
 .agent-reply {
-  font-size: 14px;
+  font-size: calc(14px * var(--chat-scale));
 }
 
 .agent-reply .cm-editor {
   height: auto;
   background: transparent;
-  font-size: 14px;
+  font-size: calc(14px * var(--chat-scale));
 }
 
 .agent-reply .cm-editor.cm-focused {
@@ -598,7 +607,7 @@
 }
 
 .agent-reply .cm-content > .cm-line[class="cm-line"]:has(> br:only-child) {
-  line-height: 8px;
+  line-height: calc(8px * var(--chat-scale));
 }
 
 .agent-reply .cm-content > .cm-line.cm-live-heading {
@@ -655,7 +664,7 @@
   border: 0;
   background: none;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale));
   text-align: left;
   cursor: pointer;
 }
@@ -700,7 +709,7 @@
   white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--font-monospace);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale));
 }
 
 .agent-tool-chevron {
@@ -733,21 +742,21 @@
   background: var(--ai-card);
   box-shadow: var(--ai-shadow);
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale));
   overflow-wrap: anywhere;
 }
 
 .agent-change-line code {
   color: var(--text-normal);
   font-family: var(--font-monospace);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale));
 }
 
 .agent-open {
   margin-left: auto;
   flex: none;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale));
 }
 
 .agent-footer {

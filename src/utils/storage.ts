@@ -10,7 +10,7 @@ const RELOAD_NOTICE_KEY = 'bme.lsMirror.restoreNotice';
 // Exact keys only: the old canvas library shares this origin, but restoring
 // its own state could bring back the state that caused its reset screen.
 export const LOCAL_STORAGE_KEYS = [
-    'theme', 'editorFontSize', 'codeFontSize', 'rainbowBrackets', 'treeFontSize',
+    'theme', 'editorFontSize', 'codeFontSize', 'agentChatFontSize', 'rainbowBrackets', 'treeFontSize',
     'editorPadding', 'tabSize', 'recentVaultLimit', 'showVaultInTitle', 'caretStyle',
     'caretThickness', 'smoothCaret', 'caretSpeed', 'fontFamily', 'accentColor',
     'codeBlockColor', 'sidebarCollapsed', 'agentPanelOpen', 'terminalOpen', 'agentPanelWidth',

@@ -4,6 +4,7 @@ import { embedPattern } from '../assets';
 import { codeRangesForTree, findMathRegions } from '../mathRegions';
 import { overlapsRange } from '../rangeSearch';
 import { localMarkdownTarget } from '../linkClassify';
+import { markdownMath } from '../markdownMath';
 
 export interface NoteFacts {
     wikilinks: string[];
@@ -11,7 +12,7 @@ export interface NoteFacts {
     embeds: string[];
 }
 
-const markdown = parser.configure([GFM, Subscript, Superscript, Emoji]);
+const markdown = parser.configure([GFM, Subscript, Superscript, Emoji, markdownMath]);
 
 function markdownTarget(raw: string): string | null {
     const path = localMarkdownTarget(raw, true);

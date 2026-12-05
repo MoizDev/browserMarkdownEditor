@@ -8,6 +8,7 @@
 import { EditorView } from '@codemirror/view';
 import { Compartment, EditorState } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { markdownMath } from '../utils/markdownMath';
 import { languages } from '@codemirror/language-data';
 import { LanguageDescription } from '@codemirror/language';
 import { obsidianDarkTheme, obsidianHighlightStyle, obsidianLightTheme, obsidianLightHighlightStyle } from './cmTheme';
@@ -38,6 +39,7 @@ function replyState(text: string, theme: Theme): EditorState {
             EditorView.lineWrapping,
             markdown({
                 base: markdownLanguage,
+                extensions: markdownMath,
                 codeLanguages: (info: string) =>
                     LanguageDescription.matchLanguageName(languages, info, true)
                     ?? LanguageDescription.matchFilename(languages, `x.${info}`),

@@ -101,6 +101,10 @@ is not sorted.
   falsy (keeps `\href`/`\url`/`\includegraphics`/`\html*` inert, one step from an HTML sink) and
   `maxSize` Infinity (so `\rule{9999em}{9999em}` is the one way a cell can grow huge — known). KaTeX
   loads lazily; until then the element shows source tagged `data-math-pending`.
+- **The parser knows math too** (`utils/markdownMath.ts`, in the note, reply and vault-index parsers): `$…$`/`$$…$$`
+  are `InlineMath`/`DisplayMath` nodes, so `_`, `*`, `[`, `~` inside a formula never pair with ones outside. The
+  pass's `mathSkipsRange` guard alone was not enough: the highlighter styles `tags.emphasis` straight from the tree,
+  and `$\hat{e}_i$ … $M_{…}$` italicised the rest of a paragraph. Its rules mirror `findMathRegions` — keep them so.
 - Math inside a table span is drawn by the table (`markdown-tables`); the pass's own `MathWidget` there
   is dropped by `SpanCursor` because the table's replace wins.
 - Widgets: `MathWidget`, `MermaidWidget` (sync DOM, async SVG cached by theme+source, `SVG_CACHE_MAX`

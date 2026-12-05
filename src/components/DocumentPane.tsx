@@ -13,6 +13,7 @@ import type { ChangeDesc, Extension } from '@codemirror/state';
 import { createMarkdownSession } from '../editor/markdownSession';
 import type { MarkdownSessionHost, MarkdownSessionUpdate } from '../editor/markdownSession.types';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { markdownMath } from '../utils/markdownMath';
 import { languages } from '@codemirror/language-data';
 import { LanguageDescription } from '@codemirror/language';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
@@ -600,6 +601,7 @@ function DocumentPane({
             closeBrackets(),
             markdown({
                 base: markdownLanguage,
+                extensions: markdownMath,
                 codeLanguages: (info: string) =>
                     LanguageDescription.matchLanguageName(languages, info, true)
                     ?? LanguageDescription.matchFilename(languages, `x.${info}`),

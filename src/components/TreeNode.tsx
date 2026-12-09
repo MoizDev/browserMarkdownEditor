@@ -8,16 +8,18 @@ import {
     subscribeCreateRequest, type CreateKind,
 } from '../utils/createRequest';
 import {
-    getTreeDropPosition, isTreeReorderMode, peekDraggedNode, setDraggedNode, setTreeDropTarget,
-    subscribeTreeDropTarget, takeDraggedNode,
+    getTreeDropPosition, isTreeReorderMode, peekDraggedNodes, setDraggedNodes, setTreeDropTarget,
+    subscribeTreeDropTarget, takeDraggedNodes,
 } from '../utils/treeDrag';
+import { rowSelection, subscribeRowSelection, TRASH_SHORTCUT, type SelectedEntries } from '../utils/treeSelection';
+import { canDropInto } from '../utils/treeReorder';
 import { isTabDrag } from '../utils/tabDrag';
 import { getContextMenu, openContextMenu } from '../utils/contextMenu';
 import { isActiveFilePath, subscribeActiveFile } from '../utils/activeFile';
 import { isExpanded, subscribeExpanded } from '../utils/expandedPaths';
 import LucideGlyph from './LucideGlyph';
 import { getEntryStyle, getEntryStyles, subscribeEntryStyles } from '../utils/entryStyleStore';
-import { entryColorVar, type IconNode } from '../utils/entryStyle';
+import { entryColorVar, type EntryStylePart, type IconNode } from '../utils/entryStyle';
 import type { ContextMenuEntry } from '../utils/contextMenu';
 import type { FileTreeNode } from '../types';
 
@@ -27,10 +29,16 @@ interface TreeNodeProps {
     onCreateFile: (handle: FileSystemDirectoryHandle, name: string, path: string) => void | Promise<void>;
     onCreateFolder: (handle: FileSystemDirectoryHandle, name: string) => void | Promise<void>;
     onTrash: (node: FileTreeNode) => void;
+    onTrashEntries: (nodes: readonly FileTreeNode[]) => void;
+    /** True when the click was a selection gesture (⌘/Ctrl or Shift), which the row must not also act on. */
+    onRowClick: (node: FileTreeNode, e: React.MouseEvent) => boolean;
+    /** The selection to act on when this row is part of one of two or more rows, else null. */
+    selectionFor: (node: FileTreeNode) => SelectedEntries | null;
     onOpenAsVault: (node: FileTreeNode) => void | Promise<void>;
-    onStyleEntry: (path: string, icon: string | undefined, color: string | undefined, nodes?: IconNode[]) => void;
+    onStyleEntry: (paths: string | readonly string[], icon: string | undefined, color: string | undefined, nodes?: IconNode[], part?: EntryStylePart) => void;
     onToggleExpand: (path: string) => void;
     onMoveFile: (sourceNode: FileTreeNode, targetDirHandle: FileSystemDirectoryHandle, targetPath?: string) => Promise<boolean>;
+    onMoveEntries: (nodes: readonly FileTreeNode[], targetDirHandle: FileSystemDirectoryHandle, targetPath: string) => Promise<number>;
     onRenameFile: (node: FileTreeNode, newName: string) => unknown;
     onImportFiles: (files: FileList | File[], targetDir: FileSystemDirectoryHandle) => Promise<string[]>;
     depth?: number;
@@ -38,7 +46,21 @@ interface TreeNodeProps {
 }
 
 
-function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, onOpenAsVault, onStyleEntry, onToggleExpand, onMoveFile, onRenameFile, onImportFiles, depth = 0, createRow = false }: TreeNodeProps) {
+/**
+ * A drag of several rows shows how many are going, as Finder's stack does: the browser's own image is
+ * the one row the pointer pressed, which reads as moving just that row. Kept in the document only for
+ * the snapshot `setDragImage` takes as `dragstart` returns.
+ */
+function dragCountImage(count: number): HTMLElement {
+    const badge = document.createElement('div');
+    badge.className = 'tree-drag-count';
+    badge.textContent = `${count} items`;
+    document.body.appendChild(badge);
+    requestAnimationFrame(() => badge.remove());
+    return badge;
+}
+
+function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, onTrashEntries, onRowClick, selectionFor, onOpenAsVault, onStyleEntry, onToggleExpand, onMoveFile, onMoveEntries, onRenameFile, onImportFiles, depth = 0, createRow = false }: TreeNodeProps) {
     const style = useSyncExternalStore(
         subscribeEntryStyles,
         useCallback(() => getEntryStyle(node.path), [node.path]),
@@ -47,6 +69,10 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
     const isActive = useSyncExternalStore(
         subscribeActiveFile,
         useCallback(() => node.kind === 'file' && isActiveFilePath(node.path), [node.kind, node.path]),
+    );
+    const selection = useSyncExternalStore(
+        useCallback(listener => subscribeRowSelection(node.path, listener), [node.path]),
+        useCallback(() => rowSelection(node.path), [node.path]),
     );
     const dropPosition = useSyncExternalStore(
         subscribeTreeDropTarget,
@@ -153,7 +179,7 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
         };
         const trash: ContextMenuEntry[] = [
             { kind: 'separator', id: 'sep-trash' },
-            { kind: 'command', id: 'trash', label: 'Move to Trash', danger: true, run: () => onTrash(node) },
+            { kind: 'command', id: 'trash', label: 'Move to Trash', shortcut: TRASH_SHORTCUT, danger: true, run: () => onTrash(node) },
         ];
 
         const styleRow: ContextMenuEntry = {
@@ -187,18 +213,46 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
             ];
 
         const x = e.clientX, y = e.clientY;
-        const raise = (menu: ContextMenuEntry[]) => {
+        const raise = (menu: ContextMenuEntry[], label = node.kind === 'file' ? 'File actions' : 'Folder actions') => {
             openContextMenu({
                 x,
                 y,
                 entries: menu,
-                label: node.kind === 'file' ? 'File actions' : 'Folder actions',
+                label,
                 opener: row,
                 onClose: () => setMarked(false),
             });
             setMarked(true);
         };
-        if (node.kind === 'file' && isCanvasFile(node.name) && !isNativeDrawingFile(node.name)) {
+        // A row of a selection speaks for the selection; what only makes sense for one entry (rename,
+        // new note, open as vault) is not offered, as in Finder. An unselected row's menu is its own.
+        const selected = selectionFor(node);
+        if (selected) {
+            // The header and a look count every highlighted row: a folder and a note inside it are two
+            // rows to colour. Trash takes the outermost (the folder carries the note), so its row names
+            // no number — "Move 1 item to Trash" under "2 items selected" contradicts itself — and its
+            // question names each entry it moves.
+            const paths = selected.rows.map(entry => entry.path);
+            const looks = paths.map(path => getEntryStyle(path));
+            const agree = (half: 'icon' | 'color') => looks.every(look => look?.[half] === looks[0]?.[half]);
+            const count = selected.rows.length;
+            raise([
+                { kind: 'label', id: 'selection', label: `${count} ${count === 1 ? 'item' : 'items'} selected` },
+                { kind: 'separator', id: 'sep-selection' },
+                {
+                    ...styleRow,
+                    icon: agree('icon') ? looks[0]?.icon : undefined,
+                    color: agree('color') ? looks[0]?.color : undefined,
+                    mixed: { icon: !agree('icon'), color: !agree('color') },
+                    pick: (icon, color, nodes, part) => onStyleEntry(paths, icon, color, nodes as IconNode[] | undefined, part),
+                },
+                { kind: 'separator', id: 'sep-trash' },
+                {
+                    kind: 'command', id: 'trash', label: 'Move to Trash',
+                    shortcut: TRASH_SHORTCUT, danger: true, run: () => onTrashEntries(selected.outermost),
+                },
+            ], 'Selection actions');
+        } else if (node.kind === 'file' && isCanvasFile(node.name) && !isNativeDrawingFile(node.name)) {
             const shown = getContextMenu();
             void boardRowOrigin(node).then(origin => { if (getContextMenu() === shown) raise(fileEntries(origin)); });
         } else raise(entries);
@@ -206,12 +260,15 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
 
     const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
         e.stopPropagation();
-        e.dataTransfer.setData('text/plain', node.path);
+        // Dragging a selected row carries the whole selection; any other row goes alone.
+        const dragged = selectionFor(node)?.outermost ?? [node];
+        e.dataTransfer.setData('text/plain', dragged.map(entry => entry.path).join('\n'));
         e.dataTransfer.effectAllowed = 'move';
-        setDraggedNode(node);
+        if (dragged.length > 1) e.dataTransfer.setDragImage(dragCountImage(dragged.length), -10, -10);
+        setDraggedNodes(dragged);
     };
 
-    const reorderOwnsDrag = () => isTreeReorderMode() && peekDraggedNode() !== null;
+    const reorderOwnsDrag = () => isTreeReorderMode() && peekDraggedNodes().length > 0;
 
     const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         if (node.kind !== 'directory') return;
@@ -219,6 +276,12 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
         if (isTabDrag(e.dataTransfer)) return;
         e.preventDefault();
         e.stopPropagation();
+        const dragged = peekDraggedNodes();
+        if (dragged.length && !canDropInto(dragged, node.path)) {
+            e.dataTransfer.dropEffect = 'none';
+            setDragOver(false);
+            return;
+        }
         e.dataTransfer.dropEffect = Array.from(e.dataTransfer.types).includes('Files') ? 'copy' : 'move';
         setDragOver(true);
     };
@@ -241,20 +304,29 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
             return;
         }
 
-        const draggedNode = takeDraggedNode();
-        if (!draggedNode) return;
-
-        if (draggedNode.path === node.path) return;
-        if (node.path.startsWith(draggedNode.path + '/')) return;
-
-        if (onMoveFile) {
-            await onMoveFile(draggedNode, node.handle as FileSystemDirectoryHandle, node.path);
-        }
+        // The same rule as the outline: a drop that does nothing, or that lands in a dragged folder,
+        // is no drop at all.
+        const dragged = takeDraggedNodes();
+        if (node.kind !== 'directory' || !dragged.length || !canDropInto(dragged, node.path)) return;
+        if (dragged.length > 1) await onMoveEntries(dragged, node.handle, node.path);
+        else await onMoveFile(dragged[0], node.handle, node.path);
     };
 
     const handleDragEnd = () => {
-        setDraggedNode(null);
+        setDraggedNodes([]);
         setTreeDropTarget(null);
+    };
+
+    const selectedClass = selection === 'none' ? '' : ' is-selected';
+    // On a row that is part of a selection, the trash button takes the selection, as a drag of the row
+    // and its menu do; Rename and the folder's New buttons stay about the row itself.
+    const inSelection = selection === 'many';
+    const trashLabel = inSelection ? 'Move selected items to Trash' : 'Move to Trash';
+    const trashRow = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        const selected = inSelection ? selectionFor(node) : null;
+        if (selected) onTrashEntries(selected.outermost);
+        else onTrash(node);
     };
 
     if (createRow) {
@@ -270,11 +342,12 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
     if (node.kind === 'file') {
         return (
             <div
-                className={`tree-item tree-file${isActive ? ' is-active' : ''}${marked ? ' is-context-target' : ''}${dropClass}`}
-                role="treeitem" aria-level={depth + 1} aria-selected={isActive} tabIndex={-1}
+                className={`tree-item tree-file${isActive ? ' is-active' : ''}${selectedClass}${marked ? ' is-context-target' : ''}${dropClass}`}
+                role="treeitem" aria-level={depth + 1} aria-selected={selection !== 'none'}
+                aria-current={isActive || undefined} tabIndex={-1}
                 data-path={node.path}
                 style={rowStyle}
-                onClick={() => { if (!isRenaming) onFileClick(node); }}
+                onClick={e => { if (!isRenaming && !onRowClick(node, e)) onFileClick(node); }}
                 onContextMenu={handleContextMenu}
                 draggable={!isRenaming}
                 onDragStart={!isRenaming ? handleDragStart : undefined}
@@ -329,9 +402,9 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
                         </button>
                         <button
                             className="tree-action-btn trash-btn"
-                            data-tooltip="Move to Trash"
-                            aria-label="Move to Trash"
-                            onClick={(e) => { e.stopPropagation(); onTrash(node); }}
+                            data-tooltip={trashLabel}
+                            aria-label={trashLabel}
+                            onClick={trashRow}
                         >
                             <Trash2 size={13} />
                         </button>
@@ -343,11 +416,11 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
 
     return (
         <div
-                className={`tree-item tree-folder${dragOver || dropPosition === 'into' ? ' drag-over' : ''}${marked ? ' is-context-target' : ''}${dropClass}`}
-                role="treeitem" aria-level={depth + 1} aria-expanded={expanded} tabIndex={-1}
+                className={`tree-item tree-folder${dragOver || dropPosition === 'into' ? ' drag-over' : ''}${selectedClass}${marked ? ' is-context-target' : ''}${dropClass}`}
+                role="treeitem" aria-level={depth + 1} aria-expanded={expanded} aria-selected={selection !== 'none'} tabIndex={-1}
                 data-path={node.path}
                 style={rowStyle}
-                onClick={() => { if (!isRenaming) onToggleExpand(node.path); }}
+                onClick={e => { if (!isRenaming && !onRowClick(node, e)) onToggleExpand(node.path); }}
                 onContextMenu={handleContextMenu}
                 draggable={!isRenaming}
                 onDragStart={!isRenaming ? handleDragStart : undefined}
@@ -356,7 +429,13 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
             >
-                <span className="tree-item-chevron">
+                {/* A disclosure control, not part of the row's drag handle or its selection: a click only
+                    folds, whatever the modifiers, and FileExplorer refuses a drag that starts here. */}
+                <span
+                    className="tree-item-chevron"
+                    aria-hidden="true"
+                    onClick={e => { e.stopPropagation(); if (!isRenaming) onToggleExpand(node.path); }}
+                >
                     {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 </span>
                 <span
@@ -413,9 +492,9 @@ function TreeNode({ node, onFileClick, onCreateFile, onCreateFolder, onTrash, on
                         </button>
                         <button
                             className="tree-action-btn trash-btn"
-                            data-tooltip="Move to Trash"
-                            aria-label="Move to Trash"
-                            onClick={(e) => { e.stopPropagation(); onTrash(node); }}
+                            data-tooltip={trashLabel}
+                            aria-label={trashLabel}
+                            onClick={trashRow}
                         >
                             <Trash2 size={13} />
                         </button>

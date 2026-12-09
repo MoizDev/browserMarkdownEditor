@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { FileSystemContextValue, FileTreeNode } from '../types';
-import { ENTRY_STYLE_FILE, LEGACY_STYLE_FILE, emptyEntryStyles, mergeShard, needsFanOut, parseEntryStyles, serializeEntryStyles, shardEntryStyles, withEntryOrder, withEntryStyle, type IconNode } from '../utils/entryStyle';
+import { ENTRY_STYLE_FILE, LEGACY_STYLE_FILE, emptyEntryStyles, mergeShard, needsFanOut, parseEntryStyles, serializeEntryStyles, shardEntryStyles, withEntryOrder, withEntryStyle, withEntryStylePart, type EntryStylePart, type IconNode } from '../utils/entryStyle';
 import { getEntryStyles, setEntryStyles } from '../utils/entryStyleStore';
 import { findDirNode } from '../utils/treeShare';
 import { joinVaultPath } from '../utils/paths';
@@ -161,13 +161,21 @@ export function useEntryStyles(deps: UseEntryStylesDeps) {
   }, [notify, rootHandle, writeFile, handleIO, fileTreeRef]);
   useEffect(() => { writeEntryStylesRef.current = writeEntryStyles; }, [writeEntryStyles]);
 
+  // One row takes the picker's whole pair. A tree selection takes only the half picked (`part`), each
+  // row keeping its own other half, and in ONE write: per path, each pick of the live picker would
+  // queue one serialized write of the same folder's file per selected row.
   const handleStyleEntry = useCallback((
-    path: string,
+    paths: string | readonly string[],
     icon: string | undefined,
     color: string | undefined,
     nodes?: IconNode[],
+    part: EntryStylePart = 'both',
   ) => {
-    void writeEntryStyles(withEntryStyle(getEntryStyles(), path, { icon, color }, nodes));
+    const current = getEntryStyles();
+    const next = typeof paths === 'string'
+      ? withEntryStyle(current, paths, { icon, color }, nodes)
+      : withEntryStylePart(current, paths, part, { icon, color }, nodes);
+    if (next !== current) void writeEntryStyles(next);
   }, [writeEntryStyles]);
 
   const handleSetTreeOrder = useCallback((folderPath: string, names: readonly string[] | null) => {

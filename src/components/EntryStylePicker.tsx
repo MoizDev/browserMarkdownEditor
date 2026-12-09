@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import LucideGlyph from './LucideGlyph';
-import { ENTRY_COLORS, entryColorVar, type IconNode } from '../utils/entryStyle';
+import { ENTRY_COLORS, entryColorVar, type EntryStylePart, type IconNode } from '../utils/entryStyle';
 import { loadLucideIcons, searchIcons, type LucideIcon } from '../utils/lucideIcons';
 
 interface FolderStylePickerProps {
     icon?: string;
     color?: string;
-    onChange: (icon: string | undefined, color: string | undefined, nodes?: IconNode[]) => void;
+    /** The halves that differ between the rows a selection's picker speaks for (see `ContextMenuEntryStyle`). */
+    mixed?: { icon: boolean; color: boolean };
+    onChange: (icon: string | undefined, color: string | undefined, nodes: IconNode[] | undefined, part: EntryStylePart) => void;
     onClose: () => void;
 }
 
 const VISIBLE_ICONS = 180;
 
-export default function EntryStylePicker({ icon: initialIcon, color: initialColor, onChange, onClose }: FolderStylePickerProps) {
+export default function EntryStylePicker({ icon: initialIcon, color: initialColor, mixed, onChange, onClose }: FolderStylePickerProps) {
     const [icon, setIcon] = useState(initialIcon);
     const [color, setColor] = useState(initialColor);
+    // A half the rows disagree on shows nothing as chosen until a pick makes them agree: "Default
+    // colour" lit over a red row and a plain one would claim neither has a colour.
+    const [iconMixed, setIconMixed] = useState(mixed?.icon ?? false);
+    const [colorMixed, setColorMixed] = useState(mixed?.color ?? false);
 
-    const apply = (nextIcon: string | undefined, nextColor: string | undefined, nodes?: IconNode[]) => {
+    const apply = (part: EntryStylePart, nextIcon: string | undefined, nextColor: string | undefined, nodes?: IconNode[]) => {
         setIcon(nextIcon);
         setColor(nextColor);
-        onChange(nextIcon, nextColor, nodes);
+        if (part !== 'color') setIconMixed(false);
+        if (part !== 'icon') setColorMixed(false);
+        onChange(nextIcon, nextColor, nodes, part);
     };
 
     const [icons, setIcons] = useState<LucideIcon[] | null>(null);
@@ -65,7 +73,7 @@ export default function EntryStylePicker({ icon: initialIcon, color: initialColo
                             type="button"
                             className={`folder-style-color${color === key ? ' selected' : ''}`}
                             style={{ ['--folder-color' as string]: entryColorVar(key) }}
-                            onClick={() => apply(icon, color === key ? undefined : key, nodesFor(icon ?? ''))}
+                            onClick={() => apply('color', icon, color === key ? undefined : key, nodesFor(icon ?? ''))}
                             aria-pressed={color === key}
                             aria-label={value.label}
                             data-tooltip={value.label}
@@ -73,9 +81,9 @@ export default function EntryStylePicker({ icon: initialIcon, color: initialColo
                     ))}
                     <button
                         type="button"
-                        className={`folder-style-color is-none${!color ? ' selected' : ''}`}
-                        onClick={() => apply(icon, undefined, nodesFor(icon ?? ''))}
-                        aria-pressed={!color}
+                        className={`folder-style-color is-none${!color && !colorMixed ? ' selected' : ''}`}
+                        onClick={() => apply('color', icon, undefined, nodesFor(icon ?? ''))}
+                        aria-pressed={!color && !colorMixed}
                         aria-label="Default colour"
                         data-tooltip="Default colour"
                     />
@@ -110,8 +118,8 @@ export default function EntryStylePicker({ icon: initialIcon, color: initialColo
                                 aria-selected={icon === entry.name}
                                 className={`folder-style-icon${icon === entry.name ? ' selected' : ''}`}
                                 onClick={() => (icon === entry.name
-                                    ? apply(undefined, color)
-                                    : apply(entry.name, color, entry.nodes))}
+                                    ? apply('icon', undefined, color)
+                                    : apply('icon', entry.name, color, entry.nodes))}
                                 data-tooltip={entry.name}
                                 aria-label={entry.name}
                             >
@@ -130,8 +138,8 @@ export default function EntryStylePicker({ icon: initialIcon, color: initialColo
             <button
                 type="button"
                 className="folder-style-reset"
-                onClick={() => apply(undefined, undefined)}
-                disabled={!icon && !color}
+                onClick={() => apply('both', undefined, undefined)}
+                disabled={!icon && !color && !iconMixed && !colorMixed}
             >
                 Reset to default
             </button>

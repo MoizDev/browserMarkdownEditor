@@ -198,6 +198,34 @@ export function withEntryStyle(
     return { version: FILE_VERSION, entries, icons, order: file.order };
 }
 
+/** Which half of a look a pick in the picker sets: a colour swatch, an icon, or Reset (both). */
+export type EntryStylePart = 'icon' | 'color' | 'both';
+
+/**
+ * Sets `part` of every path's look from `style`, each path keeping its OWN other half — how a tree
+ * selection is styled. The picker is seeded from one row, so writing its whole pair to every row
+ * replaced the rest's other half (measured: a.md star/red and c.md heart/green, Blue picked from c's
+ * menu, became heart/blue and heart/blue). `iconNodes` is the PICKED icon's artwork, so it is stored
+ * only when the icon is what changes; a kept icon's artwork is already in `icons`.
+ */
+export function withEntryStylePart(
+    file: EntryStyleFile,
+    paths: readonly string[],
+    part: EntryStylePart,
+    style: EntryStyle,
+    iconNodes?: IconNode[],
+): EntryStyleFile {
+    let next = file;
+    for (const path of paths) {
+        const own = Object.hasOwn(next.entries, path) ? next.entries[path] : undefined;
+        const look = part === 'icon' ? { icon: style.icon, color: own?.color }
+            : part === 'color' ? { icon: own?.icon, color: style.color }
+                : style;
+        next = withEntryStyle(next, path, look, part === 'color' ? undefined : iconNodes);
+    }
+    return next;
+}
+
 export function withEntryOrder(file: EntryStyleFile, folderPath: string, names: readonly string[] | null): EntryStyleFile {
     const list = names ? cleanNames(names) : [];
     const current = orderListFor(file.order, folderPath);

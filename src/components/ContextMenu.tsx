@@ -426,6 +426,7 @@ export default function ContextMenu({ request, onClose }: ContextMenuProps) {
                                     fallback={<div className="folder-style-picker folder-style-loading">Loading icons…</div>}
                                     icon={entry.icon}
                                     color={entry.color}
+                                    mixed={entry.mixed}
                                     onChange={entry.pick}
                                     onClose={closeFlyout}
                                 />

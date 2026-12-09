@@ -2,9 +2,13 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMe
 import { getExpandedPaths, isExpanded, subscribeExpandedPaths } from '../utils/expandedPaths';
 import TreeNode from './TreeNode';
 import {
-    peekDraggedNode, setTreeDropTarget, setTreeReorderMode, takeDraggedNode, type TreeDropPosition,
+    peekDraggedNodes, setTreeDropTarget, setTreeReorderMode, takeDraggedNodes, type TreeDropPosition,
 } from '../utils/treeDrag';
-import { indexTree, planTreeDrop, type TreeDropPlan, type TreeDropSpot, type TreeIndex } from '../utils/treeReorder';
+import {
+    clearTreeSelection, getSelectionAnchor, getTreeSelection, isToggleModifier, isTrashShortcut, outermostPaths,
+    pruneTreeSelection, rowRange, setTreeSelection, toggledSelection, type SelectedEntries,
+} from '../utils/treeSelection';
+import { canDropInto, indexTree, planTreeDrop, type TreeDropPlan, type TreeDropSpot, type TreeIndex } from '../utils/treeReorder';
 import { getEntryOrder, subscribeEntryStyles } from '../utils/entryStyleStore';
 import { isTabDrag } from '../utils/tabDrag';
 import { openContextMenu } from '../utils/contextMenu';
@@ -62,12 +66,14 @@ interface FileExplorerProps {
     onOpenSearch: () => void;
     onCloseSearch: () => void;
     onTrash: (node: FileTreeNode) => void;
+    onTrashEntries: (nodes: readonly FileTreeNode[]) => void;
     onOpenAsVault: (node: FileTreeNode) => void | Promise<void>;
-    onStyleEntry: (path: string, icon: string | undefined, color: string | undefined, nodes?: IconNode[]) => void;
+    onStyleEntry: (paths: string | readonly string[], icon: string | undefined, color: string | undefined, nodes?: IconNode[]) => void;
     onToggleExpand: (path: string) => void;
     onExpandPaths: (paths: string[]) => void;
     onCollapsePaths: (paths: string[]) => void;
     onMoveFile: (sourceNode: FileTreeNode, targetDirHandle: FileSystemDirectoryHandle, targetPath?: string) => Promise<boolean>;
+    onMoveEntries: (nodes: readonly FileTreeNode[], targetDirHandle: FileSystemDirectoryHandle, targetPath: string) => Promise<number>;
     onSetTreeOrder: (folderPath: string, names: readonly string[] | null) => void;
     onRenameFile: (node: FileTreeNode, newName: string) => unknown;
     onImportFiles: (files: FileList | File[], targetDir: FileSystemDirectoryHandle) => Promise<string[]>;
@@ -87,12 +93,14 @@ function FileExplorer({
     onOpenSearch,
     onCloseSearch,
     onTrash,
+    onTrashEntries,
     onOpenAsVault,
     onStyleEntry,
     onToggleExpand,
     onExpandPaths,
     onCollapsePaths,
     onMoveFile,
+    onMoveEntries,
     onSetTreeOrder,
     onRenameFile,
     onImportFiles,
@@ -136,10 +144,8 @@ function FileExplorer({
         return sortTree(fileTree, sortOrder, getFileTimes(), sortCache, customOrder);
     }, [fileTree, sortOrder, timesVersion, customOrder, sortCache]);
 
-    const dropIndex = useMemo<TreeIndex | null>(
-        () => (reordering ? indexTree(displayTree) : null),
-        [reordering, displayTree],
-    );
+    const treeIndex = useMemo<TreeIndex>(() => indexTree(displayTree), [displayTree]);
+    const dropIndex = reordering ? treeIndex : null;
 
     useEffect(() => {
         if (!isTimeSort(sortOrder) || indexTimesReady) return;
@@ -178,6 +184,73 @@ function FileExplorer({
         walk(displayTree, 0);
         return rows;
     }, [displayTree, expandedPaths, createRequest]);
+
+    // The selection (`utils/treeSelection.ts`) is read through refs by callbacks that stay the same for
+    // the explorer's life: TreeNode is memoized, and a callback that changed with every expand or tree
+    // walk would re-render every drawn row.
+    const rowPaths = useMemo(() => visibleRows.filter(row => !row.createRow).map(row => row.node.path), [visibleRows]);
+    const rowPathsRef = useRef<readonly string[]>(rowPaths);
+    const treeIndexRef = useRef(treeIndex);
+    useLayoutEffect(() => {
+        rowPathsRef.current = rowPaths;
+        treeIndexRef.current = treeIndex;
+        // Only what is drawn stays selected: a collapse deselects what it hides, and a rename, move or
+        // trash drops the path that went, so Delete never reaches a row nobody can see.
+        const drawn = new Set(rowPaths);
+        pruneTreeSelection(path => drawn.has(path));
+    }, [rowPaths, treeIndex]);
+    // A path names a different file in another vault.
+    useLayoutEffect(() => () => clearTreeSelection(), [rootHandle]);
+
+    const selectedEntries = useCallback((): SelectedEntries => {
+        const index = treeIndexRef.current, rows = rowPathsRef.current, selection = getTreeSelection();
+        const nodes = (paths: readonly string[]) => paths
+            .map(path => index.byPath.get(path))
+            .filter((node): node is FileTreeNode => node !== undefined);
+        return { rows: nodes(rows.filter(path => selection.has(path))), outermost: nodes(outermostPaths(selection, rows)) };
+    }, []);
+
+    /** What an action on `node`'s row takes: the selection when the row is part of one of 2+. */
+    const selectionFor = useCallback((node: FileTreeNode): SelectedEntries | null => {
+        const selection = getTreeSelection();
+        return selection.size > 1 && selection.has(node.path) ? selectedEntries() : null;
+    }, [selectedEntries]);
+
+    /** Where a range starts: the selection's own anchor, else the highlighted open file, else `fallback`. */
+    const rangeAnchor = useCallback((fallback: string, fromActive: boolean): string => {
+        const rows = rowPathsRef.current;
+        const anchor = getSelectionAnchor();
+        if (getTreeSelection().size && anchor !== null && rows.includes(anchor)) return anchor;
+        const active = getActiveFilePath();
+        if (fromActive && active !== null && rows.includes(active)) return active;
+        return fallback;
+    }, []);
+
+    /**
+     * A click on a row, before the row acts on it. ⌘-click (Ctrl-click off a Mac) toggles the row in the
+     * selection, Shift-click selects the drawn rows from the anchor to it (⌘⇧ adds them); both return
+     * true, and the row neither opens nor folds. A plain click on a file opens it as before and starts
+     * over; a plain click on a folder only folds it, keeping the selection — folding is how a person
+     * reaches more rows to add.
+     */
+    const handleRowClick = useCallback((node: FileTreeNode, e: React.MouseEvent): boolean => {
+        const rows = rowPathsRef.current;
+        const toggle = isToggleModifier(e);
+        if (e.shiftKey) {
+            const anchor = rangeAnchor(node.path, true);
+            const range = rowRange(rows, anchor, node.path);
+            setTreeSelection(toggle ? [...getTreeSelection(), ...range] : range, anchor);
+            return true;
+        }
+        if (toggle) {
+            const next = toggledSelection(getTreeSelection(), node.path, rows, getActiveFilePath());
+            const anchor = getSelectionAnchor();
+            setTreeSelection(next, next.has(node.path) ? node.path : anchor !== null && next.has(anchor) ? anchor : null);
+            return true;
+        }
+        if (node.kind === 'file') clearTreeSelection();
+        return false;
+    }, [rangeAnchor]);
     const [viewport, setViewport] = useState({ top: 0, height: 0, rowHeight: 28 });
     const [draggedPath, setDraggedPath] = useState<string | null>(null);
     const updateViewport = useCallback(() => {
@@ -385,6 +458,26 @@ function FileExplorer({
         if (target.closest('input, button')) return;
         const rows = visibleRows.filter(row => !row.createRow);
         const path = target.closest<HTMLElement>('.tree-item[data-path]')?.dataset.path;
+        if (e.key === 'Escape') {
+            // Prevented only when it did something, so an Escape with nothing selected still reaches
+            // whatever is behind the tree (#36).
+            if (getTreeSelection().size) { clearTreeSelection(); e.preventDefault(); }
+            return;
+        }
+        if (isToggleModifier(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+            // Every drawn row, not just the ones in view; without this the browser selected the page's text.
+            setTreeSelection(rowPaths, path ?? rowPaths[0] ?? null);
+            e.preventDefault();
+            return;
+        }
+        if (isTrashShortcut(e)) {
+            e.preventDefault();
+            const nodes = selectedEntries().outermost;
+            const focused = path === undefined ? undefined : treeIndex.byPath.get(path);
+            if (nodes.length) onTrashEntries(nodes);
+            else if (focused) onTrash(focused);
+            return;
+        }
         let index = rows.findIndex(row => row.node.path === path);
         if (e.key === 'ArrowDown') index = Math.min(rows.length - 1, index + 1);
         else if (e.key === 'ArrowUp') index = index < 0 ? rows.length - 1 : Math.max(0, index - 1);
@@ -401,14 +494,25 @@ function FileExplorer({
                 if (parentIndex >= 0) index = parentIndex;
             }
         } else if (index >= 0 && (e.key === 'Enter' || e.key === ' ')) {
+            // As a plain click: a file opens and starts over, a folder only folds.
             const node = rows[index].node;
-            if (node.kind === 'directory') onToggleExpand(node.path); else onFileClick(node);
+            if (node.kind === 'directory') onToggleExpand(node.path);
+            else { clearTreeSelection(); onFileClick(node); }
             e.preventDefault();
             return;
         } else return;
         e.preventDefault();
         const row = rows[index];
         if (!row) return;
+        if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            const anchor = rangeAnchor(path ?? row.node.path, false);
+            setTreeSelection(rowRange(rowPaths, anchor, row.node.path), anchor);
+        } else if (!e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && row.node.path !== path) {
+            // A plain arrow that moves to another row starts over, as Finder and VS Code do: the pick
+            // and its anchor stayed behind, so ⌘-clicking a and c, ↑ to b, Shift+↑ picked a, b AND c,
+            // and Delete there trashed a and c rather than the row the keyboard was on.
+            clearTreeSelection();
+        }
         const absolute = visibleRows.findIndex(item => item === row);
         const tree = treeRef.current;
         if (!tree) return;
@@ -423,8 +527,8 @@ function FileExplorer({
 
     const resolveReorder = (e: React.DragEvent<HTMLDivElement>): { path: string | null; spot: TreeDropSpot; plan: TreeDropPlan | null } | null => {
         if (!dropIndex || isTabDrag(e.dataTransfer)) return null;
-        const dragged = peekDraggedNode();
-        if (!dragged) return null;
+        const dragged = peekDraggedNodes();
+        if (!dragged.length) return null;
 
         const row = (e.target as Element).closest('.tree-item[data-path]');
         const node = row && e.currentTarget.contains(row)
@@ -456,9 +560,9 @@ function FileExplorer({
     };
 
     const dropReorder = async (plan: TreeDropPlan) => {
-        const dragged = takeDraggedNode();
-        if (!dragged) return;
-        if (!plan.move) {
+        const dragged = takeDraggedNodes();
+        if (!dragged.length) return;
+        if (!plan.moving.length) {
             onSetTreeOrder(plan.parentPath, plan.names);
             return;
         }
@@ -470,18 +574,25 @@ function FileExplorer({
         // (App.retargetTabs → renameEntry) takes it out of the old folder's list.
         const previous = orderListFor(getEntryOrder(), plan.parentPath) ?? null;
         onSetTreeOrder(plan.parentPath, plan.names);
-        const moved = await onMoveFile(dragged, target, plan.parentPath);
+        const moved = dragged.length > 1
+            ? await onMoveEntries(plan.moving, target, plan.parentPath) > 0
+            : await onMoveFile(plan.moving[0], target, plan.parentPath);
         if (!moved) onSetTreeOrder(plan.parentPath, previous);
     };
 
     const dragCounterRef = useRef(0);
 
+    const movesToRoot = () => {
+        const dragged = peekDraggedNodes();
+        return !dragged.length || canDropInto(dragged, '');
+    };
+
     const handleRootDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
         if (isTabDrag(e.dataTransfer)) return;
         e.preventDefault();
-        if (reordering && peekDraggedNode()) return;
+        if (reordering && peekDraggedNodes().length) return;
         dragCounterRef.current++;
-        setRootDragOver(true);
+        setRootDragOver(movesToRoot());
     };
 
     const handleRootDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -495,11 +606,11 @@ function FileExplorer({
             e.dataTransfer.dropEffect = plan ? 'move' : 'none';
             return;
         }
-        e.dataTransfer.dropEffect = isExternalFileDrag(e) ? 'copy' : 'move';
+        e.dataTransfer.dropEffect = isExternalFileDrag(e) ? 'copy' : movesToRoot() ? 'move' : 'none';
     };
 
     const handleRootDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-        if (reordering && peekDraggedNode()) {
+        if (reordering && peekDraggedNodes().length) {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearReorderTarget();
             return;
         }
@@ -516,7 +627,7 @@ function FileExplorer({
         if (reorder) {
             clearReorderTarget();
             if (reorder.plan) await dropReorder(reorder.plan);
-            else takeDraggedNode();
+            else takeDraggedNodes();
             return;
         }
         dragCounterRef.current = 0;
@@ -527,11 +638,32 @@ function FileExplorer({
             return;
         }
 
-        const draggedNode = takeDraggedNode();
-        if (!draggedNode || !rootHandle) return;
-        if (onMoveFile) {
-            await onMoveFile(draggedNode, rootHandle, '');
+        const dragged = takeDraggedNodes();
+        if (!dragged.length || !rootHandle || !canDropInto(dragged, '')) return;
+        if (dragged.length > 1) await onMoveEntries(dragged, rootHandle, '');
+        else await onMoveFile(dragged[0], rootHandle, '');
+    };
+
+    // Where the last press in the tree began. A drag that starts on a row's disclosure arrow or one of
+    // its buttons is refused: they are controls, not handles (measured: a press on a folder's arrow that
+    // drifted 54 px down moved the whole folder into the folder two rows below). And only a click that
+    // both began and ended on empty tree clears the selection.
+    const pressRef = useRef<'control' | 'row' | 'empty'>('empty');
+    const handleTreePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+        const target = e.target as Element;
+        pressRef.current = target.closest('.tree-item-chevron, .tree-action-btn') ? 'control'
+            : target.closest('.tree-item') ? 'row' : 'empty';
+    };
+    const handleTreeDragStart = (e: React.DragEvent<HTMLDivElement>) => {
+        if (pressRef.current === 'control') {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
         }
+        setDraggedPath((e.target as HTMLElement).closest<HTMLElement>('.tree-item[data-path]')?.dataset.path ?? null);
+    };
+    const handleTreeClick = (e: React.MouseEvent<HTMLDivElement>) => {
+        if (pressRef.current === 'empty' && !(e.target as Element).closest('.tree-item')) clearTreeSelection();
     };
 
     useEffect(() => {
@@ -648,7 +780,9 @@ function FileExplorer({
                 <div
                     ref={treeRef}
                     className={`nav-files-container${rootDragOver ? ' drag-over-root' : ''}`}
-                    onDragStartCapture={e => setDraggedPath((e.target as HTMLElement).closest<HTMLElement>('.tree-item[data-path]')?.dataset.path ?? null)}
+                    onPointerDownCapture={handleTreePointerDown}
+                    onClick={handleTreeClick}
+                    onDragStartCapture={handleTreeDragStart}
                     onDragEndCapture={() => setDraggedPath(null)}
                     onDragEnter={handleRootDragEnter}
                     onDragOver={handleRootDragOver}
@@ -659,6 +793,7 @@ function FileExplorer({
                     onKeyDown={handleTreeKeyDown}
                     role="tree"
                     aria-label="Vault files"
+                    aria-multiselectable="true"
                     tabIndex={0}
                 >
                     {creatingInRoot && (
@@ -688,10 +823,14 @@ function FileExplorer({
                             onCreateFile={onCreateFile}
                             onCreateFolder={onCreateFolder}
                             onTrash={onTrash}
+                            onTrashEntries={onTrashEntries}
+                            onRowClick={handleRowClick}
+                            selectionFor={selectionFor}
                             onOpenAsVault={onOpenAsVault}
                             onStyleEntry={onStyleEntry}
                             onToggleExpand={onToggleExpand}
                             onMoveFile={onMoveFile}
+                            onMoveEntries={onMoveEntries}
                             onRenameFile={onRenameFile}
                             onImportFiles={onImportFiles}
                         />

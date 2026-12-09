@@ -10,6 +10,7 @@ import { collectFiles } from '../utils/tree';
 import type { FlushTab } from './types';
 import type { AppDialogs, Ask, Notify, Tell } from './useAppDialogs';
 import { loadChunk } from '../platform/chunkLoad';
+import { EntryNames } from './entryNames';
 
 function trashedBy(node: FileTreeNode): (path: string) => boolean {
   return node.kind === 'directory'
@@ -98,6 +99,9 @@ export function useTrashActions(deps: UseTrashActionsDeps) {
     if (trashInFlightRef.current) return;
     trashInFlightRef.current = true;
     try {
+      // Read before the question, which can sit open across a vault switch: the node's handles still
+      // work afterwards, and would move it out of a vault that is no longer the one on screen.
+      const activation = getVaultActivation();
       const isFolder = node.kind === 'directory';
 
       const files = node.kind === 'directory' ? collectFiles(node.children).length : 0;
@@ -120,7 +124,7 @@ export function useTrashActions(deps: UseTrashActionsDeps) {
           </>
         ),
       });
-      if (!confirmed) return;
+      if (!confirmed || getVaultActivation() !== activation) return;
 
       const moved = await performTrash(node);
       if (!moved) {
@@ -139,7 +143,61 @@ export function useTrashActions(deps: UseTrashActionsDeps) {
     } finally {
       trashInFlightRef.current = false;
     }
-  }, [performTrash, ask, tell, trashInFlightRef]);
+  }, [performTrash, ask, tell, getVaultActivation, trashInFlightRef]);
+
+  /**
+   * A tree selection's Move to Trash: ONE question for the lot, then each entry into the `.Garbage`
+   * beside it, one at a time, exactly as {@link handleTrash} moves one. `nodes` is outermost only
+   * (`treeSelection.outermostPaths`): a folder takes what is inside it. The gate is held across the
+   * question and every copy, so a second Delete mid-way does nothing rather than start a second pass.
+   */
+  const handleTrashEntries = useCallback(async (nodes: readonly FileTreeNode[]) => {
+    if (nodes.length === 1) return handleTrash(nodes[0]);
+    if (!nodes.length || trashInFlightRef.current) return;
+    trashInFlightRef.current = true;
+    try {
+      // Before the question, as in handleTrash: a switch while it is open ends the pass at once.
+      const activation = getVaultActivation();
+      const folders = nodes.filter(node => node.kind === 'directory').length;
+      const confirmed = await ask({
+        title: `Move ${nodes.length} items to Trash?`,
+        confirmLabel: 'Move to Trash',
+        danger: true,
+        body: (
+          <>
+            <EntryNames nodes={nodes} /> each move into the <code>.Garbage</code> folder beside it
+            {folders === 0 ? '.' : folders === 1 ? ', the folder with all it holds.' : ', each folder with all it holds.'} Notes
+            you have open from them are saved first, then closed. Nothing leaves your disk: you can
+            take any of it back out whenever you like.
+          </>
+        ),
+      });
+      if (!confirmed) return;
+
+      const stayed: FileTreeNode[] = [];
+      for (const node of nodes) {
+        // A vault switch mid-way ends the pass: the rest belong to a vault no longer open.
+        if (getVaultActivation() !== activation) return;
+        if (!await performTrash(node)) stayed.push(node);
+      }
+      if (stayed.length) {
+        await tell({
+          title: stayed.length === nodes.length ? 'Nothing was moved' : `${stayed.length} of ${nodes.length} items were not moved`,
+          confirmLabel: 'OK',
+          body: (
+            <>
+              <EntryNames nodes={stayed} />
+              {stayed.length === 1 ? ' is' : ' are'} still where {stayed.length === 1 ? 'it was' : 'they were'}, and
+              nothing was left half-done. Something inside may be in use; the details are in the browser
+              console. Try again in a moment.
+            </>
+          ),
+        });
+      }
+    } finally {
+      trashInFlightRef.current = false;
+    }
+  }, [handleTrash, performTrash, ask, tell, getVaultActivation, trashInFlightRef]);
 
   const trashForAgent = useCallback(async (node: FileTreeNode): Promise<'ok' | 'busy' | 'failed'> => {
     if (trashInFlightRef.current) return 'busy';
@@ -189,5 +247,5 @@ export function useTrashActions(deps: UseTrashActionsDeps) {
   const handleTrashReadFile = useCallback(
     (item: TrashItem) => handleIO.file(item.handle as FileSystemFileHandle), [handleIO]);
 
-  return { handleTrash, trashForAgent, handleTrashRestore, handleTrashCopy, handleTrashDelete, handleTrashEmpty, handleTrashReadText, handleTrashReadFile };
+  return { handleTrash, handleTrashEntries, trashForAgent, handleTrashRestore, handleTrashCopy, handleTrashDelete, handleTrashEmpty, handleTrashReadText, handleTrashReadFile };
 }

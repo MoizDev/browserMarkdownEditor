@@ -16,6 +16,8 @@
 
   --interactive-accent: hsl(254, 80%, 68%);
   --interactive-accent-hover: hsl(254, 80%, 60%);
+  --tree-selected-bg: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+  --tree-selected-hover-bg: color-mix(in srgb, var(--interactive-accent) 28%, transparent);
 
   --code-block-color: var(--text-accent);
   --interactive-normal: #2a2a2a;
@@ -76,6 +78,8 @@
 
   --interactive-accent: hsl(254, 80%, 60%);
   --interactive-accent-hover: hsl(254, 80%, 52%);
+  --tree-selected-bg: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  --tree-selected-hover-bg: color-mix(in srgb, var(--interactive-accent) 19%, transparent);
   --interactive-normal: #e3e5e8;
   --interactive-hover: #dadce0;
 
@@ -965,14 +969,71 @@ body.is-resizing-terminal * {
   --tree-row-bg: var(--background-modifier-active);
 }
 
+/* The file tree's own rules, scoped to it: the Trash panel's rows are `.tree-item`s too, with a
+   selected look and focus rules of their own (`.trash-row`), and an unscoped `.tree-item.is-selected`
+   outranked them (measured: its selected row turned accent-tinted, .14 light / 22% dark, in place of
+   the panel's grey).
+   The keyboard's row (arrows, Shift+arrows, a menu handing focus back) wears the app's ring, as the
+   Trash panel's rows do, not Chrome's 2px blue default that sat over the row's neighbours. */
+.nav-files-container .tree-item:focus-visible {
+  outline: 1px solid var(--interactive-accent);
+  outline-offset: -1px;
+}
+
+/* Selected rows (⌘/Ctrl- and Shift-click, `utils/treeSelection.ts`) take the accent, so they read apart
+   from the open file's grey and from hover; an open file that is also selected shows as selected. A
+   folder under a drag keeps its drop outline instead. Tinted, not opaque, so it sits on either sidebar. */
+.nav-files-container .tree-item.is-selected:not(.drag-over) {
+  background: var(--tree-selected-bg);
+  color: var(--text-normal);
+  --tree-row-bg: var(--tree-selected-bg);
+}
+
+.nav-files-container .tree-item.is-selected:not(.drag-over):hover {
+  background: var(--tree-selected-hover-bg);
+  --tree-row-bg: var(--tree-selected-hover-bg);
+}
+
+/* A row's own colour (`--entry-color`) still tints its icon when selected: the scope above lifted this
+   rule over `.tree-item .tree-item-icon[style*="--entry-color"]`, and a red star drew grey. */
+.nav-files-container .tree-item.is-selected .tree-item-icon:not([style*="--entry-color"]) {
+  color: var(--text-muted);
+}
+
+/* The disclosure arrow is a control, not part of the row's drag handle: the plain arrow cursor over
+   the row's full height (the glyph alone was a 16×12 target inside a `grab` row), a hover colour to
+   say it does something, and FileExplorer refuses a drag that starts on it. */
 .tree-item-chevron {
   display: flex;
   align-items: center;
   justify-content: center;
+  align-self: stretch;
   width: 16px;
   flex-shrink: 0;
   color: var(--text-faint);
   margin-right: 0;
+  cursor: default;
+  transition: color 0.12s;
+}
+
+.tree-item-chevron:hover {
+  color: var(--text-normal);
+}
+
+/* The image a drag of several rows carries (TreeNode `dragCountImage`): painted off-screen once for
+   the browser's snapshot, then removed. */
+.tree-drag-count {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font: 600 12px/18px var(--font-ui);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1000;
 }
 
 .tree-item-icon {
@@ -1027,9 +1088,16 @@ body.is-resizing-terminal * {
    tabbing through a list moved focus onto invisible controls and Enter fired
    whichever one it happened to be sitting on. That is a nuisance in the file
    tree and worse in the Trash panel, whose rows put Delete permanently, the
-   app's one irreversible action, second in the tab order. */
+   app's one irreversible action, second in the tab order.
+   In the file tree, the KEYBOARD's focus only (`:focus-visible`), not any focus: a
+   row a click left focused — a folder just opened, the last row ⌘-clicked into a
+   selection — kept its buttons up after the pointer had moved on, beside a row
+   that was hovered. The Trash panel keeps any focus: its row is clicked to be
+   previewed, and Put back / Delete permanently stay beside the preview. */
 .tree-item:hover .tree-item-actions,
-.tree-item:focus-within .tree-item-actions {
+.tree-item:focus-within:not(.nav-files-container *) .tree-item-actions,
+.nav-files-container .tree-item:focus-visible .tree-item-actions,
+.nav-files-container .tree-item:has(:focus-visible) .tree-item-actions {
   opacity: 1;
 }
 

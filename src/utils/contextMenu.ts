@@ -1,3 +1,5 @@
+import type { EntryStylePart } from './entryStyle';
+
 export interface ContextMenuCommand {
     kind: 'command';
     id: string;
@@ -34,7 +36,13 @@ export interface ContextMenuEntryStyle {
     label: string;
     icon?: string;
     color?: string;
-    pick: (icon: string | undefined, color: string | undefined, nodes?: unknown) => void;
+    /**
+     * For a picker speaking for several rows: which halves differ between them. A mixed half shows
+     * nothing as chosen (not even "Default colour"), and Reset stays offered while any half is mixed.
+     */
+    mixed?: { icon: boolean; color: boolean };
+    /** `part` is the half this pick set; Reset sets both. */
+    pick: (icon: string | undefined, color: string | undefined, nodes: unknown, part: EntryStylePart) => void;
     disabled?: boolean;
     reason?: string;
 }

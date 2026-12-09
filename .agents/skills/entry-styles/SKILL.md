@@ -1,6 +1,6 @@
 ---
 name: entry-styles
-description: Icons and colours for files and folders, and the file tree's Custom sort order — the per-folder `.appearance.json` vault file (and what may be stored in it), the store the file tree and vault menu read, the drag-to-reorder gesture, and the lazily loaded Lucide set behind the picker. Load before touching entryStyle*, useEntryStyles, lucideIcons, EntryStylePicker, LucideGlyph, treeSort/treeReorder/treeDrag/expandedPaths, the tree's drag and drop, anything that renames/moves/trashes a vault entry, or before storing anything new in a vault file.
+description: Icons and colours for files and folders, and the file tree's Custom sort order — the per-folder `.appearance.json` vault file (and what may be stored in it), the store the file tree and vault menu read, the drag-to-reorder gesture, and the lazily loaded Lucide set behind the picker. Load before touching entryStyle*, useEntryStyles, lucideIcons, EntryStylePicker, LucideGlyph, treeSort/treeReorder/treeDrag/treeSelection/expandedPaths, the tree's drag and drop or multi-select, anything that renames/moves/trashes a vault entry, or before storing anything new in a vault file.
 ---
 
 # Icons, colours and the custom order of files and folders
@@ -13,7 +13,7 @@ description: Icons and colours for files and folders, and the file tree's Custom
 | `components/EntryStylePicker.tsx` | the context-menu flyout (`kind: 'entry-style'`, see `app-context-menu`) |
 | `components/LucideGlyph.tsx` | draws an icon from stored node data; tiny, safe to import anywhere |
 | `utils/lucideIcons.ts` | the lazy 1,818-icon set and its search |
-| `utils/treeSort.ts`, `treeReorder.ts`, `treeDrag.ts`, `expandedPaths.ts` | sorting, the drop rule, drag/drop-target stores, which folders are open |
+| `utils/treeSort.ts`, `treeReorder.ts`, `treeDrag.ts`, `expandedPaths.ts`, `treeSelection.ts` | sorting, the drop rule, drag/drop-target stores, which folders are open, which rows are selected |
 | `TreeNode.tsx`, `FileExplorer.tsx`, `VaultMenu.tsx` | the readers |
 
 ## The file: one `.appearance.json` per folder that has something to say
@@ -104,13 +104,48 @@ first.** Ask; never decide it yourself. (AGENTS.md says the same.)
   **not** forced first.
 - The tree is windowed (`FileExplorer` flattens visible rows into a fixed-height list). Under Custom a
   dragged tree node's drop belongs to `FileExplorer`'s container handlers; `TreeNode`'s folder handlers
-  bail on `isTreeReorderMode() && peekDraggedNode()`. OS files and tab drags keep their own paths.
+  bail on `isTreeReorderMode() && peekDraggedNodes().length`. OS files and tab drags keep their own paths.
+- A drag carries a LIST (`setDraggedNodes`): one row, or the whole selection when it began on a selected
+  row (outermost, drawn order). `planTreeDrop` takes the list and keeps it together at the drop spot;
+  `plan.moving` is what changes folder. A selection's row coming in under a name the folder already
+  has stays put (see below), so it takes no place in the list and that child keeps its own — matched
+  by name, the child jumped to the drop spot. One row dropped alone replaces, and takes the place.
 - `planTreeDrop` (`utils/treeReorder.ts`) is the pure rule: `null` = no indicator, drop ignored. The
   indicator is drawn by the target row from the drop-target store in `utils/treeDrag.ts` (each row reads
   only its own `TreeDropPosition`), as a `::after` line **inside** the row box — `.tree-item` has
   `content-visibility: auto`, which clips paint to the box.
 - A cross-folder drop writes the destination's order **first**, then `moveFile` (whose refresh renders
   it in place); a failed move writes the previous list back.
+- Outside Custom, a folder takes a drop only where `canDropInto` holds (`dropEffect: 'none'` and no
+  outline otherwise, and the drop handlers re-check it): never a dragged folder or one inside it — the
+  WHOLE drop is refused, as `planTreeDrop` refuses it, or a jittered press on a selected folder moved
+  the rest into it — and only where some dragged row changes folder.
+
+## Selecting several rows (`utils/treeSelection.ts`)
+
+- ⌘-click (Ctrl off a Mac; Ctrl-click on a Mac is the right-click) toggles, Shift-click takes the drawn
+  range from the anchor, Shift+↑/↓, ⌘A, Escape; a plain FILE click opens and clears, a plain FOLDER
+  click only folds (folding is how one reaches more rows). The open file's row counts as selected for
+  the first ⌘-click when drawn (Finder/VS Code: what is highlighted is what acts).
+- A store like `expandedPaths`: each row reads its own `'none' | 'one' | 'many'`, so a click wakes only
+  rows whose state changes. `FileExplorer`'s callbacks read rows/index through refs to stay stable.
+- **It holds only drawn rows**: pruned in a layout effect whenever the drawn rows change (collapse,
+  rename, move, trash) and cleared when `rootHandle` changes — a path names another file in another
+  vault, and Delete must never reach a row nobody can see.
+- Acting on a selected row acts on the selection — drag, the trash button, Delete/⌘⌫, its menu.
+  `selectionFor` gives `rows` (every highlighted row) and `outermost` (`outermostPaths`: a folder takes
+  what is inside it). Move and trash take `outermost`; a look and the menu's count take `rows`. Rename
+  and a folder's New buttons stay single. A plain ↑/↓ to another row and Enter on a file clear it.
+- **A selection's look changes only the half picked**: the picker reports `part` (`icon`, `color`,
+  Reset = `both`) and `withEntryStylePart` keeps each row's other half — it is seeded from one row, and
+  its whole pair overwrote the rest's icons. A half the rows disagree on (`mixed`) shows unchosen.
+- **A selection's move never replaces** (`app/useMoveEntries.tsx`): a one-row drop names its destination
+  and `moveFile` overwrites on purpose; five rows, or two `notes.md` from different folders, do not. A
+  taken name stays put after a question that names it, and is re-checked right before each copy.
+  Bulk trash (`handleTrashEntries`) asks once. Both hold `trashInFlightRef` across question and copies.
+- The disclosure arrow and row buttons are controls, not drag handles: `FileExplorer`'s
+  `pressRef` refuses a `dragstart` that began on them (measured: a press on a folder's arrow drifting
+  54 px moved the folder into another), and the arrow folds on click whatever the modifiers.
 
 ## Keeping it in step with path changes
 

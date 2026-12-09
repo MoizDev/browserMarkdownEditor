@@ -58,7 +58,7 @@ never ends).
    second copy in `.Garbage` per retry. Removing it is safe only because `freeEntryName` certified the name
    moments earlier — it is not a licence to prune `.Garbage`, which nothing does.
 2. **Serialized**: `useTrashActions.handleTrash` holds `trashInFlightRef` (from `useVaultMoves`) across the
-   **question and** the copy, with `Moving "…" to Trash…` in the status line — the row stays on screen for
+   **question and** the copy (a selection's `handleTrashEntries` and `handleMoveEntries` across all of theirs), with `Moving "…" to Trash…` in the status line — the row stays on screen for
    seconds, which invites a second click (measured: two concurrent copies, one abandoned half-written).
 3. **Pending saves flushed BEFORE the copy, and `reconcileQueueRef` drained**, so a debounced write cannot
    land on an original the copy already read, and no `retireAsset` moves a picture mid-walk.
@@ -93,7 +93,8 @@ The agent's trash is `performTrash` without the question, under the same ref.
 - Every write that could land on a taken name goes through **`freeEntryName`** (" (1)", " (2)", …), which
   counts **files and folders** and numbers a folder's whole name. `nameTaken` (`entryExists`, two positive
   lookups) is the one check the create handlers and the agent use.
-- Deliberate exceptions: **`moveFile`/`renameFile`** (an explicit move onto a name is the user saying so) and
+- Deliberate exceptions: **`moveFile`/`renameFile`** (an explicit move onto a name is the user saying so — one
+  row dropped on a folder; a tree SELECTION's drop never replaces, `app/useMoveEntries.tsx`) and
   **`writeNotebookExport`**, which replaces its target only against an `expected` `DiskVersion` and first
   keeps the old file in that folder's `.Garbage` (`freeEntryName(trash, name)`); with no `expected` it refuses a taken name.
 - **`createFile` is the hole**: `getFileHandle(name,{create:true})` opens-or-**truncates**. It is guarded one

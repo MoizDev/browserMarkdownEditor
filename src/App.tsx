@@ -47,6 +47,7 @@ import { usePanePrefetch } from './app/usePanePrefetch';
 import { useCreateEntries } from './app/useCreateEntries';
 import { useTrashActions } from './app/useTrashActions';
 import { useRenameMove } from './app/useRenameMove';
+import { useMoveEntries } from './app/useMoveEntries';
 import { useOutsideChanges } from './app/useOutsideChanges';
 import { useUpdateNotice } from './app/useUpdateNotice';
 import { useDiskBarActions } from './app/useDiskBarActions';
@@ -399,7 +400,7 @@ export default function App() {
   });
 
   const {
-    handleTrash, trashForAgent, handleTrashRestore, handleTrashCopy, handleTrashDelete,
+    handleTrash, handleTrashEntries, trashForAgent, handleTrashRestore, handleTrashCopy, handleTrashDelete,
     handleTrashEmpty, handleTrashReadText, handleTrashReadFile
   } = useTrashActions({
     rootHandle, rootHandleRef, tabsRef, trashInFlightRef, reconcileQueueRef, setSaveStatus, holdStatus,
@@ -419,6 +420,11 @@ export default function App() {
     clearSaveTimer, scheduleSave, preparePdfDeparture, releaseOverwritten, writeEntryStyles,
     writeConflictCopy, readFileVersioned, resolveVaultFile, renameFile, moveFile, requeueAssetsAffected,
     moveAssetRefs, rememberAssetRefs
+  });
+
+  const { handleMoveEntries } = useMoveEntries({
+    trashInFlightRef, ask, tell, announce, holdStatus, setSaveStatus, getVaultActivation, nameTaken,
+    handleMoveFile
   });
 
   const {
@@ -597,12 +603,14 @@ export default function App() {
           onOpenSearch={openSearch}
           onCloseSearch={closeSearch}
           onTrash={handleTrash}
+          onTrashEntries={handleTrashEntries}
           onOpenAsVault={handleOpenAsVault}
           onStyleEntry={handleStyleEntry}
           onToggleExpand={handleToggleExpand}
           onExpandPaths={expandPaths}
           onCollapsePaths={collapsePaths}
           onMoveFile={handleMoveFile}
+          onMoveEntries={handleMoveEntries}
           onSetTreeOrder={handleSetTreeOrder}
           onRenameFile={handleRenameFile}
           onImportFiles={importFiles}

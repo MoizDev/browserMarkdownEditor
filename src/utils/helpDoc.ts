@@ -61,7 +61,19 @@ If one pane or panel cannot be drawn — or a part of the app cannot be download
 In Neural Brain, drag a note to move it, drag the background to pan, and use the wheel to zoom toward the pointer. **Reset view** frames the graph again. **Indexing your notes…** means the graph is being built; **Updating…** marks a graph while its index catches up. Small graphs retain the exact layout calculation; graphs with more than 600 nodes use approximate repulsion, so their arrangement can differ slightly without changing any notes or links.
 
 ### File Tree
-The left sidebar displays your vault's folder structure. You can click on any note to open it in the editor.
+The left sidebar displays your vault's folder structure. You can click on any note to open it in the editor. Click a folder, or the small arrow beside it, to open or close it; the arrow only opens and closes, so pressing it never starts a drag.
+
+### Selecting Several Items
+Hold \`Cmd\` (\`Ctrl\` on Windows and Linux) and click rows to pick several files and folders at once; click a picked row again to leave it out. The file you have open counts as picked when its row is showing, so clicking one file and then \`Cmd\`-clicking another picks both, as in Finder. **Shift**-click picks every row between the one you picked last (or the open file) and the one you click, and \`Cmd + Shift\`-click adds that run to what you already have. From the keyboard, **Shift + Up** / **Shift + Down** extends the pick a row at a time from the row you are on, and \`Cmd + A\` / \`Ctrl + A\` picks every row the tree is showing; **Up** or **Down** without Shift moves on and clears the pick, as in Finder. Picked rows are tinted in the accent colour, so they stand apart from the grey of the file you have open.
+
+Whatever you do to one picked row, you do to all of them:
+- **Drag** any picked row and they move together — into the folder you drop them on, or to the top of the vault — with a badge saying how many are going. Nothing is replaced on the way: if a name is already taken where they are going (or two of them share one), the app names them and moves the rest only if you say so.
+- The row's **trash button**, \`Delete\` (\`Cmd + Backspace\` on a Mac) and **Move to Trash** in the right-click menu send them all to Trash after one question, each into the \`.Garbage\` folder beside it, just as one item goes.
+- **Choose icon / colour** in the right-click menu styles them all at once, and changes only what you pick: a colour leaves each row's own icon as it was, an icon leaves each row's colour, and **Reset to default** clears both. Where the picked rows differ, the picker shows nothing as chosen.
+
+A picked folder takes everything inside it along when it moves or goes to Trash, so a folder and something inside it move once; an icon or colour still goes on each row you picked. Dropping picked rows onto a picked folder, or onto a folder inside one, does nothing. Right-clicking or dragging a row that is not picked acts on that row alone, and Rename always renames just its own row.
+
+Clicking a file (or pressing **Enter** on it) opens it and clears the pick; clicking a folder only opens or closes it, so you can open folders to reach more rows without losing what you have picked. \`Escape\`, or a click on the empty part of the tree, clears it too. Closing a folder leaves anything inside it out of the pick, and so does renaming or moving a row away: the tree only acts on rows you can see.
 
 ### Sorting and Finding Your Place
 **Change sort order** (the arrow beside the lines) lists the tree by **File name (A to Z)**, **File name (Z to A)**, **Modified time (new to old)**, **Modified time (old to new)** or **Custom**; the tick shows the one in use, and the app remembers it. Under all but Custom, folders stay at the top, in name order. Under a modified-time order a note moves to the top the moment it saves. Moving or renaming a file counts as modifying it, since the app copies it to its new place. There is no "created time" order: browsers do not tell a web page when a file was created.
@@ -70,7 +82,7 @@ The left sidebar displays your vault's folder structure. You can click on any no
 
 **Auto-reveal current file** is an on/off switch, off to begin with. While it is on (its button stays shaded), whatever you switch to in the editor is found in the tree for you: the folders it is in open, and its row scrolls into view. It acts when you change notes (and when you turn it on, or come back to Files from Search) — never on its own after that, so a folder you close yourself stays closed.
 
-Tab to the file tree and use the **Up** and **Down** arrows to move between rows. **Right** opens a folder or moves into it; **Left** closes it or moves to its parent. **Enter** or **Space** opens a file or toggles a folder.
+Tab to the file tree and use the **Up** and **Down** arrows to move between rows. **Right** opens a folder or moves into it; **Left** closes it or moves to its parent. **Enter** or **Space** opens a file or toggles a folder. \`Delete\` (\`Cmd + Backspace\` on a Mac) moves the row you are on to Trash, after asking — or every picked row, when you have picked some (see *Selecting Several Items*).
 
 **Expand all** opens every folder in the vault, at every depth. Once any folder is open the same button becomes **Collapse all**, which closes them all again.
 
@@ -140,7 +152,8 @@ Files dropped on an area that does not handle them are refused rather than opene
 You can drag and drop files and folders within the file tree to reorganize your vault:
 - Drag any item and drop it onto a folder to move it inside that folder.
 - Drag any item and drop it onto the empty space in the sidebar (the root level) to move it back to the main vault directory.
-- Folders highlight with a purple dashed outline when you hover over them while dragging.
+- Folders highlight with a purple dashed outline when you hover over them while dragging — only where the drop would move something, so the folder an item is already in, a folder you are dragging, and any folder inside it stay plain.
+- Drag a row you have picked along with others and they all go together (see *Selecting Several Items*).
 
 Under the **Custom** sort order, dragging also rearranges the tree, and a line shows where the item will land before you let go:
 - Over the top or bottom half of a row, the line appears above or below it — drop to put the item there.
@@ -314,6 +327,7 @@ Right-clicking in a note, or anywhere in the file tree, opens the application's 
 - On a **file**: *Rename*, and *Move to Trash*. A drawing or notebook from an older version of the app also offers *Make an editable copy* (see *Drawings*).
 - On a **folder**: *New note*, *New folder*, *Open as Vault*, *Rename*, and *Move to Trash*. *Open as Vault* narrows the app down to that folder — see *Switching Vaults*. New note and New folder open a small input row inside that folder, and open the folder so you can see what lands in it.
 - On the **empty space** below the tree: *New note* and *New folder*, at the vault root.
+- On a row you have **picked along with others** (see *Selecting Several Items*): how many are picked, *Choose icon / colour* for all of them, and *Move to Trash* for all of them. Rename, New note, New folder and Open as Vault are about one item, so they are left out; right-click a row that is not picked to act on it alone.
 - *Move to Trash* asks first and names where the item is going, exactly as the row's own trash button does.
 - A row you are in the middle of renaming keeps the browser's menu, because what you want there is its Paste.
 

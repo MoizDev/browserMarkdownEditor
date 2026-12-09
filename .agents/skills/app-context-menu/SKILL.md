@@ -60,7 +60,8 @@ node to render. `ContextMenu` decides what each kind draws.
 - `entry-style` (a file/folder icon and colour → lazy `EntryStylePicker`, the only route to the
   Lucide set, which keeps it out of the main bundle). Picking does **not** close the menu (icon and
   colour are two choices), and the picker seeds its own state from the entry because entries are built
-  once at raise time. See `entry-styles`.
+  once at raise time; `pick` says which half it set (`part`), and `mixed` marks the halves a selection's
+  rows disagree on. See `entry-styles`.
 
 **`label` may be a file NAME, never note contents or markup.** Labels render as React text children
 (so names are escaped — the tab strip's `⌄` lists tabs by name), but the menu must never become an

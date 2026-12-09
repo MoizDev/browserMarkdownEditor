@@ -136,8 +136,8 @@ when the user EXPLICITLY asks for a code-based test, write it — only that test
 - **Object URLs are cached by file version** (path, `(lastModified, size)`), never minted per use; each pane holds
   **one stable resolver and `imageActions`** for life, or every image widget compares unequal on each ⌘E.
 - **`saveEpoch` is an external store** (`utils/saveEpoch.ts`), as are the context-menu, entry-style, create-request,
-  file-times and **active-file** stores. `FileExplorer`/`TreeNode` are `React.memo`'d: never thread such a value,
-  or an un-`useCallback`'d arrow, through; rows subscribe to a BOOLEAN ("am I active?"), so a switch re-renders two.
+  file-times, **active-file** and **tree-selection** stores. `FileExplorer`/`TreeNode` are `React.memo`'d: never thread
+  such a value, or an un-`useCallback`'d arrow, through; a row subscribes to its OWN primitive ("am I active?").
 - **Large repeated views need a bounded layout cost**: the file tree windows its fixed-height rows; canvases tile.
 - **The path-keyed records** (`fileScrollAnchors`, `pdf`/`canvasViewPositions`, `collapsedHeadings`) live
   parsed in memory (`utils/storage.ts`) per-vault `scopedKey`; never pruned (capping was **rejected**).

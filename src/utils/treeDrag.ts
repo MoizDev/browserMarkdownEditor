@@ -1,19 +1,22 @@
 import type { FileTreeNode } from '../types';
 
-let draggedNode: FileTreeNode | null = null;
+// What a tree drag carries: one row, or every selected row when the drag began on one of them
+// (`treeSelection.ts`). Outermost first, in drawn order. Empty when no tree drag is in flight.
+const NONE: readonly FileTreeNode[] = Object.freeze([]);
+let draggedNodes: readonly FileTreeNode[] = NONE;
 
-export function setDraggedNode(node: FileTreeNode | null): void {
-    draggedNode = node;
+export function setDraggedNodes(nodes: readonly FileTreeNode[]): void {
+    draggedNodes = nodes.length ? nodes : NONE;
 }
 
-export function takeDraggedNode(): FileTreeNode | null {
-    const node = draggedNode;
-    draggedNode = null;
-    return node;
+export function takeDraggedNodes(): readonly FileTreeNode[] {
+    const nodes = draggedNodes;
+    draggedNodes = NONE;
+    return nodes;
 }
 
-export function peekDraggedNode(): FileTreeNode | null {
-    return draggedNode;
+export function peekDraggedNodes(): readonly FileTreeNode[] {
+    return draggedNodes;
 }
 
 let reorderMode = false;

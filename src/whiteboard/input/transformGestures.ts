@@ -13,10 +13,13 @@ import type { BoardDoc } from '../model/doc';
 import type { BoardRuntime } from '../host/runtime';
 import type { NodeId } from '../model/ids';
 import { yieldToHost } from '../../platform/yieldToHost';
+import { isCancellation } from '../../platform/workers/envelope';
+import { LAND_ATTEMPTS, takeLanding, type ReleasedLanding, type ReleasedLandingHost } from './landing';
 
-export interface AsyncTransformGestureHost {
+export interface AsyncTransformGestureHost extends ReleasedLandingHost {
     hold(): () => void;
     registerPending(cancel: () => void): () => void;
+    revision(): number;
     current(): boolean;
     show(ops: readonly Op[], live?: boolean): void;
     waitUntilReady(signal: AbortSignal): Promise<void>;
@@ -38,34 +41,42 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
     readonly kind = 'node-edit' as const;
     readonly pointerIds: ReadonlySet<number>;
     private readonly controller = new AbortController();
-    private readonly release: () => void;
+    private release: () => void;
     private unregister: (() => void) | undefined;
+    private landed: (() => void) | undefined;
     private request: AbortController | undefined;
     private plan: Plan<Preview> | undefined;
     private sample: RealSample;
     private modifiers: Modifiers;
     private generation = 0;
+    private prepared = 0;
     private ended = false;
     private cleaned = false;
-    private readonly ready: Promise<Plan<Preview>>;
-    constructor(sample: RealSample, modifiers: Modifiers, create: (signal: AbortSignal) => Promise<Plan<Preview>>,
+    private ready: Promise<Plan<Preview>>;
+    constructor(sample: RealSample, modifiers: Modifiers, private readonly create: (signal: AbortSignal) => Promise<Plan<Preview>>,
         private readonly host: AsyncTransformGestureHost, private readonly pace?: PointerPace) {
         this.pointerIds = new Set([sample.pointerId]); this.sample = sample; this.modifiers = modifiers;
         this.release = host.hold();
         try { this.unregister = host.registerPending(() => this.cancel('invalidated')); }
         catch (error) { this.release(); throw error; }
-        this.ready = create(this.controller.signal).then(plan => {
+        this.ready = this.prepare();
+        void this.render();
+    }
+    /** Every plan pins `doc.rev` synchronously as it starts, so the revision read here is the one it was prepared against. */
+    private prepare(): Promise<Plan<Preview>> {
+        this.prepared = this.host.revision();
+        return this.create(this.controller.signal).then(plan => {
             if (this.controller.signal.aborted || !this.host.current()) { plan.cancel(); throw new DOMException('Transform view ended', 'AbortError'); }
             this.plan = plan; return plan;
         });
-        void this.render(false);
     }
     private cleanup(): void {
         if (this.cleaned) return;
         this.cleaned = true;
-        try { this.host.clear(); } finally { try { this.unregister?.(); } finally { this.release(); } }
+        try { this.host.clear(); } finally { try { this.landed?.(); } finally { try { this.unregister?.(); } finally { this.release(); } } }
     }
-    private async render(commit: boolean): Promise<void> {
+    /** The live drag's preview. */
+    private async render(): Promise<void> {
         const generation = ++this.generation;
         this.request?.abort(); const request = new AbortController(); this.request = request;
         const sample = this.sample, modifiers = this.modifiers;
@@ -73,26 +84,65 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
             const plan = await this.ready;
             if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) return;
             if (!this.host.current()) { this.cancel('invalidated'); return; }
-            const value = await plan.preview(sample, modifiers, request.signal, commit);
+            const value = await plan.preview(sample, modifiers, request.signal, false);
             if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) return;
             if (!this.host.current()) { this.cancel('invalidated'); return; }
-            if (commit) {
-                if (value.ops.length) {
-                    this.host.show(value.ops);
-                    await this.host.waitUntilReady(request.signal);
-                    if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) return;
-                    if (!this.host.current()) { this.cancel('invalidated'); return; }
-                    this.host.armCommit();
-                    try { plan.commit(value); this.host.finishCommit(); }
-                    catch (error) { this.host.cancelCommit(); throw error; }
-                } else plan.commit(value);
-                this.cleanup();
-            } else { plan.display?.(value); this.host.show(value.ops, true); }
+            plan.display?.(value); this.host.show(value.ops, true);
         } catch (error) {
             if (!request.signal.aborted && !this.controller.signal.aborted && generation === this.generation) {
                 try { this.host.error(error); } finally { this.cancel('invalidated'); }
             }
         }
+    }
+    /** One attempt at the release's commit: the final sample previewed, presented, then applied. Throws whatever stopped it. */
+    private async commit(): Promise<void> {
+        const generation = ++this.generation;
+        this.request?.abort(); const request = new AbortController(); this.request = request;
+        const check = () => {
+            if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) throw new DOMException('Transform superseded', 'AbortError');
+            if (!this.host.current()) throw new DOMException('Transform view ended', 'AbortError');
+        };
+        const plan = await this.ready; check();
+        const value = await plan.preview(this.sample, this.modifiers, request.signal, true); check();
+        if (value.ops.length) {
+            this.host.show(value.ops);
+            await this.host.waitUntilReady(request.signal); check();
+            this.host.armCommit();
+            try { plan.commit(value); this.host.finishCommit(); }
+            catch (error) { this.host.cancelCommit(); throw error; }
+        } else plan.commit(value);
+    }
+    private async land(): Promise<void> {
+        for (let attempt = 1; ; attempt++) {
+            try { await this.commit(); }
+            catch (error) {
+                if (this.controller.signal.aborted) return;
+                // A moved revision (a tool chosen on the bar writes `ui.tool`; `attachView` then clears the preview the commit waits
+                // on) made the plan stale, not the transform: prepare it again from the same press, ids and handle.
+                if (isCancellation(error) && attempt < LAND_ATTEMPTS && this.host.current() && this.host.revision() !== this.prepared) {
+                    const stale = this.plan; this.plan = undefined;
+                    try { stale?.cancel(); } catch (failure) { this.host.error(failure); }
+                    this.ready = this.prepare();
+                    continue;
+                }
+                try { if (!isCancellation(error)) this.host.error(error); } finally { this.cancel('invalidated'); }
+                return;
+            }
+            // Outside the retry: once applied, nothing may prepare it a second time.
+            this.cleanup(); return;
+        }
+    }
+    private settling(): boolean {
+        let taken: ReleasedLanding;
+        try { taken = takeLanding(this.host, () => this.cancel('invalidated')); }
+        catch (error) {
+            try { if (!isCancellation(error)) this.host.error(error); } finally { this.cancel('invalidated'); }
+            return false;
+        }
+        this.unregister?.(); this.unregister = taken.unregister; this.landed = taken.landed;
+        const input = this.release;
+        this.release = taken.settle; input();
+        return true;
     }
     update(samples: readonly RealSample[], modifiers: Modifiers): void {
         if (this.ended || this.controller.signal.aborted) return;
@@ -101,12 +151,17 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
         const following = samples.filter(sample => this.pointerIds.has(sample.pointerId));
         this.pace?.observe(following);
         for (const sample of following) this.sample = sample;
-        void this.render(false);
+        void this.render();
     }
+    // A released move, resize or turn lands; it is not pending work. Kept as pending input work until its commit was presented,
+    // the next press cancelled it and the picture popped back to its old size: on a 4,000-stroke board a click 250 ms after
+    // releasing a resize undid it 2 of 2 times (the commit was still waiting for its preview frame), and on a one-picture board
+    // a click 0 ms after did the same; an I pressed meanwhile found an input hold and was dropped.
     finish(reason: FinishReason): void {
         if (this.ended || this.controller.signal.aborted) return;
         if (reason !== 'up' || !this.host.current()) { this.cancel('invalidated'); return; }
-        this.ended = true; void this.render(true);
+        this.ended = true;
+        if (this.settling()) void this.land();
     }
     cancel(_reason: CancelReason): void {
         if (this.cleaned) return;

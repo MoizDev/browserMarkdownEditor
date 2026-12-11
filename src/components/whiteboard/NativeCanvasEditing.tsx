@@ -230,10 +230,7 @@ function ConnectedEditor({ props, lease, adapter, clipboard, capabilities, langu
             openShortcuts: () => { if (!shortcutRef.current) return false; shortcutRef.current(); return true; },
             openCommandPalette,
             invertPicture: () => {
-                const picture = clipboard.media.selection(canWrite());
-                if (!picture || picture.kind !== 'picture' || picture.blocked !== null || picture.video) return false;
-                try { clipboard.media.invert(picture.id); } catch (error) { report(error); }
-                return true;
+                try { return clipboard.media.invertSelection(canWrite()); } catch (error) { report(error); return true; }
             },
             cropPicture: () => {
                 const picture = clipboard.media.selection(canWrite());

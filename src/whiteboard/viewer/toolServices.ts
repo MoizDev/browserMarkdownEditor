@@ -254,7 +254,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         if (choice.id === 'figure' && !FIGURE_SHAPES.includes(variant as FigureShape)) throw new RangeError('Invalid figure variant');
         const kind = choice.id as 'figure' | 'sticky' | 'frame' | 'connector' | 'polyline';
         return { ...route(boardCreationTool(kind), { runtime, render: runtime.render, camera, kind, registerPending,
-            settle: () => runtime.session.beginGesture('settling'), registerSettling: select.registerSettling, creationTurn,
+            settle: () => runtime.session.beginGesture('settling'), registerSettling: select.registerSettling, landing: select.markLanding, creationTurn,
             sampleToSurface: options.sampleToSurface, guides: select.setGuides, hint: select.setConnectorTarget, binding: select.setConnectorBinding, alwaysSnap: options.alwaysSnap, dynamicSize: options.dynamicSize,
             ...(kind === 'figure' ? { figure: variant as FigureShape } : {}), preview, current: editable, follow,
             editText: async id => { await text.editText(id); }, resolveAttachment: (position, signal, request) => attachments.resolve(position, signal,
@@ -290,7 +290,10 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         let cancelled = selectionCancelled || textCancelled;
         for (const cancel of [...pending]) { pending.delete(cancel); try { cancel(); } catch (error) { ui.error(error); } cancelled = true; }
         try { if (options.imports.cancelPending()) cancelled = true; } catch (error) { ui.error(error); }
-        if (!text.manager.current) preview.clear();
+        // A released edit still landing (a move, resize or turn let go, a key's nudge) owns the overlay until its commit is armed:
+        // cleared by the next press, its commit lost the preview frame it waited for and was cancelled, and the picture popped back
+        // to its old size. A released erase was spared the same way while it still drew through the preview.
+        if (!text.manager.current && !select.editLanding()) preview.clear();
         brush = null; column = null; laserContext.cancel(); erasePath = []; return cancelled;
     };
     const paste = (event: ClipboardEvent) => {
@@ -335,7 +338,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         resolveKeyboardTool: (choice, sample, modifiers) => resolve(choice, sample, modifiers), resolveChromeDrag, zoomBrush: () => zoom,
         keyboardCursorInitial: ui.keyboardCursorInitial, keyboardCursorVisible: ui.keyboardCursorVisible, keyboardNavigation: ui.keyboardNavigation,
         ownsWheel: ui.ownsWheel, cameraChanged: options.interaction.cameraChanged, error: ui.error,
-        pointerChanged: sample => { notePointerSource(sample.source); ui.pointerChanged?.(sample); }, keyEditLanding: select.keyEditLanding,
+        pointerChanged: sample => { notePointerSource(sample.source); ui.pointerChanged?.(sample); }, editLanding: select.editLanding, selectionShown: select.selectionShown,
         pasteLanding: () => options.imports.landing(),
         hover: event => { ui.hover?.(event); trackHover(event); }, contextMenu: contextMenuAt, drop: event => options.imports.drop(event), linkAt: ui.linkAt,
         penModeChanged: ui.penModeChanged, persistToolLock: ui.persistToolLock, clearLatches: ui.clearLatches, cancelPendingGestures: cancelPending,

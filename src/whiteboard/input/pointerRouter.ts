@@ -21,6 +21,8 @@ export interface PointerRouterOptions<Context, Pressed = unknown> {
   realEvent?(sample: RealSample, event: PointerEvent): void
   penTransitions?(sample: RealSample): boolean
   settled?(signal: AbortSignal): Promise<void>
+  /** What a press queued behind landing work waits for before it is replayed; `settled` when absent. */
+  afterLanding?(signal: AbortSignal): Promise<void>
   landing?(): boolean
   cancelPending?(): void
   resolve(sample: RealSample, modifiers: Modifiers, event: PointerEvent, pressed?: Pressed): PointerRoute<Context> | null
@@ -119,7 +121,7 @@ export class PointerRouter<Context, Pressed = unknown> {
   private replayWhenLanded(): void {
     if (this.landed || !this.options.settled) return
     const controller = this.landed = new AbortController()
-    void this.options.settled(controller.signal).catch(() => undefined).then(() => {
+    void (this.options.afterLanding ?? this.options.settled)(controller.signal).catch(() => undefined).then(() => {
       if (this.landed !== controller) return
       this.landed = null
       if (this.disposed) return

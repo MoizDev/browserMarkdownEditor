@@ -43,6 +43,8 @@ export interface BoardCreationContext {
     registerPending(cancel: () => void): () => void;
     settle(): () => void;
     registerSettling(cancel: () => void, undoable: boolean): () => void;
+    /** Marks a released edit as landing (`ReleasedLandingHost`): the Shift-extend of the last line is a vertex drag that lands. */
+    landing(): () => void;
     creationTurn(): { readonly ready: Promise<void>; done(): void };
     readonly figure?: FigureShape;
     readonly preview: Pick<BoardPreview, 'show' | 'showOps' | 'waitUntilReady' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'clear'>;
@@ -512,6 +514,7 @@ export function boardCreationTool(id: CreationKind): Tool<BoardCreationContext> 
                     onFinishUp: () => runtime.tools.keepToolOnce(prior.epoch), onCommit: () => runtime.tools.extendedPolyline(node.id, prior.epoch),
                     snap: { zoom: () => context.camera.camera.z, alwaysSnap: context.alwaysSnap ?? (() => false), guides: value => context.guides?.(value) },
                     current: context.current, hold: () => session.beginGesture(), registerPending: context.registerPending,
+                    settle: context.settle, registerSettling: context.registerSettling, landing: context.landing,
                     show: ops => context.preview.showOps(ops), waitUntilReady: context.preview.waitUntilReady,
                     armCommit: context.preview.armCommit, finishCommit: context.preview.finishCommit, cancelCommit: context.preview.cancelCommit,
                     clear: () => context.preview.clear(), error: context.onError });

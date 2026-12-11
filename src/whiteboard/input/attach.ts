@@ -88,7 +88,9 @@ export interface BoardInputServices {
   animateZoom?(zoom: number, anchor: Point): void
   error(error: unknown): void
   pointerChanged?(sample: RealSample): void
-  keyEditLanding?(): boolean
+  editLanding?(): boolean
+  /** Resolves once the selection's handles are measured and shown again after a change (`selectionHandles` `ready`). */
+  selectionShown?(signal: AbortSignal): Promise<void>
   pasteLanding?(): Promise<void> | null
   hover?(event: PointerEvent): void
   contextMenu?(event: MouseEvent): void
@@ -273,7 +275,12 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     realEvent: (sample, event) => delegated?.observe(event, sample),
     penTransitions: () => { const id = services.tools.getSnapshot().active.id; return id === 'pen' || id === 'highlighter' },
     settled: afterKeys,
-    landing: () => services.keyEditLanding?.() === true || keysWaiting > 0,
+    // A press made while a released edit lands (a key's, or a move, resize, turn or handle drag let go) is queued and replayed on
+    // the landed board: admitted, it hit-tested the old, hidden selection box, so a quick second grab of a corner moved the
+    // picture instead...
+    landing: () => services.editLanding?.() === true || keysWaiting > 0,
+    // ...and replayed only once the selection's handles are back on screen, so it hits the corner the person aimed at.
+    afterLanding: signal => afterKeys(signal).then(() => services.selectionShown?.(signal)),
     cancelPending: services.cancelPendingGestures,
     hover: services.hover,
     claim, releaseClaim,
@@ -378,8 +385,15 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
   let cancelKeyboardGesture = () => false
   let dismissKeyboardCursor = () => {}
   const cancelForCamera = () => {
-    cancelContinuations(); services.cancelPendingGestures()
     const active = router.activeOwner
+    // A box, move, resize or turn held by a mouse or pen follows the camera, as it always did under edge scrolling: the held
+    // contact is placed again through the next presented frame. Ended instead, one 2 px wheel event mid-resize dropped the resize
+    // and mid-box ended the box, on both backends. Its own pending entry is in the set cancelPendingGestures clears, so that
+    // stays untouched too. A finger's gesture (a second finger makes it a pinch), the keyboard cursor's, and the zoom brush still end.
+    if (active && (active.kind === 'node-edit' || active.kind === 'marquee') && !active.pointerIds.has(-1) && activeSource !== 'touch') {
+      edgeScroll.cameraMoved(); return
+    }
+    cancelContinuations(); services.cancelPendingGestures()
     if (!active || !['node-edit', 'marquee', 'zoom-brush'].includes(active.kind)) return
     if (active.pointerIds.has(-1)) cancelKeyboardGesture()
     else pointer.interrupt('os-cancel')

@@ -10,7 +10,8 @@ export interface PictureCommands {
     crop(id: NodeId, preset: PictureCropPreset, zoom?: number): void;
     cropWindow(id: NodeId, window: CropWindow, circle: boolean): void;
     flip(id: NodeId, axis: 'x' | 'y'): void;
-    invert(id: NodeId): void;
+    /** Inverts every picture given in one history step: all of them come back to normal when all were inverted, else all invert. */
+    invert(ids: readonly NodeId[]): void;
     setAlt(id: NodeId, text: string): void;
     original(id: NodeId): { readonly blob: Blob; readonly name: string };
     downloadOriginal(id: NodeId): void;
@@ -60,7 +61,12 @@ export function createPictureCommands(options: { readonly runtime: BoardRuntime;
             else if (axis === 'y') apply('Flip picture', [{ t: 'set', id, key: 'flipY', value: !node.flipY }]);
             else throw new TypeError('Invalid picture flip axis');
         },
-        invert(id) { const node = picture(id); apply('Invert picture', [{ t: 'set', id, key: 'inverted', value: !node.inverted }]); },
+        invert(ids) {
+            const pictures = ids.map(id => picture(id));
+            if (!pictures.length) return;
+            const inverted = !pictures.every(node => node.inverted);
+            apply('Invert picture', pictures.filter(node => node.inverted !== inverted).map(node => ({ t: 'set', id: node.id, key: 'inverted', value: inverted })));
+        },
         setAlt(id, text) {
             picture(id);
             if (typeof text !== 'string' || text.length > 10_000) throw new RangeError('Picture alternative text exceeds its limit');

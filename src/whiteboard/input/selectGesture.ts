@@ -18,6 +18,8 @@ export interface BoardSelectGestureContext extends SelectToolContext {
     settle(): () => void;
     registerSettling(cancel: () => void, undoable: boolean): () => void;
     settled(): Promise<void>;
+    /** Runs the callback on the next input frame (or `onDrop` if that frame is dropped); returns its cancel. */
+    frame(callback: () => void, onDrop: () => void): () => void;
 }
 const REGION_ATTEMPTS = 32;
 
@@ -48,6 +50,7 @@ class BoardSelectGesture implements GestureOwner {
     private shown: readonly NodeId[] | null = null;
     private liveBusy = false;
     private liveDirty = false;
+    private liveRetry: (() => void) | null = null;
 
     constructor(private readonly down: RealSample, keys: Modifiers, private readonly context: BoardSelectGestureContext, private readonly brushOnly = false) {
         this.pointerIds = new Set([down.pointerId]); this.last = down; this.keys = keys; this.startKeys = keys;
@@ -76,7 +79,14 @@ class BoardSelectGesture implements GestureOwner {
         await this.context.settled();
         if (!this.valid()) { this.cancel('invalidated'); return; }
         this.selectionFence = this.context.selection.getSnapshot(); this.initial = this.selectionFence.selected;
-        const id = await this.context.hit(this.down, this.controller.signal);
+        // A revision moved by other work while the press is hit-tested asks again, as the release's query does: it is not the press failing.
+        let id: NodeId | null;
+        for (let attempt = 1; ; attempt++) {
+            try { id = await this.context.hit(this.down, this.controller.signal); break; }
+            catch (error) {
+                if (!isCancellation(error) || this.controller.signal.aborted || !this.valid() || attempt >= REGION_ATTEMPTS) throw error;
+            }
+        }
         if (!this.valid()) { this.cancel('invalidated'); return; }
         this.hit = this.brushOnly ? null : id;
         this.body = !this.brushOnly && id === null && !this.startKeys.shift && !this.startKeys.alt && this.initial.length > 0
@@ -93,6 +103,7 @@ class BoardSelectGesture implements GestureOwner {
     private cleanup(): void {
         if (this.cleaned) return;
         this.cleaned = true; this.controller.abort();
+        this.liveRetry?.(); this.liveRetry = null;
         try { this.context.preview(null); }
         finally {
             try { if (this.sweep) this.context.scribble.preview(new Set()); }
@@ -138,13 +149,25 @@ class BoardSelectGesture implements GestureOwner {
     }
     private refreshMarquee(): void {
         if (this.sweep || this.transform || this.ended || !this.dragging || this.hit === undefined) return;
-        if (this.liveBusy) { this.liveDirty = true; return; }
+        if (this.liveBusy || this.liveRetry) { this.liveDirty = true; return; }
         this.liveBusy = true; this.liveDirty = false;
         void this.context.region(this.region(), this.controller.signal).then(ids => {
             this.liveBusy = false;
             this.showSelection(ids);
             if (this.liveDirty) this.refreshMarquee();
-        }).catch(error => { this.liveBusy = false; this.fail(error); });
+        }).catch(error => {
+            this.liveBusy = false;
+            // A live answer the board outran (its revision, scene or fonts moved while it ran) is asked again on the next input
+            // frame; it is never the end of the box. Taken as a failure, a box held at the pane's edge vanished 200-400 ms in, as
+            // edge scrolling began, and the selection went back to what it was.
+            if (isCancellation(error) && !this.controller.signal.aborted && this.valid()) { this.askAgain(); return; }
+            this.fail(error);
+        });
+    }
+    private askAgain(): void {
+        if (this.liveRetry) return;
+        const done = () => { this.liveRetry = null; };
+        this.liveRetry = this.context.frame(() => { done(); this.refreshMarquee(); }, done);
     }
     private restoreShown(): void {
         const shown = this.shown;

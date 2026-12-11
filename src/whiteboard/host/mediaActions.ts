@@ -25,6 +25,9 @@ export interface MediaActions {
     replace(id: NodeId, file: Blob, name: string): Promise<void>;
     crop(id: NodeId, preset: PictureCropPreset): void;
     invert(id: NodeId): void;
+    /** The I key: inverts the selected pictures in one step, leaving the rest of the selection (strokes, locked pictures, videos)
+     * as it is. False when there is nothing it could invert or a gesture is still under way. */
+    invertSelection(writable: boolean): boolean;
     cropSource(id: NodeId): PictureCropInfo | null;
     readOriginal(id: NodeId, signal: AbortSignal): Promise<Blob | null>;
     cropWindow(id: NodeId, window: CropWindow, circle: boolean): void;
@@ -65,7 +68,18 @@ export function createMediaActions(options: MediaActionOptions): MediaActions {
             return replacePicture({ runtime, memory, id, bytes: file, name, current, storeMedia: options.storeMedia });
         },
         crop(id, preset) { commands.crop(id, preset); },
-        invert(id) { commands.invert(id); },
+        invert(id) { commands.invert([id]); },
+        invertSelection(writable) {
+            const session = runtime.session, doc = session.doc;
+            if (!writable || session.isReadOnly || session.isGestureActive) return false;
+            const ids = runtime.selection.getSnapshot().selected.filter(id => {
+                const node = doc.nodes.get(id);
+                if (!node || node.kind !== 'picture' || isLocked(doc, node)) return false;
+                return !(node.media && doc.media.get(node.media)?.mime.startsWith('video/'));
+            });
+            if (!ids.length) return false;
+            commands.invert(ids); return true;
+        },
         cropSource(id) {
             const node = runtime.session.doc.nodes.get(id);
             if (!node || node.kind !== 'picture' || !node.media) return null;

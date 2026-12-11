@@ -67,7 +67,7 @@ export interface BoardSelectServicesOptions {
     readonly sampleToSurface: (sample: RealSample) => Vec2;
     readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit' | 'hitTarget' | 'hitLocked'>;
     readonly region: Pick<ReturnType<typeof createBoardRegionQuery>, 'region'>;
-    readonly preview: Pick<BoardPreview, 'showOps' | 'waitUntilReady' | 'waitUntilIdle' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'clear'>;
+    readonly preview: Pick<BoardPreview, 'showOps' | 'waitUntilReady' | 'waitUntilIdle' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'afterCommit' | 'clear'>;
     readonly overlay: HTMLElement;
     readonly token: RenderToken;
     current(token: RenderToken): boolean;
@@ -134,6 +134,20 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         };
     };
     const keyEdits = new Set<(undo: boolean) => boolean | void>();
+    // Released edits still landing (a move, resize or turn let go, `AsyncTransformGesture`; an arrow or line handle drag). With a
+    // key's edit they own the preview until they land, and a press made meanwhile is queued behind them (`editLanding`, read by
+    // `attach.ts`'s pointer router).
+    const landingEdits = new Set<object>();
+    // The mark outlives the edit until its commit is presented: a press in between found the selection box not yet measured
+    // again (a corner grab moved the picture), and a right-click's menu found the commit's hold and offered Invert disabled.
+    // It goes no later than that hold, so a press queued behind it is replayed once, never asked to wait again.
+    const markLanding = () => {
+        const mark = {}; landingEdits.add(mark);
+        let done = false;
+        return () => { if (done) return; done = true; options.preview.afterCommit(() => { landingEdits.delete(mark); }); };
+    };
+    const editLanding = () => keyEdits.size > 0 || landingEdits.size > 0;
+    const transformLanding = { settle: () => session.beginGesture('settling'), registerSettling, landing: markLanding, revision: () => session.doc.rev };
     const settled = (): Promise<void> => settling.size
         ? new Promise(wake => { settledWaiters.add({ work: new Set(settling.keys()), wake }); }) : Promise.resolve();
     const cancelSettling = (undo: boolean): boolean => {
@@ -172,7 +186,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const shapeHandles = createShapeHandles({ runtime, overlay: options.overlay, view: options.camera, current: mutable, visible: mutable,
         hint: connectorHints.setTarget, binding: connectorHints.setBinding, editText: options.editSticky,
         sampleToSurface: physicalSurface, alwaysSnap: options.alwaysSnap ?? (() => false), guides: setGuides,
-        invalidate: requestFrame, hold: () => session.beginGesture(), registerPending,
+        invalidate: requestFrame, hold: () => session.beginGesture(), registerPending, ...transformLanding,
         show: ops => showTransform(ops), waitUntilReady: options.preview.waitUntilReady, waitUntilIdle: options.preview.waitUntilIdle,
         armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
         clear: () => clearTransform(), resolveAttachment: (point, signal, request) => attachments.resolve(point, signal, request), error: report });
@@ -188,9 +202,11 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         signal?.throwIfAborted();
         if (!mutable()) throw new DOMException('Board input is no longer current', 'AbortError');
     };
+    // A box's or a scribble's query is asked of the view it was projected through (`at`): its region is in world units, so a camera
+    // moving while it runs (a wheel, edge scrolling) cannot make the answer wrong. Checked against the live camera, it went stale.
     const doRegion = async (points: readonly Vec2[], radiusCss: number, signal: AbortSignal) => {
         check(signal); const view = options.camera(), css = points.map(point => worldToSurface(point, view.camera));
-        return options.region.region({ kind: 'swept', points: css, radiusCss, localToSurface: IDENTITY }, signal);
+        return options.region.region({ kind: 'swept', points: css, radiusCss, localToSurface: IDENTITY }, signal, { at: view });
     };
     const beginSweep = (from: SweepPoint, to: SweepPoint, topOnly: boolean, radius: number): SweptSelectionCursor => {
         const controller = new AbortController(), revision = doc.rev;
@@ -238,18 +254,20 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
             return id;
         },
         async region(region, signal) {
-            check(signal); const camera = options.camera().camera;
+            check(signal); const view = options.camera();
             if (region.kind === 'scribble') return doRegion(region.points, 6, signal);
-            const a = worldToSurface(region.start, camera), b = worldToSurface(region.end, camera);
+            const a = worldToSurface(region.start, view.camera), b = worldToSurface(region.end, view.camera);
             return options.region.region({ kind: 'polygon', containment: region.containment, localToSurface: IDENTITY,
-                points: [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }] }, signal);
+                points: [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }] }, signal, { at: view });
         },
         preview(value) { regionPreview = value; if (!value) previewIds.clear(); if ((!value || value.kind === 'marquee') && current()) writeRegion(options.camera().camera); requestFrame(); },
         beginTransform(sample, _hit, modifiers) {
-            check(); const ids = runtime.selection.getSnapshot().selected, revision = doc.rev;
-            return translationHandleGesture(sample, modifiers, { runtime, ids, current: () => mutable() && doc.rev === revision,
+            // The plans pin the revision themselves; pinned here too, a revision moved while a released move lands would end it for
+            // good instead of preparing it again.
+            check(); const ids = runtime.selection.getSnapshot().selected;
+            return translationHandleGesture(sample, modifiers, { runtime, ids, current: mutable,
                 zoom: () => options.camera().camera.z, alwaysSnap: options.alwaysSnap ?? (() => false) }, {
-                hold: () => session.beginGesture(), registerPending, current: () => mutable() && doc.rev === revision,
+                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformLanding,
                 show: (ops, live) => showTransform(ops, live === true), waitUntilReady: options.preview.waitUntilReady,
                 armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
                 guides: setGuides, clear() { setGuides([]); clearTransform(); }, error: report,
@@ -707,7 +725,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                 return null;
             }
             const ids = [...runtime.selection.getSnapshot().selected], host = {
-                hold: () => session.beginGesture(), registerPending, current: mutable,
+                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformLanding,
                 show: (ops: readonly Op[]) => showTransform(ops), waitUntilReady: options.preview.waitUntilReady,
                 armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
                 guides: setGuides, clear: () => { setGuides([]); clearTransform(); }, error: report,
@@ -807,6 +825,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const selectContext: BoardSelectGestureContext = { ...select, sampleToSurface: physicalSurface, beginHandle, editTextAt: options.editTextAt,
         brushOverHandle: sample => shapeHandles.isEndOrLabel(physicalSurface(sample), sample.time),
         settle: () => session.beginGesture('settling'), registerSettling, settled,
+        frame: (callback, onDrop) => options.inputFrames.schedule(callback, onDrop),
         insideSelection: sample => selectionHandles.contains({ x: sample.x, y: sample.y }, sample.time),
         selectionHandleAt: sample => selectionHandles.hit(physicalSurface(sample), sample.source === 'touch', sample.time) !== null,
         leaveFocusAt: point => leaveGroupAtPoint({ runtime, point, zoom: () => options.camera().camera.z, current: mutable,
@@ -821,7 +840,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         setHoverOutline(null);
         return boardSelectTool.begin(sample, modifiers, selectContext);
     } };
-    return { select, tool, eraser, keyEditLanding: () => keyEdits.size > 0, beginHandle, doubleClickHandle, setHover: setHoverOutline, secondarySelect, handleCommand, keyboardContextMenu, lockedAt, nudge, transform, navigate, command, stickyNeighbour, setGuides, setConnectorTarget: connectorHints.setTarget, setConnectorHover: connectorHints.setHover, setConnectorBinding: connectorHints.setBinding, navigation, writeOverlays: (frame: ScheduledFrame) => auditTimed('select-overlay', () => writeOverlays(frame)), cancelPending, cancelSettling, registerSettling,
+    return { select, tool, eraser, editLanding, markLanding, selectionShown: (signal: AbortSignal) => selectionHandles.ready(signal), beginHandle, doubleClickHandle, setHover: setHoverOutline, secondarySelect, handleCommand, keyboardContextMenu, lockedAt, nudge, transform, navigate, command, stickyNeighbour, setGuides, setConnectorTarget: connectorHints.setTarget, setConnectorHover: connectorHints.setHover, setConnectorBinding: connectorHints.setBinding, navigation, writeOverlays: (frame: ScheduledFrame) => auditTimed('select-overlay', () => writeOverlays(frame)), cancelPending, cancelSettling, registerSettling,
 
         dispose() { if (disposed) return; cancelPending(); cancelSettling(false); for (const controller of controllers) controller.abort(); controllers.clear(); disposed = true; stopHoverNotices(); setHoverOutline(null); hoverSvg?.remove(); hoverSvg = null; keyboardContext?.dispose(); backToContent.dispose(); cameraCommands.dispose(); selectionCommands.dispose(); styleShortcuts.dispose(); navigation.dispose(); selectionHandles.dispose(); shapeHandles.dispose(); connectorHints.dispose(); stickyHandles.dispose(); cardControls.dispose(); scheduled?.(); scheduled = null; options.preview.clear(); svg?.remove(); guideSvg?.remove(); guideSvg = null; svg = null; shape = null;
             regionPreview = null; scribbleSource = null; scribbleTail = null; scribblePoints = []; scribbleCount = 0; },

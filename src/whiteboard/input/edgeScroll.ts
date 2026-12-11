@@ -19,6 +19,9 @@ export interface EdgeScrollOptions {
 interface Contact { readonly id: number; readonly coarse: boolean; x: number; y: number; modifiers: Modifiers; sample: RealSample | null }
 const EDGE = 8, EDGE_COARSE = 12, DWELL = 200, RAMP = 200, SPEED = 25 * 60, SMALL_SCREEN_PX = 1000, SMALL_SCREEN_SPEED = 0.612;
 
+/** Keeps a held box, move or resize (`marquee`, `node-edit`) under its pointer while the view moves: it pans the view when the
+ * pointer rests at the pane's edge (the Edge scrolling preference), and after any camera move, its own or not (`cameraMoved`),
+ * it places the held contact again through the next presented frame. */
 export class EdgeScroll {
     private contact: Contact | null = null;
     private scheduled = false;
@@ -67,19 +70,20 @@ export class EdgeScroll {
     private schedule(): void {
         if (!this.scheduled && !this.disposed && this.contact) { this.scheduled = true; this.options.invalidate(); }
     }
+    /** The camera moved under a held contact (a wheel, a pinch, a paced wheel, a finger panning in pen mode): once the moved view
+     * is presented, the contact is placed again through it, so the box or the drag stays under the pointer. */
+    cameraMoved(): void {
+        if (this.disposed || !this.contact?.sample) return;
+        this.pending ??= this.options.mappings.latest();
+        this.schedule();
+    }
     private tick = (now: number): void => {
         const contact = this.contact, { router, token, surface, camera, mappings } = this.options;
-        if (!contact || !this.options.current() || !this.options.enabled()) { this.stop(); return; }
+        if (!contact || !this.options.current()) { this.stop(); return; }
         const owner = router.activeOwner;
-        if (!owner || !owner.pointerIds.has(contact.id) || (owner.kind !== 'node-edit' && owner.kind !== 'marquee')) { this.entered = 0; this.last = 0; return; }
-        const rect = surface.getBoundingClientRect();
-        if (!(rect.width > 0 && rect.height > 0) || !contact.sample) { this.entered = 0; this.last = 0; return; }
-        const edge = contact.coarse ? EDGE_COARSE : EDGE;
-        const axis = (value: number, start: number, end: number) => value < start + edge ? -Math.min(1, (start + edge - value) / EDGE)
-            : value > end - edge ? Math.min(1, (value - end + edge) / EDGE) : 0;
-        const x = axis(contact.x, rect.left, rect.right), y = axis(contact.y, rect.top, rect.bottom);
-        if (!x && !y) { this.entered = 0; this.last = 0; this.pending = null; return; }
-        if (!this.entered) { this.entered = now; this.last = now; }
+        if (!owner || !owner.pointerIds.has(contact.id) || (owner.kind !== 'node-edit' && owner.kind !== 'marquee')) { this.entered = 0; this.last = 0; this.pending = null; return; }
+        if (!contact.sample) { this.entered = 0; this.last = 0; return; }
+        // Placing the contact again is owed for any camera move, at the edge or not, and with edge scrolling off.
         const presented = mappings.latest();
         if (this.pending && presented && presented !== this.pending) {
             const point = presented.clientToWorld(contact.x, contact.y), local = presented.clientToSurface(contact.x, contact.y);
@@ -89,6 +93,17 @@ export class EdgeScroll {
             }
             this.pending = null;
         }
+        const rect = surface.getBoundingClientRect();
+        const edge = contact.coarse ? EDGE_COARSE : EDGE;
+        const axis = (value: number, start: number, end: number) => value < start + edge ? -Math.min(1, (start + edge - value) / EDGE)
+            : value > end - edge ? Math.min(1, (value - end + edge) / EDGE) : 0;
+        const x = axis(contact.x, rect.left, rect.right), y = axis(contact.y, rect.top, rect.bottom);
+        if (!this.options.enabled() || !(rect.width > 0 && rect.height > 0) || (!x && !y)) {
+            this.entered = 0; this.last = 0;
+            if (this.pending) this.schedule();
+            return;
+        }
+        if (!this.entered) { this.entered = now; this.last = now; }
         const elapsed = Math.max(0, Math.min(50, now - this.last)); this.last = now;
         const linear = Math.min(1, Math.max(0, (now - this.entered - DWELL) / RAMP)), ramp = linear * linear * linear;
         if (ramp && !this.pending && presented) {

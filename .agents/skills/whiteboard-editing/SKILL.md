@@ -65,11 +65,19 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   for a `completesTool` route (`keyboardCompletes`), which completes itself once it lands.
 - A tool whose work lands after pointer-up returns to Select itself (`completesTool` in `input/pointerRouter.ts`).
 - **A released gesture lands; it is not pending work.** After pointer-up a box (and an erase, for the last stretch of its
-  path) keeps a `settling` session hold
+  path; a move, resize, turn or Alt-copy drag, `input/transformGestures.ts`; an arrow end, bend or label drag and a line
+  vertex drag, which take it through `input/landing.ts` `takeLanding`) keeps a `settling` session hold
   (`session.beginGesture('settling')`, and so does the preview's commit hold) and registers with `registerSettling`, not
   `registerPending`: the next press is admitted (`claimInput` reads `isInputGestureActive`), Escape/Delete/tool keys wait for it
-  (`attach.ts` queues them with `enqueueAfterGesture`), only the view's end or — for an erase — an undo cancels it, and a
-  revision that moves meanwhile is prepared again, not abandoned. A new gesture that reads the selection waits for `settled()`:
+  (`attach.ts` queues them with `enqueueAfterGesture`), only the view's end or an undo (an erase, a transform, a handle drag) cancels it, and a
+  revision that moves meanwhile is prepared again, not abandoned (`LAND_ATTEMPTS`: a tool chosen on the bar writes `ui.tool`).
+  A released move/resize/turn or handle drag also marks itself landing (`markLanding`; `editLanding` covers it and key edits)
+  until its commit is presented (`preview.afterCommit`, called before the commit's hold goes, so the queue never spins): a
+  press made meanwhile is queued and replayed on the landed board once the selection's handles are shown again
+  (`afterLanding` → `selectionHandles.ready`; a press hit-testing the old, hidden or unmeasured box turned a quick second
+  corner grab into a move, and a right-click found the commit's hold and offered Invert disabled), the next press's
+  `cancelPending` leaves the preview it commits through (cleared, the commit lost its frame and the picture popped back), and
+  ⌘Z while it lands cancels only it. A new gesture that reads the selection waits for `settled()`:
   the work landing when it was pressed, never its own entry (a press released before deciding registers itself).
   Leaving the document waits for all of it: `session.settle()` resolves once no hold is open and no `trackEdit`ed work
   (paste, duplicate, drop: they apply through `enqueueAfterGesture`, so they must never hold a gesture) is running, and
@@ -123,7 +131,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   drawn meanwhile is its own step and never part of the erase. Escape/undo before release cancels it, an undo while the
   last stretch lands undoes it if it is still the latest step (`EraseStep.latest`), any other end keeps what went. Only items whose delete reads
   geometry (containers, attached arrows, group children: `eraseReadsGeometry`) wait for a pin. A camera move does not end
-  an erase (`cancelForCamera` skips it). `painted`: an unfilled figure is touched by its outline, its marks and its label
+  an erase (`cancelForCamera` skips it), nor a box, move, resize, turn or handle drag held by a mouse or pen (`marquee`,
+  `node-edit`): `EdgeScroll.cameraMoved` places the held contact again through the next presented frame, as edge scrolling
+  does (one 2 px wheel event had ended a resize or a box). A finger's gesture, the keyboard cursor's and the zoom brush still end. `painted`: an unfilled figure is touched by its outline, its marks and its label
   only (a dashed line whole: `VectorNarrowPart.solid`). With Cmd/Ctrl and the Eraser a stretch takes the top-most item and
   spares what lay under it for the rest of the gesture. A frame's border or name takes the frame with all it holds.
 - **Inside a frame a region query must still answer** (`viewer/regionQuery.ts`, eraser, box and lasso alike): the scene's
@@ -136,7 +146,7 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   never the mouse (it starts on any touchscreen machine, external tablet included). A pen contact whose
   eraser end changed holds the input past its lift until its erase lands; a press meanwhile (not a finger) is queued and
   replayed in order when it ends, resolved with the tool chosen at the press (`pointerRouter.ts` `queued`), never refused.
-  A press made while a key's edit (a nudge, a turn: `keyEdit`, `keyEditLanding`) still lands is queued the same way. Its
+  A press made while a key's edit (a nudge, a turn: `keyEdit`) or a released transform or handle drag still lands (`editLanding`) is queued the same way. Its
   mode starts from the eraser bit.
 - A pen is a mouse with its own tolerances: its barrel press is a right press (`secondaryPan`: drag pans, a click opens the
   menu, with the click slop of a pen), and its double-tap is decided by the board host (`components/whiteboard/penDoubleClick.ts`:
@@ -153,7 +163,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   off the bar creates nothing (`attach.ts` resolve gate); the tap still selects.
 - Select (`tools/select.ts`, `input/selectGesture.ts`, `viewer/selectServices.ts`): click, marquee (the accelerator,
   ⌘ on macOS and Ctrl elsewhere, inverts `isWrapMode` full containment; a mac Ctrl press is a right click), Alt-drag scribble; both select live and Escape restores the start
-  selection. Handles: `viewer/selectionHandles.ts`, `shapeHandles.ts`, `stickyHandles.ts`; a coarse pointer draws
+  selection. Their region queries are asked `at` the view they were projected through, so a moving camera never makes them
+  stale; a live answer the board outran is asked again on the next input frame (`refreshMarquee`), never the end of the box
+  (it vanished as edge scrolling began), and the press's hit query retries a moved revision. Handles: `viewer/selectionHandles.ts`, `shapeHandles.ts`, `stickyHandles.ts`; a coarse pointer draws
   them larger (`viewer/pointerKind.ts`).
 - Creation: `viewer/creationTools.ts` (`boardCreationTool`: figure, text, sticky, frame, connector, polyline) and the
   text tool in `text/edit/tool.ts`. With grid mode on, every figure and frame rounds its origin and size, and a note its
@@ -256,6 +268,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
 - Media enters by the media tool, drop or paste (`media/ingest.ts`, `clipboard/`): sniffed, inspected and stored
   in the document's media store (`media/store.ts`); decoding runs in `media/decode.worker.ts`. SVG and video decode
   in opaque contained frames (`contained-frames` skill).
+- `I` (`media.invert`) inverts every selected picture in one history step (`host/mediaActions.ts` `invertSelection`): all go
+  back to normal when all were inverted, else all invert; locked pictures, videos and other items are left as they are. The
+  picture menu's row inverts the one picture.
 - **Crop is in-canvas**: `components/whiteboard/NativePictureCrop.tsx` (the crop bar and the floating controls over
   the picture) with `pictureCropStore.ts`, `nativeCropGeometry.ts` and the geometry in `media/crop.ts`. Enter applies,
   Escape cancels, and a click outside applies; a press on the bar (aspect, zoom, Fit) is not outside, and Apply or an

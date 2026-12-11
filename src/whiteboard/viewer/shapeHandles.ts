@@ -21,6 +21,7 @@ import { connectorControlGesture } from '../input/connectorControlsGesture';
 import { toggleConnectorHead } from '../input/connectorHead';
 import { PresentedHistory } from '../input/presentedHistory';
 import { polylineHandleGesture } from '../input/polylineHandles';
+import type { ReleasedLandingHost } from '../input/landing';
 import type { GestureOwner, Modifiers, RealSample } from '../input/tool';
 import type { NodeId } from '../model/ids';
 import type { AttachmentRequest } from './attachments';
@@ -33,7 +34,7 @@ export type ShapeHandleHit = Readonly<{ kind: 'connector-end'; terminal: 'start'
     | Readonly<{ kind: 'connector-control'; control: ConnectorControl }>
     | Readonly<{ kind: 'polyline-vertex'; index: number }>
     | Readonly<{ kind: 'polyline-midpoint'; index: number }>;
-export interface ShapeHandleOptions {
+export interface ShapeHandleOptions extends ReleasedLandingHost {
     readonly runtime: BoardRuntime;
     readonly overlay: HTMLElement;
     readonly view: () => ViewState;
@@ -191,6 +192,7 @@ export function createShapeHandles(options: ShapeHandleOptions) {
         begin(hit: ShapeHandleHit, sample: RealSample, modifiers: Modifiers): GestureOwner | null {
             if (!current() || !selected) return null;
             const common = { runtime, id: selected, current, hold: options.hold, registerPending: options.registerPending,
+                settle: options.settle, registerSettling: options.registerSettling, landing: options.landing,
                 show: options.show, waitUntilReady: options.waitUntilReady, armCommit: options.armCommit,
                 finishCommit: options.finishCommit, cancelCommit: options.cancelCommit,
                 clear: options.clear, error: options.error, cooperate: options.cooperate };

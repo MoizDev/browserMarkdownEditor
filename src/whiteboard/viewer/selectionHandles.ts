@@ -82,14 +82,24 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
     let svg: SVGSVGElement | undefined;
     let handleNodes: HandleNodes | undefined, outlineNode: SVGPolygonElement | undefined;
     const presented = new PresentedHistory<ViewState['camera']>();
+    // Whether the box for the current selection and document is measured and on screen (or there is none to show). A press queued
+    // behind a released edit waits for it (`ready`): replayed at once, it hit-tested a box not yet measured again and a quick
+    // second grab of the resized picture's corner moved it instead.
+    let shown = true;
+    const shownWaiters = new Set<() => void>();
+    const settleShown = (turn: number) => {
+        if (turn !== generation || shown) return;
+        shown = true; for (const wake of [...shownWaiters]) wake(); shownWaiters.clear();
+    };
     const current = () => !disposed && options.current() && options.visible() && session.doc === doc;
     const clear = () => { box = null; svg?.remove(); svg = undefined; presented.clear(); options.invalidate(); };
     const refresh = () => {
         const turn = ++generation; controller?.abort(); controller = new AbortController(); const signal = controller.signal;
-        clear(); if (!current()) return;
+        shown = false;
+        clear(); if (!current()) { settleShown(turn); return; }
         const selection = runtime.selection.getSnapshot(), revision = doc.rev, owner = session.owner;
         const roots = selectedRoots(doc, selection.selected).filter(node => node.kind !== 'opaque' && !isLocked(doc, node) && !hasOpaqueDescendant(doc, node.id));
-        if (!roots.length || (roots.length === 1 && roots[0].kind === 'sticky')) return;
+        if (!roots.length || (roots.length === 1 && roots[0].kind === 'sticky')) { settleShown(turn); return; }
         const active = () => !signal.aborted && turn === generation && current() && session.owner === owner && doc.rev === revision
             && runtime.selection.getSnapshot() === selection;
         void (async () => {
@@ -109,7 +119,7 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
                 box = { origin: { x: c * x0 - s * y0, y: s * x0 + c * y0 }, width: x1 - x0, height: y1 - y0, rotation };
                 options.invalidate();
             } finally { scope.release(); }
-        })().catch(error => { if (active()) options.error(error); });
+        })().catch(error => { if (active()) options.error(error); }).finally(() => { if (!box) settleShown(turn); });
     };
     const stopSelection = runtime.selection.subscribe(refresh), stopSession = session.subscribe(refresh);
     refresh();
@@ -181,13 +191,22 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
             if (!current() || !box) { svg?.remove(); svg = undefined; presented.clear(); return; }
             presented.present(frame.timestamp, { ...frame.view.camera });
             draw(box, frame.view, moving);
+            if (moving !== 'hidden') settleShown(generation);
         }),
+        /** Resolves once the current selection's box is measured and presented, or there is none; at once on abort. */
+        ready(signal: AbortSignal): Promise<void> {
+            if (shown || disposed || signal.aborted) return Promise.resolve();
+            return new Promise<void>(resolve => {
+                const wake = () => { shownWaiters.delete(wake); signal.removeEventListener('abort', wake); resolve(); };
+                shownWaiters.add(wake); signal.addEventListener('abort', wake, { once: true });
+            });
+        },
         writeLive: (view: ViewState, moving: Vec2 | 'hidden' | null = null) => auditTimed('select-handles', () => {
             auditCount('select-handles', 'live');
             if (!current() || !box) return;
             draw(box, view, moving);
         }),
-        hide() { generation++; controller?.abort(); clear(); },
-        dispose() { if (disposed) return; disposed = true; generation++; controller?.abort(); stopSelection(); stopSession(); svg?.remove(); svg = undefined; box = null; presented.clear(); },
+        hide() { const turn = ++generation; controller?.abort(); clear(); settleShown(turn); },
+        dispose() { if (disposed) return; disposed = true; const turn = ++generation; controller?.abort(); stopSelection(); stopSession(); svg?.remove(); svg = undefined; box = null; presented.clear(); settleShown(turn); },
     };
 }

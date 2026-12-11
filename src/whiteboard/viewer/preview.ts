@@ -37,6 +37,9 @@ export interface BoardPreview {
     armCommit(): void;
     finishCommit(): void;
     cancelCommit(): void;
+    /** Calls back, synchronously, once no commit is armed: at once if none is, else when it is presented or dropped, before
+     * its settling hold is released. Returns a cancel. */
+    afterCommit(callback: () => void): () => void;
     presented(revision: number, token: import('../../platform/render/types').RenderToken, frame?: PaintSource): void;
     showTextPaint(node: Node, paint: TextPaint, faces: FaceTable, localToWorld: Affine): void;
     clear(): void;
@@ -110,6 +113,8 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
     let requestedIds: ReadonlySet<string> | null = null, requestedGeneration = -1, handedOffGeneration = -1;
     const overlayNodes = new Set<string>();
     let commitRevision: number | null = null, commitRelease: (() => void) | null = null;
+    const committed = new Set<() => void>();
+    const runCommitted = () => { for (const callback of [...committed]) { committed.delete(callback); try { callback(); } catch (error) { report(error); } } };
     const frameIds = new WeakMap<PaintSource, ReadonlySet<string>>(), frameGenerations = new WeakMap<PaintSource, number>();
     const waiters = new Set<{ generation: number; resolve(): void; reject(error: unknown): void; signal: AbortSignal; abort(): void }>();
     const idleWaiters = new Set<{ resolve(): void; reject(error: unknown): void; signal: AbortSignal; abort(): void }>();
@@ -172,7 +177,7 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         for (const lease of [...held]) release(lease);
         const oldPin = pin; pin = null; document = null;
         try { oldPin?.release(); } catch (error) { report(error); }
-        try { engine.setPreviewLayers(null); } finally { try { releaseCommit?.(); } finally { settleIdle(); } }
+        try { engine.setPreviewLayers(null); } finally { try { runCommitted(); } finally { try { releaseCommit?.(); } finally { settleIdle(); } } }
     };
     const clear = () => {
         if (commitRevision !== null && options.current() && engine.getView().visible && runtime.session.doc.rev <= commitRevision) return;
@@ -524,6 +529,11 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         cancelCommit() {
             if (commitRevision !== null && runtime.session.doc.rev === commitRevision) return;
             clearNow();
+        },
+        afterCommit(callback) {
+            if (disposed || commitRevision === null) { callback(); return () => {}; }
+            const once = () => { callback(); };
+            committed.add(once); return () => { committed.delete(once); };
         },
         presented(revision, token, frame) {
             if (commitRevision === null || revision < commitRevision || !frame || frame.sceneRevision !== revision || !pin) return;

@@ -17,6 +17,8 @@ export interface NotebookArrangeOptions {
     readonly signal: AbortSignal;
     current(): boolean;
     cooperate?(): Promise<void>;
+    /** The session holds its caller has open while it runs (a released edit's own settling hold); any other refuses it. */
+    readonly heldGestures?: number;
 }
 
 export async function arrangeNotebook(options: NotebookArrangeOptions): Promise<void> {
@@ -25,7 +27,7 @@ export async function arrangeNotebook(options: NotebookArrangeOptions): Promise<
     const owner = session.owner, revision = doc.rev, selection = runtime.selection.getSnapshot();
     const cooperate = options.cooperate ?? yieldToHost;
     const active = () => !signal.aborted && options.current() && runtime.session === session && session.owner === owner
-        && session.doc === doc && doc.rev === revision && !session.isReadOnly && !session.isGestureActive
+        && session.doc === doc && doc.rev === revision && !session.isReadOnly && session.gestureHolds === (options.heldGestures ?? 0)
         && runtime.selection.getSnapshot() === selection;
     const check = () => { signal.throwIfAborted(); if (!active()) throw new DOMException('Notebook arrangement became stale', 'AbortError'); };
     check(); const roots = selectedRoots(doc, options.ids), eligible: NodeId[] = [];

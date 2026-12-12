@@ -92,6 +92,11 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
 
   const writeFileRef = useRef(writeFile);
   const writeFileBytesRef = useRef(writeFileBytes);
+  // The documents whose failed save put "Not saved" in the status line. "Saved" is skipped while editing goes on (`hasPendingEdits`),
+  // so a later successful save clears it instead: the badge said "Not saved" through five later successful saves. Per document:
+  // one document's successful save must not clear the badge another's failure still owns.
+  const notSavedRef = useRef(new Set<string>());
+  const markNotSaved = useCallback((id: string) => { notSavedRef.current.add(id); setSaveStatus('Not saved'); }, [setSaveStatus]);
   useEffect(() => { writeFileRef.current = writeFile; }, [writeFile]);
   useEffect(() => { writeFileBytesRef.current = writeFileBytes; }, [writeFileBytes]);
 
@@ -242,7 +247,7 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
     if (!pdfWriteAllowed()) return 'skipped';
     if (isPdf) {
       const refusal = nativeSource ? undefined : pdfSnapshotRefusal(snapshot);
-      if (refusal) { setSaveStatus('Not saved'); showSaveNotice(id, new PdfBuildRefused(refusal).message); return 'skipped'; }
+      if (refusal) { markNotSaved(id); showSaveNotice(id, new PdfBuildRefused(refusal).message); return 'skipped'; }
       if (!closing && pdfEntry?.value.role.kind === 'annotated' && pdfEntry.value.role.writeMark.kind === 'foreign' && !pdfEntry.approved) return 'skipped';
     }
     const baselineAtCall = getBaseline(id);
@@ -269,7 +274,7 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
         if (!await keepClosingEdits(rootAtCall, path, file.name, data, isPdf ? pdfWriteAllowed : undefined)) return 'failed';
         return held === 'conflict' ? 'changed' : 'deleted';
       } catch (error) {
-        if (error instanceof PdfBuildRefused) { setSaveStatus('Not saved'); notifyRef.current(error.message); return 'skipped'; }
+        if (error instanceof PdfBuildRefused) { markNotSaved(id); notifyRef.current(error.message); return 'skipped'; }
         notifyRef.current(`Could not keep annotations: ${describeReadError(error)}`);
         return 'failed';
       }
@@ -406,9 +411,9 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
         const current = !documentSessions.hasPendingEdits(id);
         setTabs(prev => prev.map(t =>
           t.id === id && current ? { ...t, dirty: false } : t));
-        if (current && visiblePathsRef.current.includes(path)) {
-          showStatus('Saved', 2000);
-        }
+        const wasNotSaved = notSavedRef.current.delete(id);
+        if (current && visiblePathsRef.current.includes(path)) showStatus('Saved', 2000);
+        else if (wasNotSaved && !notSavedRef.current.size) setSaveStatus('');
         if (graphAtCall && graphAtCall === indexGraphRef.current && graphAtCall.root === rootAtCall
           && graphAtCall.activation === getVaultActivation()) {
           graphAtCall.echo.remember(path, result.version.lastModified, result.version.size);
@@ -421,11 +426,11 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
         clearSaveNotice(id);
         return 'written';
       } catch (err) {
-        if (err instanceof PdfBuildRefused) { setSaveStatus('Not saved'); showSaveNotice(id, err.message); return 'skipped'; }
+        if (err instanceof PdfBuildRefused) { markNotSaved(id); showSaveNotice(id, err.message); return 'skipped'; }
         if (err instanceof SaveSuperseded) return 'failed';
         if (err instanceof Error && err.name === 'MediaLocationsChanged') return 'failed';
         console.error('Auto-save failed:', err);
-        setSaveStatus('Not saved');
+        markNotSaved(id);
         const what = isPdf ? 'The PDF' : `“${path.split('/').pop()}”`;
         if (isAppReplaced(err)) showSaveNotice(id, `${what} was not saved: a newer version of the app replaced this one, and this page can no longer save it. Reload the page from your browser, then choose Recover to get your changes back.`);
         else showSaveNotice(id, `${what} was not saved: ${describeReadError(err).replace(/[.\s]+$/, '')}. Your next change tries again.`);
@@ -458,7 +463,7 @@ export function useSaveFunnel(deps: UseSaveFunnelDeps) {
   }, [bumpBytesGeneration, clearSaveTimer, documentBuffers, documentSessions, indexGraphRef, nativeCanvasHost, recoveryEvent, queueReconcile, requeueAssetsAffected, setDiskState, keepClosingEdits, syncExitGuard, getVaultActivation, keepPdfBaseline, currentPdfOwner, setPdfRebuildNotice,
     assetActivationsRef, assetRefsRef, boardBaselinesRef, bytesGenerationsRef, currentVaultIdRef, diskStateRef,
     flushingRef, nativePoliciesRef, notifyRef, pdfRebuildRef, pdfSeedForRef, pdfSeedsRef, reconcileQueueRef,
-    rootHandleRef, sessionReportRef, setSaveStatus, setTabs, tabsRef, trashInFlightRef, visiblePathsRef, showStatus]);
+    rootHandleRef, sessionReportRef, setSaveStatus, markNotSaved, setTabs, tabsRef, trashInFlightRef, visiblePathsRef, showStatus]);
 
   const scheduleSave = useCallback((path: string) => {
     clearSaveTimer(path);

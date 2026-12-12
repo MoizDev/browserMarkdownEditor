@@ -24,6 +24,8 @@ export interface PointerRouterOptions<Context, Pressed = unknown> {
   /** What a press queued behind landing work waits for before it is replayed; `settled` when absent. */
   afterLanding?(signal: AbortSignal): Promise<void>
   landing?(): boolean
+  /** Called whenever the queue of presses waiting to be replayed goes from empty to not, or back (`hasQueued`). */
+  queueChanged?(): void
   cancelPending?(): void
   resolve(sample: RealSample, modifiers: Modifiers, event: PointerEvent, pressed?: Pressed): PointerRoute<Context> | null
   ended(reason: FinishReason): void
@@ -50,6 +52,10 @@ export class PointerRouter<Context, Pressed = unknown> {
   private readonly queued: QueuedContact<Pressed>[] = []
   private readonly refused = new Set<number>()
   private landed: AbortController | null = null
+  // Presses ever queued and ever taken off the queue (replayed or dropped): what a paste waits for (`whenReplayed`).
+  private enqueued = 0
+  private dequeued = 0
+  private readonly replayWaiters = new Set<{ readonly upTo: number; resolve(): void }>()
   constructor(private readonly options: PointerRouterOptions<Context, Pressed>) {
     const sink: PointerSink = {
       down: (sample, modifiers, event) => {
@@ -60,6 +66,8 @@ export class PointerRouter<Context, Pressed = unknown> {
         if (this.pen?.lifted || this.queued.length || landing) {
           if (sample.source === 'touch' || this.queued.some(contact => !contact.lifted)) return false
           this.queued.push({ pointerId: sample.pointerId, pressed: options.pressed?.(), events: [{ type: 'down', sample, modifiers, event }], lifted: false })
+          this.enqueued++
+          if (this.queued.length === 1) this.queueChanged()
           if (landing) this.replayWhenLanded()
           return true
         }
@@ -100,10 +108,33 @@ export class PointerRouter<Context, Pressed = unknown> {
     }
     return null
   }
+  private queueChanged(): void {
+    try { this.options.queueChanged?.() } catch (error) { this.options.error?.(error, -1) }
+  }
+  hasQueued(): boolean { return this.queued.length > 0 }
+  /** Resolves once every press queued now has been replayed (or dropped); null when none is queued. */
+  whenReplayed(signal: AbortSignal): Promise<void> | null {
+    if (!this.queued.length) return null
+    const upTo = this.enqueued
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) { reject(new DOMException('Cancelled', 'AbortError')); return }
+      const waiter = { upTo, resolve: () => { signal.removeEventListener('abort', abort); resolve() } }
+      const abort = () => { if (this.replayWaiters.delete(waiter)) reject(new DOMException('Cancelled', 'AbortError')) }
+      this.replayWaiters.add(waiter); signal.addEventListener('abort', abort, { once: true })
+    })
+  }
+  private taken(count = 1): void {
+    this.dequeued += count
+    for (const waiter of [...this.replayWaiters]) if (this.dequeued >= waiter.upTo) { this.replayWaiters.delete(waiter); waiter.resolve() }
+  }
   private replay(): void {
+    const had = this.queued.length > 0
+    try { this.replayQueued() } finally { if (had && !this.queued.length) this.queueChanged() }
+  }
+  private replayQueued(): void {
     while (this.queued.length && !this.pen && this.pointerId === null) {
       const contact = this.queued.shift()!
-      if (this.disposed || !this.options.current()) continue
+      if (this.disposed || !this.options.current()) { this.taken(); continue }
       try {
         for (const queued of contact.events) {
           if (queued.type === 'down') {
@@ -115,7 +146,7 @@ export class PointerRouter<Context, Pressed = unknown> {
           else if (queued.type === 'up') this.lift(contact.pointerId, queued.samples, queued.modifiers)
           else this.cancelContact(contact.pointerId, queued.reason)
         }
-      } catch (error) { this.options.error?.(error, contact.pointerId) }
+      } catch (error) { this.options.error?.(error, contact.pointerId) } finally { this.taken() }
     }
   }
   private replayWhenLanded(): void {
@@ -125,6 +156,8 @@ export class PointerRouter<Context, Pressed = unknown> {
       if (this.landed !== controller) return
       this.landed = null
       if (this.disposed) return
+      // Safe to ask again: every term of `landing` has an event-driven wait in `afterLanding` (a landing's end, a key acting), so
+      // this waits on something real and cannot spin. It is still asked: a key queued meanwhile may have started new landing work.
       if (this.options.landing?.() === true && this.queued.length) { this.replayWhenLanded(); return }
       this.replay()
     })
@@ -228,7 +261,10 @@ export class PointerRouter<Context, Pressed = unknown> {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    const had = this.queued.length > 0
     this.queued.length = 0; this.refused.clear(); this.landed?.abort(); this.landed = null
+    this.taken(this.enqueued - this.dequeued)
+    if (had) this.queueChanged()
     this.interrupt('flush')
     this.acquisition.dispose()
     this.options.router.detach(this.options.token)

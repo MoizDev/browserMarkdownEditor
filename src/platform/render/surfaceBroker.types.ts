@@ -114,5 +114,7 @@ export interface SurfaceLease {
     failGpu(stamp: SurfaceStamp, generation: number, reason: GpuFailureReason, latch: boolean): void;
     retry(): void;
     snapshot(): SurfaceSnapshot;
+    /** `snapshot().gpuGeneration` without building a snapshot: a frame token reads it at every `shouldYield`. */
+    generation(): number;
     dispose(): void;
 }

@@ -94,7 +94,8 @@ export interface BoardToolServicesOptions {
     readonly imports: {
         media(sample: RealSample, modifiers: Modifiers): PointerRoute<unknown>;
         drop(event: DragEvent): void;
-        paste(event: ClipboardEvent): void;
+        /** `settled`: when the presses and keys queued before the paste have acted, or null when none waits (`attach.ts`). */
+        paste(event: ClipboardEvent, settled?: (signal: AbortSignal) => Promise<void> | null): void;
         cancelPending(): boolean;
         landing(): Promise<void> | null;
         dispose(): void;
@@ -290,14 +291,15 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         let cancelled = selectionCancelled || textCancelled;
         for (const cancel of [...pending]) { pending.delete(cancel); try { cancel(); } catch (error) { ui.error(error); } cancelled = true; }
         try { if (options.imports.cancelPending()) cancelled = true; } catch (error) { ui.error(error); }
-        // A released edit still landing (a move, resize or turn let go, a key's nudge) owns the overlay until its commit is armed:
-        // cleared by the next press, its commit lost the preview frame it waited for and was cancelled, and the picture popped back
-        // to its old size. A released erase was spared the same way while it still drew through the preview.
+        // A released edit still landing (a move, resize or turn let go, a key's nudge, an arrowhead toggle) owns the overlay until its
+        // commit is armed: cleared by the next press, its commit lost the preview frame it waited for and was cancelled, and the
+        // picture popped back to its old size. A released erase was spared the same way while it still drew through the preview.
         if (!text.manager.current && !select.editLanding()) preview.clear();
         brush = null; column = null; laserContext.cancel(); erasePath = []; return cancelled;
     };
+    let inputSettled: ((signal: AbortSignal) => Promise<void> | null) | null = null;
     const paste = (event: ClipboardEvent) => {
-        if (!event.defaultPrevented && editable() && options.focused() && !ui.modalOpen() && !text.manager.current) options.imports.paste(event);
+        if (!event.defaultPrevented && editable() && options.focused() && !ui.modalOpen() && !text.manager.current) options.imports.paste(event, inputSettled ?? undefined);
     };
     options.surface.addEventListener('paste', paste);
     const contextMenuAt = (event: MouseEvent) => {
@@ -328,6 +330,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         settleMotion: () => options.platform().settleMotion(),
         editing: () => !!text.manager.current, textInput: text.input, isDirectPen: ui.isDirectPen,
         handleDoubleClick: (surface, world, time) => select.doubleClickHandle(surface, world, time),
+        keyboardHandleCommand: (id, sample) => select.handleCommand(id, sample),
         commands: { run: (id, event) => {
             if (select.command(id)) return true;
             if ((id === 'preferences.grid' || id === 'preferences.focus') && !editable()) return true;
@@ -339,7 +342,9 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         keyboardCursorInitial: ui.keyboardCursorInitial, keyboardCursorVisible: ui.keyboardCursorVisible, keyboardNavigation: ui.keyboardNavigation,
         ownsWheel: ui.ownsWheel, cameraChanged: options.interaction.cameraChanged, error: ui.error,
         pointerChanged: sample => { notePointerSource(sample.source); ui.pointerChanged?.(sample); }, editLanding: select.editLanding, selectionShown: select.selectionShown,
-        pasteLanding: () => options.imports.landing(),
+        whenLanded: select.whenLanded, toolLanding: select.toolLanding, releasedEditsInFlight: select.releasedEditsInFlight, onLandingChanged: select.onLandingChanged,
+        releasedLanding: { settle: () => runtime.session.beginGesture('settling'), registerSettling: select.registerSettling, landing: select.markLanding },
+        pasteLanding: () => options.imports.landing(), bindInputSettled: settled => { inputSettled = settled; },
         hover: event => { ui.hover?.(event); trackHover(event); }, contextMenu: contextMenuAt, drop: event => options.imports.drop(event), linkAt: ui.linkAt,
         penModeChanged: ui.penModeChanged, persistToolLock: ui.persistToolLock, clearLatches: ui.clearLatches, cancelPendingGestures: cancelPending,
         clearLaserTrail: dropTrails,
@@ -396,8 +401,8 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         }
     };
     return { services, writeOverlays, finishComposition: text.finishComposition, captureText: text.captureText,
-        // A committed preview holds a gesture until its revision is presented; without this the hold never
-        // ended and every later drag on the board was refused (seen: resize/rotate dead after one move).
+        // A committed preview's overlay stands until its revision is presented; without this it never ended and every later preview
+        // on the board parked behind it (seen: resize/rotate dead after one move).
         presented: (revision: number, token: RenderToken, frame?: PaintSource) => preview.presented(revision, token, frame),
         restoreText: text.restoreText, beforeHistoryReplay: text.beforeHistoryReplay, cancelPending, dispose,
         sensitiveNodeIds: () => sensitive.ids(),

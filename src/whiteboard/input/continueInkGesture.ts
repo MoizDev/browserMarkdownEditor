@@ -5,12 +5,15 @@ import { WetInkHandover } from './liveInk';
 import { snapStraightEnd } from './straightInk';
 import type { CancelReason, FinishReason, GestureOwner, Modifiers, RealSample } from './tool';
 import { isCancellation } from '../../platform/workers/envelope';
+import { takeLanding, type ReleasedLanding, type ReleasedLandingHost } from './landing';
 
 export interface InkContinuationGestureOptions {
     readonly session: BoardSession;
     readonly handover: WetInkHandover;
     readonly invalidate: () => void;
     readonly registerPending: (cancel: () => void) => () => void;
+    /** What the continuation holds once released: it lands, as a released transform does. */
+    readonly landing: ReleasedLandingHost;
     readonly error: (error: unknown) => void;
 }
 
@@ -18,8 +21,9 @@ export class InkContinuationGesture implements GestureOwner {
     readonly kind = 'node-edit' as const;
     readonly pointerIds: ReadonlySet<number>;
     private readonly controller = new AbortController();
-    private readonly release: () => void;
+    private release: () => void;
     private unregister: (() => void) | undefined;
+    private landed: (() => void) | undefined;
     private endpoint: RealSample;
     private snapshot: CurvePublication | null = null;
     private dirty = true;
@@ -40,7 +44,7 @@ export class InkContinuationGesture implements GestureOwner {
     private cleanup(): void {
         if (this.cleaned) return;
         this.cleaned = true;
-        try { this.unregister?.(); } finally { this.unregister = undefined; this.release(); }
+        try { this.unregister?.(); } finally { this.unregister = undefined; try { this.release(); } finally { this.landed?.(); this.landed = undefined; } }
     }
     update(samples: readonly RealSample[], modifiers: Modifiers): void {
         if (this.ended || this.cleaned) return;
@@ -65,6 +69,14 @@ export class InkContinuationGesture implements GestureOwner {
         if (reason !== 'up' || !this.valid()) { this.cancel('invalidated'); return; }
         try { this.publish(); }
         catch (error) { try { this.cancel('invalidated'); } finally { this.options.error(error); } return; }
+        // Released, the continuation lands: a settling hold (keys wait), an undoable settling entry (only ⌘Z cancels it) and the landing
+        // mark (a press made meanwhile is queued). Kept pending input work, the next press cancelled it.
+        let taken: ReleasedLanding;
+        try { taken = takeLanding(this.options.landing, () => this.cancel('invalidated')); }
+        catch (error) { try { this.cancel('invalidated'); } finally { if (!isCancellation(error)) this.options.error(error); } return; }
+        this.unregister?.(); this.unregister = taken.unregister; this.landed = taken.landed;
+        const input = this.release;
+        this.release = taken.settle; input();
         this.ended = true; this.running = true;
         void this.plan.commit(this.endpoint, this.controller.signal, this.snapAngle).then(dry => {
             if (this.controller.signal.aborted || this.cleaned || !dry || !this.snapshot) {

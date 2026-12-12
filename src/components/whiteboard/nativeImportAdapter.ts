@@ -47,7 +47,7 @@ export function createNativeImportAdapter(binding: NativeClipboardBinding, runti
                     finish(reason) { if (reason === 'up') open(point); }, cancel: closePicker };
             } }, context: undefined };
         },
-        paste(event) { binding.focus(); binding.controller.pasteEvent(event); },
+        paste(event, settled) { binding.focus(); binding.controller.pasteEvent(event, settled); },
         drop(event) { binding.focus(); binding.controller.drop(event); },
         // A paste, drop or duplicate on its way is not a pending gesture: what the person asked for lands, after any gesture begun
         // meanwhile (nativeClipboardController.ts). Cancelled here, every press, wheel turn, tool key, Escape or undo within the

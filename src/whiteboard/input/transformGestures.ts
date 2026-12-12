@@ -52,6 +52,9 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
     private prepared = 0;
     private ended = false;
     private cleaned = false;
+    // Set once the commit changed the document: a cancellation thrown after the apply (a plan's `finally` cleanup) would otherwise
+    // prepare and apply the change a second time.
+    private applied = false;
     private ready: Promise<Plan<Preview>>;
     constructor(sample: RealSample, modifiers: Modifiers, private readonly create: (signal: AbortSignal) => Promise<Plan<Preview>>,
         private readonly host: AsyncTransformGestureHost, private readonly pace?: PointerPace) {
@@ -108,9 +111,13 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
             this.host.show(value.ops);
             await this.host.waitUntilReady(request.signal); check();
             this.host.armCommit();
-            try { plan.commit(value); this.host.finishCommit(); }
+            try { this.apply(plan, value); this.host.finishCommit(); }
             catch (error) { this.host.cancelCommit(); throw error; }
-        } else plan.commit(value);
+        } else this.apply(plan, value);
+    }
+    private apply(plan: Plan<Preview>, value: Preview): void {
+        const before = this.host.revision();
+        try { plan.commit(value); } finally { if (this.host.revision() !== before) this.applied = true; }
     }
     private async land(): Promise<void> {
         for (let attempt = 1; ; attempt++) {
@@ -119,7 +126,7 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
                 if (this.controller.signal.aborted) return;
                 // A moved revision (a tool chosen on the bar writes `ui.tool`; `attachView` then clears the preview the commit waits
                 // on) made the plan stale, not the transform: prepare it again from the same press, ids and handle.
-                if (isCancellation(error) && attempt < LAND_ATTEMPTS && this.host.current() && this.host.revision() !== this.prepared) {
+                if (!this.applied && isCancellation(error) && attempt < LAND_ATTEMPTS && this.host.current() && this.host.revision() !== this.prepared) {
                     const stale = this.plan; this.plan = undefined;
                     try { stale?.cancel(); } catch (failure) { this.host.error(failure); }
                     this.ready = this.prepare();

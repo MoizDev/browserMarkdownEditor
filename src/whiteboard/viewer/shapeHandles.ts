@@ -22,12 +22,13 @@ import { toggleConnectorHead } from '../input/connectorHead';
 import { PresentedHistory } from '../input/presentedHistory';
 import { polylineHandleGesture } from '../input/polylineHandles';
 import type { ReleasedLandingHost } from '../input/landing';
+import type { LandingEdit } from '../input/landing';
 import type { GestureOwner, Modifiers, RealSample } from '../input/tool';
 import type { NodeId } from '../model/ids';
+import { sheetOf } from '../model/doc';
 import type { AttachmentRequest } from './attachments';
 import type { Attachment } from '../model/nodes';
 import type { Op } from '../change/ops';
-import { isCancellation } from '../../platform/workers/envelope';
 import { yieldToHost } from '../../platform/yieldToHost';
 
 export type ShapeHandleHit = Readonly<{ kind: 'connector-end'; terminal: 'start' | 'end' }>
@@ -46,6 +47,8 @@ export interface ShapeHandleOptions extends ReleasedLandingHost {
     readonly invalidate: () => void;
     readonly hold: () => () => void;
     readonly registerPending: (cancel: () => void) => () => void;
+    /** Lands a released edit asked for here (an arrowhead toggle, a vertex delete): `selectServices` `landEdit`. */
+    readonly land: (run: (edit: LandingEdit) => Promise<void>) => boolean;
     readonly show: (ops: readonly Op[]) => void;
     readonly waitUntilReady: (signal: AbortSignal) => Promise<void>;
     readonly waitUntilIdle: (signal: AbortSignal) => Promise<void>;
@@ -70,17 +73,28 @@ export function createShapeHandles(options: ShapeHandleOptions) {
     let rendered: readonly Handle[] | null = null, renderedCount = 0, renderedCoarse = false;
     const renderedCamera = new Float64Array(3).fill(Number.NaN);
     const presented = new PresentedHistory<{ camera: ViewState['camera']; handles: readonly Handle[]; count: number }>();
-    let controlPending: AbortController | undefined, headBusy = false;
+    let controlPending: AbortController | undefined;
+    // Whether the handles of the selection at `shownRevision` are measured and presented (or there are none), as the selection's box
+    // tracks it (`selectionHandles` `ready`): a key or press queued behind a landing hit-tests these, and replayed before they were
+    // presented again it found none (`hit` refuses handles not yet presented), so a quick second Delete on a line's vertex deleted
+    // the whole line.
+    let shown = true, shownRevision = doc.rev, measuring = doc.rev;
+    const shownWaiters = new Set<() => void>();
+    const settleShown = (turn: number, revision = measuring) => {
+        if (turn !== generation || shown) return;
+        shown = true; shownRevision = revision; for (const wake of [...shownWaiters]) wake();
+    };
     const current = () => !disposed && options.current() && options.visible() && session.doc === doc;
     const clear = () => { handles = []; selected = null; svg?.remove(); svg = undefined; group = undefined; options.binding(null);
         rendered = null; renderedCount = 0; forgetCamera(renderedCamera); presented.clear(); options.invalidate(); };
     const refresh = () => {
         const turn = ++generation; controller?.abort(); controller = new AbortController(); const signal = controller.signal;
-        clear(); if (!current()) return;
+        shown = false; measuring = doc.rev;
+        clear(); if (!current()) { settleShown(turn); return; }
         const state = runtime.selection.getSnapshot(), revision = doc.rev, owner = session.owner;
-        if (state.selected.length !== 1) return;
+        if (state.selected.length !== 1) { settleShown(turn); return; }
         const node = doc.nodes.get(state.selected[0]);
-        if (!node || (node.kind !== 'polyline' && node.kind !== 'connector') || isLocked(doc, node)) return;
+        if (!node || (node.kind !== 'polyline' && node.kind !== 'connector') || isLocked(doc, node)) { settleShown(turn); return; }
         const active = () => !signal.aborted && turn === generation && current() && session.owner === owner && doc.rev === revision
             && runtime.selection.getSnapshot() === state;
         void (async () => {
@@ -137,7 +151,7 @@ export function createShapeHandles(options: ShapeHandleOptions) {
                 }
                 if (!active()) return; selected = node.id; handles = Object.freeze(next); options.invalidate();
             } finally { scope.release(); }
-        })().catch(error => { if (active()) options.error(error); });
+        })().catch(error => { if (active()) options.error(error); }).finally(() => { if (!handles.length) settleShown(turn); });
     };
     const stopSelection = runtime.selection.subscribe(refresh), stopSession = session.subscribe(refresh);
     refresh();
@@ -208,62 +222,76 @@ export function createShapeHandles(options: ShapeHandleOptions) {
                     options.sampleToSurface(sample).y - worldToSurface(label.point, options.view().camera).y) <= (sample.source === 'touch' || sample.source === 'pen' ? 16 : 7);
             return connectorControlGesture(sample, modifiers, { ...common, control: hit.control, zoom: () => options.view().camera.z, editText: options.editText, clickEdits });
         },
+        // A double-click's arrowhead toggle is an edit asked for, and lands (`landEdit`). Its busy guard is gone: a second double-click
+        // lands after the first and toggles the head back, as asked, where it was swallowed.
         toggleHead(hit: ShapeHandleHit): boolean {
             if (!current() || !selected || hit.kind !== 'connector-end') return false;
-            if (headBusy || controlPending) return true;
-            return toggleConnectorHead({ runtime, id: selected, terminal: hit.terminal, current,
-                hold: () => { const release = options.hold(); headBusy = true; return () => { headBusy = false; release(); }; },
-                registerPending: options.registerPending, show: options.show, waitUntilIdle: options.waitUntilIdle,
+            if (controlPending) return true;
+            return toggleConnectorHead({ runtime, id: selected, terminal: hit.terminal, land: options.land, showing: current,
+                show: options.show, waitUntilIdle: options.waitUntilIdle,
                 waitUntilReady: options.waitUntilReady, armCommit: options.armCommit, finishCommit: options.finishCommit,
                 cancelCommit: options.cancelCommit, clear: options.clear, error: options.error, cooperate: options.cooperate });
         },
+        // Delete with the keyboard cursor on a selected line's vertex removes that vertex, and lands like any edit asked for. The
+        // vertex is found again in each attempt: the line it names may have changed while earlier edits landed.
         remove(hit: ShapeHandleHit): boolean {
             if (!current() || !selected || hit.kind !== 'polyline-vertex') return false;
             const node = doc.nodes.get(selected);
             if (!node || node.kind !== 'polyline') return false;
             if (node.points.length <= 2) { options.error(new Error('A line must retain at least two vertices')); return true; }
             if (controlPending) return true;
-            const id = node.id, request = new AbortController(), release = options.hold();
-            const revision = doc.rev, owner = session.owner, selection = runtime.selection.getSnapshot();
-            const active = () => !request.signal.aborted && current() && session.owner === owner && doc.rev === revision
-                && runtime.selection.getSnapshot() === selection;
-            controlPending = request; let unregister: (() => void) | undefined;
-            try { unregister = options.registerPending(() => request.abort()); }
-            catch (error) { controlPending = undefined; release(); throw error; }
-            void (async () => {
-                await options.waitUntilIdle(request.signal);
-                request.signal.throwIfAborted(); if (!active()) throw new DOMException('Polyline edit became stale', 'AbortError');
-                const preview = await preparePolylineControl({ runtime, id, action: { kind: 'delete', index: hit.index },
-                    current: active, signal: request.signal, cooperate: options.cooperate });
+            const id = node.id, sheet = runtime.selection.getSnapshot().sheet;
+            return options.land(async edit => {
+                const revision = doc.rev;
+                const active = () => edit.active() && doc.rev === revision;
+                const check = () => { edit.signal.throwIfAborted(); if (!active()) throw new DOMException('Polyline edit became stale', 'AbortError'); };
+                const target = () => {
+                    const line = doc.nodes.get(id);
+                    return line?.kind === 'polyline' && !isLocked(doc, line) && sheetOf(doc, id) === sheet
+                        && line.points.length > 2 && hit.index < line.points.length;
+                };
+                if (!target()) return;
                 try {
-                    request.signal.throwIfAborted(); if (!active()) throw new DOMException('Polyline edit became stale', 'AbortError');
-                    options.show(preview.ops); await options.waitUntilReady(request.signal);
-                    request.signal.throwIfAborted(); if (!active()) throw new DOMException('Polyline edit became stale', 'AbortError');
-                    options.armCommit();
-                    try { preview.commit(); options.finishCommit(); }
-                    catch (error) { options.cancelCommit(); throw error; }
-                } finally { preview.release(); }
-            })().catch(error => {
-                if (!request.signal.aborted && !isCancellation(error)) options.error(error);
-            }).finally(() => {
-                if (controlPending === request) controlPending = undefined;
-                try { options.clear(); } finally { try { unregister?.(); } finally { release(); } }
-            }).catch(options.error);
-            return true;
+                    await options.waitUntilIdle(edit.signal); check();
+                    if (!target()) return;
+                    const preview = await preparePolylineControl({ runtime, id, action: { kind: 'delete', index: hit.index },
+                        current: active, signal: edit.signal, cooperate: options.cooperate });
+                    try {
+                        check();
+                        const showing = current();
+                        if (showing) { options.show(preview.ops); await options.waitUntilReady(edit.signal); check(); options.armCommit(); }
+                        try { preview.commit(); edit.applied(); if (showing) options.finishCommit(); }
+                        catch (error) { if (showing) options.cancelCommit(); throw error; }
+                    } finally { preview.release(); }
+                } finally { options.clear(); }
+            });
         },
         write(frame: ScheduledFrame, moving: Vec2 | null = null) {
             if (!current() || !handles.length) { svg?.remove(); svg = undefined; group = undefined; rendered = null; renderedCount = 0; presented.clear(); return; }
             const camera = frame.view.camera;
             const complete = paint(camera, moving);
             presented.present(frame.timestamp, { camera: { ...camera }, handles, count: renderedCount });
-            if (!complete) options.invalidate();
+            if (!complete) options.invalidate(); else settleShown(generation);
+        },
+        /** Resolves once the handles are measured at `revision` or later and presented, or there are none; at once on abort, on
+         * dispose, or when the view is no longer current. */
+        ready(signal: AbortSignal, revision = -1): Promise<void> {
+            const done = () => disposed || signal.aborted || !current() || (shown && shownRevision >= revision);
+            if (done()) return Promise.resolve();
+            return new Promise<void>(resolve => {
+                const wake = () => {
+                    if (!done()) return;
+                    shownWaiters.delete(wake); signal.removeEventListener('abort', wake); resolve();
+                };
+                shownWaiters.add(wake); signal.addEventListener('abort', wake, { once: true });
+            });
         },
         writeLive(view: ViewState, moving: Vec2 | null = null) {
             if (!current() || !handles.length) return;
             if (!paint(view.camera, moving)) options.invalidate();
         },
-        hide() { generation++; controller?.abort(); controlPending?.abort(); clear(); },
-        dispose() { if (disposed) return; disposed = true; generation++; controller?.abort(); controlPending?.abort(); controlPending = undefined; stopSelection(); stopSession(); svg?.remove(); svg = undefined; group = undefined; handles = []; selected = null;
+        hide() { const turn = ++generation; controller?.abort(); controlPending?.abort(); clear(); settleShown(turn, doc.rev); },
+        dispose() { if (disposed) return; disposed = true; const turn = ++generation; settleShown(turn, doc.rev); for (const wake of [...shownWaiters]) wake(); controller?.abort(); controlPending?.abort(); controlPending = undefined; stopSelection(); stopSession(); svg?.remove(); svg = undefined; group = undefined; handles = []; selected = null;
             rendered = null; renderedCount = 0; presented.clear(); },
     };
 }

@@ -85,17 +85,21 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
     // Whether the box for the current selection and document is measured and on screen (or there is none to show). A press queued
     // behind a released edit waits for it (`ready`): replayed at once, it hit-tested a box not yet measured again and a quick
     // second grab of the resized picture's corner moved it instead.
-    let shown = true;
+    // `shownRevision` is the document revision that box was measured at: session notices reach `refresh` only on the next frame,
+    // so between an apply and that frame `shown` still describes the pre-drag box, and a press replayed on it turned a quick corner
+    // re-grab into a move (5 of 7). A landing waits for the revision it applied (`ready`).
+    let shown = true, shownRevision = doc.rev, measuring = doc.rev;
     const shownWaiters = new Set<() => void>();
-    const settleShown = (turn: number) => {
+    const wakeShown = () => { for (const wake of [...shownWaiters]) wake(); };
+    const settleShown = (turn: number, revision = measuring) => {
         if (turn !== generation || shown) return;
-        shown = true; for (const wake of [...shownWaiters]) wake(); shownWaiters.clear();
+        shown = true; shownRevision = revision; wakeShown();
     };
     const current = () => !disposed && options.current() && options.visible() && session.doc === doc;
     const clear = () => { box = null; svg?.remove(); svg = undefined; presented.clear(); options.invalidate(); };
     const refresh = () => {
         const turn = ++generation; controller?.abort(); controller = new AbortController(); const signal = controller.signal;
-        shown = false;
+        shown = false; measuring = doc.rev;
         clear(); if (!current()) { settleShown(turn); return; }
         const selection = runtime.selection.getSnapshot(), revision = doc.rev, owner = session.owner;
         const roots = selectedRoots(doc, selection.selected).filter(node => node.kind !== 'opaque' && !isLocked(doc, node) && !hasOpaqueDescendant(doc, node.id));
@@ -193,11 +197,16 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
             draw(box, frame.view, moving);
             if (moving !== 'hidden') settleShown(generation);
         }),
-        /** Resolves once the current selection's box is measured and presented, or there is none; at once on abort. */
-        ready(signal: AbortSignal): Promise<void> {
-            if (shown || disposed || signal.aborted) return Promise.resolve();
+        /** Resolves once the selection's box is measured at `revision` or later and presented, or there is none; at once on abort,
+         * on dispose, or when the view is no longer current (nothing it shows can be hit then). */
+        ready(signal: AbortSignal, revision = -1): Promise<void> {
+            const done = () => disposed || signal.aborted || !current() || (shown && shownRevision >= revision);
+            if (done()) return Promise.resolve();
             return new Promise<void>(resolve => {
-                const wake = () => { shownWaiters.delete(wake); signal.removeEventListener('abort', wake); resolve(); };
+                const wake = () => {
+                    if (!done()) return;
+                    shownWaiters.delete(wake); signal.removeEventListener('abort', wake); resolve();
+                };
                 shownWaiters.add(wake); signal.addEventListener('abort', wake, { once: true });
             });
         },
@@ -206,7 +215,7 @@ export function createSelectionHandles(options: SelectionHandleOptions) {
             if (!current() || !box) return;
             draw(box, view, moving);
         }),
-        hide() { const turn = ++generation; controller?.abort(); clear(); settleShown(turn); },
-        dispose() { if (disposed) return; disposed = true; const turn = ++generation; controller?.abort(); stopSelection(); stopSession(); svg?.remove(); svg = undefined; box = null; presented.clear(); settleShown(turn); },
+        hide() { const turn = ++generation; controller?.abort(); clear(); settleShown(turn, doc.rev); },
+        dispose() { if (disposed) return; disposed = true; const turn = ++generation; controller?.abort(); stopSelection(); stopSession(); svg?.remove(); svg = undefined; box = null; presented.clear(); settleShown(turn, doc.rev); wakeShown(); },
     };
 }

@@ -5,6 +5,7 @@ import { worldPose } from '../change/coordinates';
 import { addStickyNeighbour, type StickyDirection } from '../commands/stickyNeighbour';
 import type { Vec2 } from '../geom/path';
 import type { BoardRuntime } from '../host/runtime';
+import type { LandingEdit } from '../input/landing';
 import { PresentedHistory } from '../input/presentedHistory';
 import type { NodeId } from '../model/ids';
 import type { StickyNode } from '../model/nodes';
@@ -95,13 +96,21 @@ export function createStickyHandles(options: StickyHandleOptions) {
             }
             return null;
         },
-        async activate(direction: StickyDirection, reuse: boolean): Promise<NodeId | null> {
-            const node = selected(); if (!node || pending) return null;
+        /** Adds (or, with `reuse`, finds) the note beside the selected one and edits it. Under `landing` it is a released edit
+         * (`landEdit`): its note is the one named when asked, its failures go to the landing (which prepares it again on a moved
+         * revision), and the landing ends as the text edit starts. */
+        async activate(direction: StickyDirection, reuse: boolean, landing?: { readonly id: NodeId | undefined; readonly edit: LandingEdit }): Promise<NodeId | null> {
+            const named = landing ? (landing.id ? session.doc.nodes.get(landing.id) : undefined) : selected();
+            const node = named?.kind === 'sticky' && !isLocked(session.doc, named) && current() ? named : null;
+            if (!node || pending) return null;
             pending = new AbortController(); const request = pending, view = options.view();
+            const signal = landing ? AbortSignal.any([request.signal, landing.edit.signal]) : request.signal;
+            const live = landing ? () => current() && landing.edit.active() : current;
+            const edit = landing ? (id: NodeId) => { landing.edit.applied(); return options.edit(id); } : options.edit;
             try {
                 return await addStickyNeighbour({ runtime, id: node.id, direction, reuse, zoom: presented.at()?.z ?? view.camera.z,
-                    signal: request.signal, current, edit: options.edit, cooperate: options.cooperate });
-            } catch (error) { if (!request.signal.aborted && current()) options.error(error); return null; }
+                    signal, current: live, edit, cooperate: options.cooperate });
+            } catch (error) { if (landing) throw error; if (!request.signal.aborted && current()) options.error(error); return null; }
             finally { if (pending === request) pending = undefined; }
         },
         write(frame: ScheduledFrame, moving: Vec2 | null = null) {

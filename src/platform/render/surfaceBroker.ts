@@ -166,6 +166,7 @@ class SurfaceBroker {
                     this.notifyAvailable();
                 },
                 snapshot: () => this.snapshot(entry),
+                generation: () => entry.generation,
                 dispose: () => this.disposeEntry(entry),
             },
         };

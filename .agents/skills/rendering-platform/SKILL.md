@@ -111,7 +111,9 @@ draws differently because a GPU exists.
   create and upload resources only here, never in `drawGpu`/`encodeOffscreen`. Return `false` only when nothing the
   layer draws can differ from its last present; any other answer means changed. A layer the budget skipped counts
   as changed. Because an all-unchanged frame skips encode and submit (`presentUnchanged`), every change a layer
-  draws, its chrome included, must be counted or it is hidden.
+  draws, its chrome included, must be counted or it is hidden. `shouldYield()` is asked per item, so what it reads (the frame
+  token: `SurfaceLease.generation()`, never a broker `snapshot()`) allocates nothing: a snapshot per call was 1.6 of 6.7 s of
+  main thread while a canvas2d dense board rastered its tiles.
 - Compare what the layer draws (camera, viewport, picture key), **never the view epoch**: the epoch also moves when
   `moving` flips with the camera still. Keyed on it, the PDF answered changed over the same picture and the board
   showed 'Updating…' at rest for good.

@@ -37,9 +37,16 @@ export interface BoardPreview {
     armCommit(): void;
     finishCommit(): void;
     cancelCommit(): void;
-    /** Calls back, synchronously, once no commit is armed: at once if none is, else when it is presented or dropped, before
-     * its settling hold is released. Returns a cancel. */
-    afterCommit(callback: () => void): () => void;
+    /** Whether a committed overlay still stands, waiting for the base to present its commit. */
+    committing(): boolean;
+    /**
+     * Shows `ops` through the committed overlay that still stands, on top of what it committed, so the next `armCommit` commits
+     * them in turn. False when it cannot (nothing committed, the document moved since, a commit still armed): the caller then
+     * waits for the overlay to go (`waitUntilIdle`) and shows them afresh.
+     */
+    advance(ops: readonly Op[]): boolean;
+    /** Lets go an advance its caller did not arm: the overlay goes back to what it committed. A no-op once armed. */
+    withdraw(): void;
     presented(revision: number, token: import('../../platform/render/types').RenderToken, frame?: PaintSource): void;
     showTextPaint(node: Node, paint: TextPaint, faces: FaceTable, localToWorld: Affine): void;
     clear(): void;
@@ -113,8 +120,10 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
     let requestedIds: ReadonlySet<string> | null = null, requestedGeneration = -1, handedOffGeneration = -1;
     const overlayNodes = new Set<string>();
     let commitRevision: number | null = null, commitRelease: (() => void) | null = null;
-    const committed = new Set<() => void>();
-    const runCommitted = () => { for (const callback of [...committed]) { committed.delete(callback); try { callback(); } catch (error) { report(error); } } };
+    // A committed overlay advanced by later edits (`advance`): the root ids it has committed so far, the commit an armed advance
+    // replaced (restored if its commit throws), whether it shows an advance not yet armed, and the newest base presentation.
+    let committedIds: Set<NodeId> | null = null, previousCommit: number | null = null, advancing = false, basePresented = -1;
+    let requestKeys: ReadonlySet<NodeId> = new Set();
     const frameIds = new WeakMap<PaintSource, ReadonlySet<string>>(), frameGenerations = new WeakMap<PaintSource, number>();
     const waiters = new Set<{ generation: number; resolve(): void; reject(error: unknown): void; signal: AbortSignal; abort(): void }>();
     const idleWaiters = new Set<{ resolve(): void; reject(error: unknown): void; signal: AbortSignal; abort(): void }>();
@@ -136,7 +145,8 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
     type StartArgs = Parameters<typeof start>;
     let deferred: StartArgs | null = null, driving = false, resuming = false;
     let inFlight = false, inFlightSeq = -1, queued: StartArgs | null = null;
-    let afterCommit: StartArgs | null = null;
+    // The one request made while a commit's overlay stands: started once that commit is presented (`presented`).
+    let parkedRequest: StartArgs | null = null;
     type Shift = { x: number; y: number };
     interface TranslationMeta { baked: Shift; offset: Shift }
     let translation: { ids: ReadonlySet<NodeId>; meta: TranslationMeta; ops: readonly Op[] } | null = null;
@@ -169,20 +179,36 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         } catch (error) { deferred = null; settle(error ?? interrupted()); clear(); report(error); } finally { driving = false; }
     };
     const clearNow = () => {
-        deferred = null; queued = null; afterCommit = null; inFlight = false; inFlightSeq = -1; translation = null; metaBySeq.clear();
+        deferred = null; queued = null; parkedRequest = null; inFlight = false; inFlightSeq = -1; translation = null; metaBySeq.clear();
         generation++; if (!resuming) settle(interrupted()); controller?.abort(); controller = null; controllerHandedOff = false; pendingRelease?.(); pendingRelease = null;
         const releaseCommit = commitRelease; commitRelease = null; commitRevision = null;
+        committedIds = null; previousCommit = null; advancing = false;
         const oldFrames = frames; frames = null; pair = null; requestedIds = null;
         try { oldFrames?.dispose(); } catch (error) { report(error); }
         for (const lease of [...held]) release(lease);
         const oldPin = pin; pin = null; document = null;
         try { oldPin?.release(); } catch (error) { report(error); }
-        try { engine.setPreviewLayers(null); } finally { try { runCommitted(); } finally { try { releaseCommit?.(); } finally { settleIdle(); } } }
+        try { engine.setPreviewLayers(null); } finally { try { releaseCommit?.(); } finally { settleIdle(); } }
     };
+    // A committed overlay stands until the base presents its revision (`presented`), whatever the document did since: once the
+    // commit's hold ended at the apply, a Delete, ⌘Z or tool key moved the revision while the base still showed the old one, and
+    // cleared then, the picture popped back to its old size for as long as the base lagged (seconds on canvas2d). Only a view that
+    // is no longer current or shown lets it go here: a hidden pane must not keep it or its pin.
+    // Only the advance's own caller lets it go (`withdraw`): any other clear while it is prepared (the gesture it followed
+    // finishing, a press) leaves it, as it leaves a committed overlay. Taken as a withdrawal, the end of a resize released 50 ms
+    // before a Shift+→ superseded that nudge's overlay, and the nudge was lost (1 run in 2, WebGL2).
     const clear = () => {
-        if (commitRevision !== null && options.current() && engine.getView().visible && runtime.session.doc.rev <= commitRevision) return;
+        if (commitRevision !== null && options.current() && engine.getView().visible) return;
         clearNow();
     };
+    const livePaper = () => { const host = runtime.session.doc.host; return host.kind === 'notebook' ? host.paper : undefined; };
+    function showCommitted(): void {
+        const ids = committedIds;
+        if (!ids || commitRevision === null || basePresented >= commitRevision) { clearNow(); return; }
+        const changes = new Map<NodeId, Node>();
+        for (const id of ids) { const node = runtime.session.doc.nodes.get(id); if (!node) { clearNow(); return; } changes.set(id, copyNode(node)); }
+        try { start(changes, undefined, livePaper(), null, true); } catch (error) { clearNow(); report(error); }
+    }
     const unbind = engine.bindPreviewClear(clear);
     const assemblerFrameOf = (shown: PaintSource | null): PaintSource | null => {
         const own = frames?.readFrame() ?? null;
@@ -194,7 +220,7 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         if (!ready || frameGenerations.get(ready) !== inFlightSeq) return;
         inFlight = false;
         const next = queued; queued = null;
-        if (!next || commitRevision !== null) return;
+        if (!next || (commitRevision !== null && !next[4])) return;
         // The drained request supersedes nothing: the overlay in flight was already presented. Its start must not
         // reject the waiters of the request that queued it (a shape commit waits on exactly that overlay); measured:
         // the commit was rejected as "Board preview was superseded" and the tool fell back to Select, with no shape.
@@ -242,11 +268,13 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         });
         return { frames: assembler, pair: layers };
     };
+    // `advanced`: drawn on the committed overlay's own pin, which every revision since it changed only in the nodes the overlay
+    // draws (`advance`), so it needs no scene at the live revision and is never parked behind the commit.
     const start = (changes: Map<NodeId, Node>, textOverlay?: Readonly<{ node: NodeId; paint: TextPaint; faces: FaceTable; localToWorld: Affine }>,
-        paper?: Readonly<import('../../utils/paper').NotebookPaper>, meta: TranslationMeta | null = null) => {
+        paper?: Readonly<import('../../utils/paper').NotebookPaper>, meta: TranslationMeta | null = null, advanced = false) => {
         if (disposed) throw new Error('Preview is disposed');
         if (!changes.size) { clear(); return; }
-        if (commitRevision !== null) { afterCommit = [changes, textOverlay, paper, meta]; return; }
+        if (commitRevision !== null && !advanced) { parkedRequest = [changes, textOverlay, paper, meta]; return; }
         if (!options.current() || !engine.getView().visible) throw new Error('Preview view is not current and visible');
         const live = runtime.session.doc, scene = runtime.scene;
         for (const node of changes.values()) {
@@ -254,11 +282,15 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
             if (existing && existing.kind !== node.kind) throw new Error('Preview cannot replace a node kind');
         }
         if (!scene) throw new Error('Preview scene is not available');
-        if (!scene.ready || scene.revision !== live.rev) { deferred = [changes, textOverlay, paper, meta]; void driveScene(); return; }
+        if (!advanced && (!scene.ready || scene.revision !== live.rev)) { deferred = [changes, textOverlay, paper, meta]; void driveScene(); return; }
         deferred = null;
-        if (inFlight) { queued = [changes, textOverlay, paper, meta]; return; }
-        if (pin && pin.revision !== live.rev) clear();
-        if (!pin) { pin = scene.pin(); document = pin.readDocument(); }
+        if (inFlight) { queued = [changes, textOverlay, paper, meta, advanced]; return; }
+        if (advanced) { if (!pin) throw new Error('Preview has no committed overlay to advance'); }
+        else {
+            if (pin && pin.revision !== live.rev) clear();
+            if (!pin) { pin = scene.pin(); document = pin.readDocument(); }
+        }
+        requestKeys = new Set(changes.keys());
         const pinned = pin, base = document!, binding = runtime.paintBinding;
         const view = engine.getView(), selection = runtime.selection.getSnapshot();
         const sheet = view.sheetId ?? selection.sheet;
@@ -276,7 +308,7 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
         pendingRelease = releaseLeases;
         const valid = () => {
             if (disposed || !options.current() || pin !== pinned
-                || (live.rev !== pinned.revision && live.rev !== commitRevision)
+                || (live.rev !== pinned.revision && (commitRevision === null || live.rev < commitRevision))
                 || !engine.getView().visible || (engine.getView().sheetId ?? runtime.selection.getSnapshot().sheet) !== sheet
                 || engine.getView().theme !== view.theme) throw new DOMException('Preview superseded', 'AbortError');
         };
@@ -500,7 +532,7 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
             } catch (error) { clear(); report(error); }
         },
         waitUntilReady(signal) {
-            if (commitRevision !== null && !disposed && !signal.aborted) return preview.waitUntilIdle(signal).then(() => preview.waitUntilReady(signal));
+            if (commitRevision !== null && !advancing && !disposed && !signal.aborted) return preview.waitUntilIdle(signal).then(() => preview.waitUntilReady(signal));
             if (disposed || signal.aborted || ((!pin || !controller) && !deferred && !queued)) return Promise.reject(interrupted());
             if (handedOffGeneration === generation && frames && !queued) return Promise.resolve();
             return new Promise<void>((resolve, reject) => {
@@ -521,28 +553,70 @@ export function createBoardPreview(options: BoardPreviewOptions): BoardPreview {
             });
         },
         armCommit() {
-            if (disposed || commitRevision !== null || !pin || !options.current()) throw new Error('Preview cannot be committed');
+            if (disposed || !pin || !options.current()) throw new Error('Preview cannot be committed');
+            const advanced = commitRevision !== null;
+            if (advanced && (!advancing || commitRelease !== null || runtime.session.doc.rev !== commitRevision)) throw new Error('Preview cannot be committed');
             commitRelease = runtime.session.beginGesture('settling');
+            previousCommit = advanced ? commitRevision : null; advancing = false;
             commitRevision = runtime.session.doc.rev + 1;
+            committedIds = new Set([...(advanced && committedIds ? committedIds : []), ...requestKeys]);
         },
-        finishCommit() { if (commitRevision !== null && runtime.session.doc.rev !== commitRevision) clearNow(); },
+        // Input lands at the apply, pixels at the presentation: the hold ends here once the change is applied, and the overlay, its
+        // pin and its frames stay until `presented` sees a base frame at or past the commit. Held to the presentation, on a 4,000-stroke
+        // canvas2d board it held every key, the menus' Undo and Delete, and a queued click 4.7-5.6 s after the change was applied.
+        finishCommit() {
+            if (commitRevision === null) return;
+            if (runtime.session.doc.rev !== commitRevision) { clearNow(); return; }
+            const release = commitRelease; commitRelease = null; release?.();
+        },
         cancelCommit() {
             if (commitRevision !== null && runtime.session.doc.rev === commitRevision) return;
+            if (previousCommit !== null && runtime.session.doc.rev === previousCommit) {
+                // An advance whose commit threw: the overlay goes back to the commit it advanced, which still stands.
+                const release = commitRelease; commitRelease = null; commitRevision = previousCommit; previousCommit = null;
+                try { release?.(); } finally { showCommitted(); }
+                return;
+            }
             clearNow();
         },
-        afterCommit(callback) {
-            if (disposed || commitRevision === null) { callback(); return () => {}; }
-            const once = () => { callback(); };
-            committed.add(once); return () => { committed.delete(once); };
+        committing: () => commitRevision !== null,
+        withdraw() {
+            if (!advancing) return;
+            advancing = false;
+            if (commitRevision !== null && options.current() && engine.getView().visible) showCommitted(); else clearNow();
+        },
+        // A key held on a 4,000-stroke canvas2d board: the base takes 4-5 s to present each revision, and each nudge waited for the one
+        // before it to be presented (20 nudges: 81-103 s to land, unsaved throughout). Committed without its overlay instead, the
+        // handles ran up to 4 s ahead of the picture. Advanced, the overlay draws each nudge as it lands (on its own pin: every
+        // revision since changed only nodes it draws, so the base omits them until it presents the last commit or later).
+        advance(ops) {
+            if (disposed || commitRevision === null || advancing || commitRelease !== null || !pin || !committedIds || parkedRequest
+                || !options.current() || !engine.getView().visible) return false;
+            const live = runtime.session.doc;
+            if (live.rev !== commitRevision) return false;
+            try {
+                const projected = operationNodes(live, ops), changes = projected.changes;
+                if (!changes.size) return false;
+                for (const id of committedIds) {
+                    if (changes.has(id)) continue;
+                    const node = live.nodes.get(id); if (!node) return false;
+                    changes.set(id, copyNode(node));
+                }
+                translation = null; advancing = true;
+                start(changes, undefined, projected.paper ?? livePaper(), null, true);
+                return true;
+            } catch (error) { preview.withdraw(); report(error); return false; }
         },
         presented(revision, token, frame) {
-            if (commitRevision === null || revision < commitRevision || !frame || frame.sceneRevision !== revision || !pin) return;
+            if (frame && frame.sceneRevision === revision && revision > basePresented) basePresented = revision;
+            // An advance not yet armed shows changes the base cannot have; its arm or its release decides what stands.
+            if (commitRevision === null || advancing || revision < commitRevision || !frame || frame.sceneRevision !== revision || !pin) return;
             const expected = pin.token, actual = frame.token;
             if (token.vaultEpoch !== expected.vaultEpoch || token.documentId !== expected.documentId
                 || token.bytesGeneration !== expected.bytesGeneration || token.session !== expected.session
                 || actual.vaultEpoch !== expected.vaultEpoch || actual.documentId !== expected.documentId
                 || actual.bytesGeneration !== expected.bytesGeneration || actual.session !== expected.session) return;
-            const held = afterCommit;
+            const held = parkedRequest;
             clearNow();
             if (held && !disposed) {
                 try { start(...held); } catch (error) { clear(); report(error); }

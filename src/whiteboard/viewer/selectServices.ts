@@ -54,6 +54,7 @@ import { createBoardSelectionNavigation } from './selectionNavigation';
 import type { BoardPreview } from './preview';
 import { isCancellation } from '../../platform/workers/envelope';
 import { yieldToHost } from '../../platform/yieldToHost';
+import { LAND_ATTEMPTS, type LandingEdit } from '../input/landing';
 
 export interface BoardSelectServicesOptions {
     readonly runtime: BoardRuntime;
@@ -67,7 +68,7 @@ export interface BoardSelectServicesOptions {
     readonly sampleToSurface: (sample: RealSample) => Vec2;
     readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit' | 'hitTarget' | 'hitLocked'>;
     readonly region: Pick<ReturnType<typeof createBoardRegionQuery>, 'region'>;
-    readonly preview: Pick<BoardPreview, 'showOps' | 'waitUntilReady' | 'waitUntilIdle' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'afterCommit' | 'clear'>;
+    readonly preview: Pick<BoardPreview, 'showOps' | 'waitUntilReady' | 'waitUntilIdle' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'committing' | 'advance' | 'withdraw' | 'clear'>;
     readonly overlay: HTMLElement;
     readonly token: RenderToken;
     current(token: RenderToken): boolean;
@@ -97,6 +98,8 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     let scribbleTail: SVGPolylineElement | null = null, scribblePoints: string[] = [];
     let guides: readonly BoardSnapGuide[] = [];
     let nudgeTail: Promise<void> = Promise.resolve();
+    // Aborted on dispose: what waits for this view's handles (`landed`) lets go with it.
+    const lifetime = new AbortController();
     const current = () => !disposed && options.current(token);
     const mutable = () => current() && options.canMutateView() && !session.isReadOnly;
     // A refused document command is consumed, not declined: a declined key falls through to the host's global route, which can promote a document change.
@@ -133,25 +136,57 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
             }
         };
     };
-    const keyEdits = new Set<(undo: boolean) => boolean | void>();
-    // Released edits still landing (a move, resize or turn let go, `AsyncTransformGesture`; an arrow or line handle drag). With a
-    // key's edit they own the preview until they land, and a press made meanwhile is queued behind them (`editLanding`, read by
-    // `attach.ts`'s pointer router).
-    const landingEdits = new Set<object>();
-    // The mark outlives the edit until its commit is presented: a press in between found the selection box not yet measured
-    // again (a corner grab moved the picture), and a right-click's menu found the commit's hold and offered Invert disabled.
-    // It goes no later than that hold, so a press queued behind it is replayed once, never asked to wait again.
-    const markLanding = () => {
-        const mark = {}; landingEdits.add(mark);
-        let done = false;
-        return () => { if (done) return; done = true; options.preview.afterCommit(() => { landingEdits.delete(mark); }); };
+    // The settling entries of released edits (`landEdit`): the view's end does not cancel them (a tab switch unmounts the board;
+    // they land on the session).
+    const releasedCancels = new Set<(undo: boolean) => boolean | void>();
+    // Released work still landing: a move, resize or turn let go (`AsyncTransformGesture`), an arrow or line handle drag, a creation
+    // (`landingEdits`), and every released document edit (`releasedEdits`). A press made meanwhile is queued behind them
+    // (`editLanding`, read by `attach.ts`'s pointer router) and replayed on the landed board.
+    const landingEdits = new Set<object>(), releasedEdits = new Set<object>(), toolMarks = new Set<object>();
+    // The highest revision a landing ended at: a replayed press waits for the handles measured at it (`selectionShown`).
+    let landedRevision = -1;
+    const landingListeners = new Set<() => void>();
+    const landingChanged = () => { for (const listener of [...landingListeners]) { try { listener(); } catch (error) { report(error); } } };
+    // A mark lasts until its change is applied AND the selection's handles are shown at that revision (notices arrive on the next
+    // frame): a press in between found the old box (a quick corner re-grab moved the picture instead). It no longer waits for the
+    // commit to be presented: on a 4,000-stroke board that held a queued click 0.3-17 s after the change was already applied.
+    const endLanding = (mark: object, revision: number) => {
+        landedRevision = Math.max(landedRevision, revision);
+        void handlesShown(lifetime.signal, revision).then(() => {
+            const ended = landingEdits.delete(mark) || releasedEdits.delete(mark);
+            toolMarks.delete(mark);
+            if (ended) landingChanged();
+        });
     };
-    const editLanding = () => keyEdits.size > 0 || landingEdits.size > 0;
+    // The selection's box and, for one line or arrow, its point and end handles: what a replayed press or key hit-tests.
+    const handlesShown = (signal: AbortSignal, revision: number): Promise<void> =>
+        Promise.all([selectionHandles.ready(signal, revision), shapeHandles.ready(signal, revision)]).then(() => {});
+    const markLanding = (markOptions?: { readonly completesTool?: boolean }) => {
+        const mark = {}; landingEdits.add(mark);
+        if (markOptions?.completesTool) toolMarks.add(mark);
+        landingChanged();
+        let done = false;
+        return () => { if (done) return; done = true; endLanding(mark, session.doc.rev); };
+    };
+    const editLanding = () => landingEdits.size > 0 || releasedEdits.size > 0;
+    /** A creation still landing that will hand the tool back (`completesTool`): a press queued behind it is resolved with the tool as
+     * it is once it has landed (Select, or the same tool under the tool lock). */
+    const toolLanding = () => toolMarks.size > 0;
+    const releasedEditsInFlight = () => releasedEdits.size > 0;
+    /** Resolves once nothing lands (`editLanding` is false); woken by the marks' own changes, never polled. */
+    const whenLanded = (signal: AbortSignal): Promise<void> => !editLanding() || signal.aborted ? Promise.resolve() : new Promise<void>(resolve => {
+        const check = () => {
+            if (editLanding() && !signal.aborted) return;
+            landingListeners.delete(check); signal.removeEventListener('abort', check); resolve();
+        };
+        landingListeners.add(check); signal.addEventListener('abort', check, { once: true });
+    });
+    const onLandingChanged = (listener: () => void) => { landingListeners.add(listener); return () => { landingListeners.delete(listener); }; };
     const transformLanding = { settle: () => session.beginGesture('settling'), registerSettling, landing: markLanding, revision: () => session.doc.rev };
     const settled = (): Promise<void> => settling.size
         ? new Promise(wake => { settledWaiters.add({ work: new Set(settling.keys()), wake }); }) : Promise.resolve();
     const cancelSettling = (undo: boolean): boolean => {
-        const work = [...settling].filter(([cancel, undoable]) => undo ? undoable : !keyEdits.has(cancel));
+        const work = [...settling].filter(([cancel, undoable]) => undo ? undoable : !releasedCancels.has(cancel));
         const chosen = undo ? work.slice(-1) : work;
         let taken = false;
         for (const [cancel] of chosen) { try { if (cancel(undo) !== false) taken = true; } catch (error) { taken = true; report(error); } }
@@ -186,7 +221,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const shapeHandles = createShapeHandles({ runtime, overlay: options.overlay, view: options.camera, current: mutable, visible: mutable,
         hint: connectorHints.setTarget, binding: connectorHints.setBinding, editText: options.editSticky,
         sampleToSurface: physicalSurface, alwaysSnap: options.alwaysSnap ?? (() => false), guides: setGuides,
-        invalidate: requestFrame, hold: () => session.beginGesture(), registerPending, ...transformLanding,
+        invalidate: requestFrame, hold: () => session.beginGesture(), registerPending, ...transformLanding, land: run => landEdit(run),
         show: ops => showTransform(ops), waitUntilReady: options.preview.waitUntilReady, waitUntilIdle: options.preview.waitUntilIdle,
         armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
         clear: () => clearTransform(), resolveAttachment: (point, signal, request) => attachments.resolve(point, signal, request), error: report });
@@ -275,46 +310,79 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         },
         onError: report,
     };
-    const previewIdle = async (signal: AbortSignal): Promise<void> => {
-        if (!current()) return;
-        try { await options.preview.waitUntilIdle(signal); } catch (error) { signal.throwIfAborted(); if (current()) throw error; }
-    };
-    const presentAndCommit = async (ops: readonly Op[], signal: AbortSignal, active: () => boolean, commit: () => void) => {
-        if (!ops.length || !current()) { signal.throwIfAborted(); if (!active()) throw new DOMException('Keyboard transform became stale', 'AbortError'); commit(); return; }
-        showTransform(ops);
+    // A key's edit while an earlier commit's overlay still stands is drawn by that overlay (`advance`), so the picture and the
+    // handles move together as it lands; only when the overlay cannot take it (the document moved since) does it wait for the
+    // overlay to go. See `BoardPreview.advance` for the measurements.
+    const presentAndCommit = async (ops: readonly Op[], edit: LandingEdit, active: () => boolean, commit: () => void) => {
+        const signal = edit.signal;
+        const stale = () => { signal.throwIfAborted(); if (!active()) throw new DOMException('Keyboard transform became stale', 'AbortError'); };
+        if (!ops.length || !current()) { stale(); commit(); edit.applied(); return; }
+        const advanced = options.preview.committing() && options.preview.advance(ops);
+        if (advanced) {
+            transformPreview = true; transformOffset = translationOf(ops); followMove(); requestFrame();
+        } else {
+            if (options.preview.committing()) {
+                try { await options.preview.waitUntilIdle(signal); } catch (error) { signal.throwIfAborted(); if (current()) throw error; }
+                stale();
+                if (!current()) { commit(); edit.applied(); return; }
+            }
+            showTransform(ops);
+        }
         try {
             try { await options.preview.waitUntilReady(signal); }
             catch (error) { signal.throwIfAborted(); if (current()) throw error; }
-            signal.throwIfAborted(); if (!active()) throw new DOMException('Keyboard transform became stale', 'AbortError');
-            if (!current()) { commit(); return; }
+            stale();
+            if (!current()) { commit(); edit.applied(); return; }
             options.preview.armCommit();
-            try { commit(); options.preview.finishCommit(); }
+            try { commit(); edit.applied(); options.preview.finishCommit(); }
             catch (error) { options.preview.cancelCommit(); throw error; }
-        } finally { clearTransform(); }
+        } finally { if (advanced) options.preview.withdraw(); clearTransform(); }
     };
-    const KEY_EDIT_ATTEMPTS = 32;
-    const keyEdit = (run: (controller: AbortController, active: () => boolean) => Promise<void>): void => {
-        const controller = new AbortController(), cancel = () => controller.abort(), unregister = registerSettling(cancel, true);
-        keyEdits.add(cancel);
-        const writable = () => !session.isReadOnly && session.doc === doc;
+    /**
+     * The one route for a released document edit a person asked for (a key's nudge, turn or delete, a double-click's arrowhead or
+     * frame fit, a menu's align, a sticky's neighbour, a vertex delete): it lands, whatever is pressed meanwhile.
+     * - Registered as undoable settling work (⌘Z while it lands cancels only it), never as pending work, and tracked (`trackEdit`):
+     *   neither a press, Escape, a tool key nor the view's end cancels it. Kept pending, a click 0-10 ms after an arrowhead
+     *   double-click or a Delete lost it (4 of 4, 3 of 3 on a 4,000-stroke board).
+     * - Runs FIFO behind the edits asked for before it, under a `settling` hold: keys pressed meanwhile queue behind it (a second
+     *   Delete waits instead of cancelling) and presses are queued until it has landed (`editLanding`).
+     * - Each attempt pins `doc.rev`; a cancellation after the revision moved (a tool chosen on the bar writes `ui.tool`) prepares
+     *   it again, up to `LAND_ATTEMPTS`, unless it already applied. It is dropped only when its targets are gone or locked (the
+     *   run's own check) or its document ended.
+     * - `applied()` ends the hold and the settling entry at once; the landing mark goes once the handles are shown at that revision.
+     */
+    const landEdit = (run: (edit: LandingEdit) => Promise<void>): boolean => {
+        if (!mutable()) return false;
+        const controller = new AbortController(), owner = session.owner, cancel = () => { controller.abort(); };
+        const unregister = registerSettling(cancel, true);
+        releasedCancels.add(cancel);
+        const mark = {}; releasedEdits.add(mark); landingChanged();
+        const active = () => !controller.signal.aborted && !session.isReadOnly && session.doc === doc && session.owner === owner
+            && options.canMutateView();
+        let applied = false, appliedRevision = -1, release: (() => void) | null = null, registered = true;
+        const letGo = () => {
+            const held = release; release = null;
+            try { held?.(); } finally { if (registered) { registered = false; releasedCancels.delete(cancel); unregister(); } }
+        };
+        const edit: LandingEdit = { signal: controller.signal, active,
+            applied() { if (applied) return; applied = true; appliedRevision = doc.rev; letGo(); } };
         const work = nudgeTail.catch(() => {}).then(async () => {
-            if (controller.signal.aborted || !writable()) return;
-            const revision = session.contentRevision, release = session.beginGesture();
-            const active = () => !controller.signal.aborted && writable() && session.contentRevision === revision;
+            if (!active()) return;
+            // A session that ended meanwhile refuses the hold: nothing is left to land on.
+            try { release = session.beginGesture('settling'); } catch { return; }
             try {
                 for (let attempt = 1; ; attempt++) {
                     const prepared = doc.rev;
-                    try { await run(controller, active); break; }
+                    try { await run(edit); break; }
                     catch (error) {
-                        if (!isCancellation(error) || !active() || doc.rev === prepared || attempt >= KEY_EDIT_ATTEMPTS) throw error;
+                        if (applied || !isCancellation(error) || !active() || doc.rev === prepared || attempt >= LAND_ATTEMPTS) throw error;
                     }
                 }
-            }
-            catch (error) { if (active()) report(error); }
-            finally { release(); }
-        }).finally(() => { keyEdits.delete(cancel); unregister(); });
+            } catch (error) { if (!isCancellation(error) && active()) report(error); }
+        }).catch(report).finally(() => { letGo(); endLanding(mark, applied ? appliedRevision : doc.rev); });
         nudgeTail = work;
         session.trackEdit(work);
+        return true;
     };
     const nudge = (key: string, coarse: boolean): boolean => {
         const direction: Record<string, Vec2> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -323,10 +391,10 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         if (!mutable() || !delta || !selection.selected.length) return false;
         const ids = [...selection.selected];
         const scale = doc.view.grid ? (coarse ? 50 : BOARD_GRID_STEP) : (coarse ? 10 : 1);
-        keyEdit(async (controller, active) => {
+        landEdit(async edit => {
+            const controller = edit, revision = doc.rev, active = () => edit.active() && doc.rev === revision;
             let plan: Awaited<ReturnType<typeof createBoardTranslationPlan>> | undefined;
             try {
-                await previewIdle(controller.signal);
                 if (!active()) throw new DOMException('Keyboard nudge became stale', 'AbortError');
                 plan = await createBoardTranslationPlan({ runtime, ids, down: { x: 0, y: 0 }, zoom: () => options.camera().camera.z,
                     alwaysSnap: () => false, current: active, signal: controller.signal, snap: false });
@@ -337,7 +405,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                     try {
                         if (active()) {
                             const movement = notebook?.ops ?? preview.ops, ops = drop ? [...movement, ...drop.ops] : movement;
-                            await presentAndCommit(ops, controller.signal, active, () => {
+                            await presentAndCommit(ops, edit, active, () => {
                                 if (!drop && !notebook) { plan!.commit(preview); return; }
                                 const applied = session.apply({ origin: 'tool', label: 'Move selection', ops }); applied.release();
                                 plan!.cancel();
@@ -360,13 +428,13 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         if (!mutable()) return viewRefused();
         if (!selection.selected.length) return false;
         const ids = [...selection.selected];
-        keyEdit(async (controller, active) => {
+        landEdit(async edit => {
+            const controller = edit, revision = doc.rev, active = () => edit.active() && doc.rev === revision;
             {
-                await previewIdle(controller.signal);
                 if (!active()) throw new DOMException('Keyboard transform became stale', 'AbortError');
                 if (stretch) {
                     await stretchBoardLeaves({ runtime, ids, axis: stretch, current: active, signal: controller.signal, heldGestures: 1 });
-                    return;
+                    edit.applied(); return;
                 }
                 if (factor !== null) {
                     const plan = await createBoardLeafResizePlan({ runtime, ids, down: { x: 0, y: 0 }, handle: { x: 1, y: 1 },
@@ -378,7 +446,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                             { shift: true, alt: true }, controller.signal);
                         const notebook = result.ops.length ? await prepareNotebookTransform({ runtime, ids, preview: result, signal: controller.signal, current: active }) : null;
                         try {
-                            if (active()) await presentAndCommit(notebook?.ops ?? result.ops, controller.signal, active, () => {
+                            if (active()) await presentAndCommit(notebook?.ops ?? result.ops, edit, active, () => {
                                 if (!notebook) { plan.commit(result); return; }
                                 const applied = session.apply({ origin: 'tool', label: 'Resize selection', ops: notebook.ops }); applied.release();
                                 plan.cancel();
@@ -404,7 +472,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                         centre = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
                     } finally { scope.release(); }
                     if (!active()) return;
-                    await flipBoardLeaves({ runtime, ids, centre, axis: flip, current: active, signal: controller.signal, heldGestures: 1 }); return;
+                    await flipBoardLeaves({ runtime, ids, centre, axis: flip, current: active, signal: controller.signal, heldGestures: 1 }); edit.applied(); return;
                 }
                 const movable = (await selectedRootsAsync(doc, ids, { signal: controller.signal, current: active })).filter(node => !node.locked).map(node => node.id);
                 if (!movable.length) return;
@@ -419,7 +487,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                     const preview = await plan.previewAngle(angle, controller.signal);
                     const notebook = preview.ops.length ? await prepareNotebookTransform({ runtime, ids, preview, signal: controller.signal, current: active }) : null;
                     try {
-                        if (active()) await presentAndCommit(notebook?.ops ?? preview.ops, controller.signal, active, () => {
+                        if (active()) await presentAndCommit(notebook?.ops ?? preview.ops, edit, active, () => {
                             if (!notebook) { plan.commit(preview); return; }
                             const applied = session.apply({ origin: 'tool', label: 'Rotate selection', ops: notebook.ops }); applied.release();
                             plan.cancel();
@@ -735,6 +803,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
             return leafResizeHandleGesture(sample, modifiers, { runtime, ids, handle: hit.handle, current: mutable }, host,
                 { zoom: () => options.camera().camera.z, alwaysSnap: options.alwaysSnap ?? (() => false) });
         }
+        // Before its release the `+` press is input (a 4 px move cancels it); once released, the neighbour is an edit asked for, and lands.
         const release = session.beginGesture(), pointerIds = new Set([sample.pointerId]), down = surface;
         let ended = false, cancelled = false, cleaned = false, unregister: (() => void) | undefined;
         const cleanup = () => { if (cleaned) return; cleaned = true; unregister?.(); unregister = undefined; release(); };
@@ -747,7 +816,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
             finish(reason) {
                 if (ended || cancelled) return; ended = true;
                 if (reason !== 'up' || !mutable()) { cancel(); return; }
-                void stickyHandles.activate(direction, sample.source === 'keyboard').finally(cleanup);
+                try { landSticky(direction, sample.source === 'keyboard'); } finally { cleanup(); }
             },
             cancel,
         };
@@ -767,24 +836,24 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         });
         return true;
     };
+    // The note it extends is the one selected when asked; the new note's text edit starts outside the hold and the landing mark.
+    const landSticky = (direction: StickyDirection, reuse: boolean): boolean => {
+        const selection = runtime.selection.getSnapshot();
+        const id = selection.selected.length === 1 ? selection.selected[0] : undefined;
+        return landEdit(edit => stickyHandles.activate(direction, reuse, { id, edit }).then(() => {}));
+    };
     const stickyNeighbour = (direction: StickyDirection): boolean => {
         if (!mutable()) return false;
         const selection = runtime.selection.getSnapshot();
         const node = selection.selected.length === 1 ? doc.nodes.get(selection.selected[0]) : undefined;
         if (!node || node.kind !== 'sticky' || isLocked(doc, node)) return false;
-        const release = session.beginGesture();
-        let unregister: (() => void) | undefined;
-        try { unregister = registerPending(() => stickyHandles.hide()); }
-        catch (error) { release(); throw error; }
-        void stickyHandles.activate(direction, true).finally(() => { try { unregister?.(); } finally { release(); } });
-        return true;
+        return landSticky(direction, true);
     };
     const doubleClickHandle = (surface: Vec2, world: Vec2, time?: number): boolean => {
         if (!mutable()) return false;
         const hit = shapeHandles.hit(surface, false, time);
         if (hit && shapeHandles.toggleHead(hit)) return true;
-        if (fitFrameAtBorder({ runtime, point: world, bandWorld: FRAME_BORDER_CSS / options.camera().camera.z, current: mutable,
-            registerPending, error: report })) return true;
+        if (fitFrameAtBorder({ runtime, point: world, bandWorld: FRAME_BORDER_CSS / options.camera().camera.z, land: landEdit })) return true;
         if (!selectionHandles.contains(world, time)) return false;
         return enterGroupAtPoint({ runtime, point: world, current: mutable, hold: () => session.beginGesture(), registerPending,
             hit: (point, signal) => options.point.hit(point, 'mouse', signal), error: report });
@@ -812,10 +881,10 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const keyboardContextMenu = (surface: Vec2, world: Vec2) => keyboardContext?.request(surface, world) ?? false;
     const lockedAt = (world: Vec2, signal: AbortSignal) => options.point.hitLocked(world, 'mouse', signal);
     const selectionCommands = createSelectionCommandDriver({ runtime, zoom: () => options.camera().camera.z, current,
-        canMutateView: options.canMutateView, registerPending, error: report, keptLocked: options.onKeptLocked });
+        canMutateView: options.canMutateView, registerPending, land: landEdit, error: report, keptLocked: options.onKeptLocked });
     const styleShortcuts = createStyleShortcuts({ runtime, inputToken: options.inputToken,
         hit: (point, signal) => options.point.hit(point, 'mouse', signal), current, canMutateView: options.canMutateView,
-        registerPending, error: report, toggleWhiteboardTheme: options.toggleWhiteboardTheme });
+        land: landEdit, error: report, toggleWhiteboardTheme: options.toggleWhiteboardTheme });
     const command = (id: string): boolean => {
         if (cameraCommands.run(id) || selectionCommands.run(id) || styleShortcuts.run(id)) return true;
         if (id.startsWith('nudge.coarse.')) return nudge(id.slice('nudge.coarse.'.length), true) || viewRefused();
@@ -840,9 +909,10 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         setHoverOutline(null);
         return boardSelectTool.begin(sample, modifiers, selectContext);
     } };
-    return { select, tool, eraser, editLanding, markLanding, selectionShown: (signal: AbortSignal) => selectionHandles.ready(signal), beginHandle, doubleClickHandle, setHover: setHoverOutline, secondarySelect, handleCommand, keyboardContextMenu, lockedAt, nudge, transform, navigate, command, stickyNeighbour, setGuides, setConnectorTarget: connectorHints.setTarget, setConnectorHover: connectorHints.setHover, setConnectorBinding: connectorHints.setBinding, navigation, writeOverlays: (frame: ScheduledFrame) => auditTimed('select-overlay', () => writeOverlays(frame)), cancelPending, cancelSettling, registerSettling,
+    return { select, tool, eraser, editLanding, toolLanding, releasedEditsInFlight, whenLanded, onLandingChanged, markLanding, landEdit,
+        selectionShown: (signal: AbortSignal) => handlesShown(signal, landedRevision), beginHandle, doubleClickHandle, setHover: setHoverOutline, secondarySelect, handleCommand, keyboardContextMenu, lockedAt, nudge, transform, navigate, command, stickyNeighbour, setGuides, setConnectorTarget: connectorHints.setTarget, setConnectorHover: connectorHints.setHover, setConnectorBinding: connectorHints.setBinding, navigation, writeOverlays: (frame: ScheduledFrame) => auditTimed('select-overlay', () => writeOverlays(frame)), cancelPending, cancelSettling, registerSettling,
 
-        dispose() { if (disposed) return; cancelPending(); cancelSettling(false); for (const controller of controllers) controller.abort(); controllers.clear(); disposed = true; stopHoverNotices(); setHoverOutline(null); hoverSvg?.remove(); hoverSvg = null; keyboardContext?.dispose(); backToContent.dispose(); cameraCommands.dispose(); selectionCommands.dispose(); styleShortcuts.dispose(); navigation.dispose(); selectionHandles.dispose(); shapeHandles.dispose(); connectorHints.dispose(); stickyHandles.dispose(); cardControls.dispose(); scheduled?.(); scheduled = null; options.preview.clear(); svg?.remove(); guideSvg?.remove(); guideSvg = null; svg = null; shape = null;
+        dispose() { if (disposed) return; cancelPending(); cancelSettling(false); lifetime.abort(); for (const controller of controllers) controller.abort(); controllers.clear(); disposed = true; stopHoverNotices(); setHoverOutline(null); hoverSvg?.remove(); hoverSvg = null; keyboardContext?.dispose(); backToContent.dispose(); cameraCommands.dispose(); selectionCommands.dispose(); styleShortcuts.dispose(); navigation.dispose(); selectionHandles.dispose(); shapeHandles.dispose(); connectorHints.dispose(); stickyHandles.dispose(); cardControls.dispose(); scheduled?.(); scheduled = null; options.preview.clear(); svg?.remove(); guideSvg?.remove(); guideSvg = null; svg = null; shape = null;
             regionPreview = null; scribbleSource = null; scribbleTail = null; scribblePoints = []; scribbleCount = 0; },
     };
 }

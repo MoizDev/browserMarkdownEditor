@@ -55,6 +55,9 @@ export interface BoardInputHostOptions {
         dispose?(): void;
     };
 }
+// Below about 150 ms a wait is not felt, and the busy cursor flashing after every move would flicker; past it, a click queued behind a
+// landing on a 4,000-stroke board had waited up to 5 s under the plain arrow.
+const BUSY_CURSOR_DELAY_MS = 150;
 function sameToken(a: RenderToken, b: RenderToken): boolean {
     return a.vaultEpoch === b.vaultEpoch && a.documentId === b.documentId && a.bytesGeneration === b.bytesGeneration && a.session === b.session;
 }
@@ -84,11 +87,21 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
         invalidate: options.invalidate, onError: report, gpuRoutes: { createInkRoutes, inkRouteFor, withClips } });
     options.engine.setInteractionLayers(wet.layers);
     const mappings = new MappingHistory(undefined, () => options.framePresented?.() ?? true);
+    // A press, a key or a released edit waiting on landing work (`attach.ts` `waitingChanged`), shown once it has lasted a moment.
+    let busy = false, busyShown = false, busyTimer: ReturnType<typeof setTimeout> | undefined;
     const syncWaiting = () => {
         const surface = binding?.surface;
         if (!surface) return;
-        if (attached && !mappings.ready()) { if (!surface.style.cursor) surface.style.cursor = 'progress'; }
+        // Never over another inline cursor (the zoom cursor); only our own `progress` is cleared.
+        if ((attached && !mappings.ready()) || busyShown) { if (!surface.style.cursor) surface.style.cursor = 'progress'; }
         else if (surface.style.cursor === 'progress') surface.style.cursor = '';
+    };
+    const setBusy = (value: boolean) => {
+        if (busy === value) return;
+        busy = value;
+        clearTimeout(busyTimer); busyTimer = undefined;
+        if (value) busyTimer = setTimeout(() => { busyTimer = undefined; if (busy && !disposed) { busyShown = true; syncWaiting(); } }, BUSY_CURSOR_DELAY_MS);
+        else if (busyShown) { busyShown = false; syncWaiting(); }
     };
     const interaction: ViewerInteractionPorts = {
         finishGesture: () => { if (flush) safe(flush); },
@@ -110,7 +123,7 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
     const stopAttachment = () => {
         const stop = attached; attached = null; pointerClient = null;
         if (stop) { safe(stop); notifyAttachment(); safe(() => options.released?.()); }
-        contacts.clear(); flush = null; syncWaiting();
+        contacts.clear(); flush = null; setBusy(false); syncWaiting();
     };
     const clientToSurface = (x: number, y: number): Point => {
         if (!binding) throw new Error('Input surface is not attached');
@@ -128,7 +141,8 @@ export function createBoardInputHost(options: BoardInputHostOptions) {
     const connect = () => {
         if (!binding || attached || !enabled || !current()) return;
         const { surface, overlay } = binding;
-        const services = options.services(surface, overlay, wet, { mappings, sampleToSurface, clientToSurface, schedule });
+        const services: BoardInputServices = { ...options.services(surface, overlay, wet, { mappings, sampleToSurface, clientToSurface, schedule }),
+            waitingChanged: value => setBusy(value) };
         const view: BoardInputView = {
             surface, camera: options.camera, wet, token: inputToken, mappings, a11y: options.a11y, paged: options.paged,
             ...(options.wheelPace ? { wheelPace: options.wheelPace } : {}), requestFrame: options.invalidate,

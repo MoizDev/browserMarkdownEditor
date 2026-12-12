@@ -43,8 +43,9 @@ export interface BoardCreationContext {
     registerPending(cancel: () => void): () => void;
     settle(): () => void;
     registerSettling(cancel: () => void, undoable: boolean): () => void;
-    /** Marks a released edit as landing (`ReleasedLandingHost`): the Shift-extend of the last line is a vertex drag that lands. */
-    landing(): () => void;
+    /** Marks a released edit as landing (`ReleasedLandingHost`): a released shape, and the Shift-extend of the last line (a vertex
+     * drag that lands). */
+    landing(options?: { readonly completesTool?: boolean }): () => void;
     creationTurn(): { readonly ready: Promise<void>; done(): void };
     readonly figure?: FigureShape;
     readonly preview: Pick<BoardPreview, 'show' | 'showOps' | 'waitUntilReady' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'clear'>;
@@ -341,11 +342,16 @@ class CreationGesture implements GestureOwner {
             this.context.runtime.tools.keepToolOnce(this.toolEpoch); this.cancel('invalidated'); this.completeTool(); return;
         }
         if (this.context.kind === 'polyline' && this.isClick()) this.context.runtime.tools.keepToolOnce(this.toolEpoch);
-        let settle: (() => void) | null = null;
+        // A released shape marks itself landing until it is applied and its handles are shown, and hands the tool back as it lands
+        // (`completesTool`): a press 0 ms after release was admitted against a board without it, cleared the preview it commits
+        // through, and a drag inside the new rectangle was lost 2 of 2. Queued instead, that press is resolved with the tool
+        // `completeTool` leaves (Select, or the same tool under the tool lock). A text or note's mark ends once its edit has started.
+        let settle: (() => void) | null = null, landed: (() => void) | null = null;
         try {
             settle = this.context.settle();
             const unregister = this.context.registerSettling(() => this.cancel('invalidated'), true);
             this.unregister(); this.unregister = unregister;
+            landed = this.context.landing({ completesTool: true });
         } catch (error) {
             settle?.(); this.cancel('invalidated'); this.context.onError(error); return;
         }
@@ -353,7 +359,7 @@ class CreationGesture implements GestureOwner {
         this.release = settle; input();
         const turn = this.context.creationTurn();
         void turn.ready.then(() => this.land()).catch(error => { if (!this.controller.signal.aborted) this.context.onError(error); })
-            .finally(() => { turn.done(); this.cleanup(); this.completeTool(); });
+            .finally(() => { try { turn.done(); this.cleanup(); this.completeTool(); } finally { landed?.(); } });
     }
     private async land(): Promise<void> {
         for (let attempt = 0; ; attempt++) {

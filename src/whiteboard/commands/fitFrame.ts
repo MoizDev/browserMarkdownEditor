@@ -19,6 +19,8 @@ export interface FitFrameOptions {
     readonly signal?: AbortSignal;
     readonly cooperate?: () => Promise<void>;
     readonly axes?: 'both' | 'x' | 'y';
+    /** The session holds its caller has open while it runs (a released edit's own settling hold); any other refuses it. */
+    readonly heldGestures?: number;
 }
 export interface FrameFitPlan {
     readonly ops: readonly NodeSetOp[];
@@ -33,7 +35,7 @@ export async function prepareBoardFrameFit(options: FitFrameOptions): Promise<Fr
     const cooperate = options.cooperate ?? yieldToHost;
     let font: number | undefined, released = false, source: BoardGeometryScope | undefined, final: BoardGeometryScope | undefined;
     const current = () => !released && !signal.aborted && options.current() && session.owner === owner && session.doc === doc && doc.rev === revision
-        && !session.isReadOnly && !session.isGestureActive && runtime.selection.getSnapshot() === selection
+        && !session.isReadOnly && session.gestureHolds === (options.heldGestures ?? 0) && runtime.selection.getSnapshot() === selection
         && (font === undefined || runtime.render.text.fonts.epoch === font);
     const check = () => { signal.throwIfAborted(); if (!current()) throw new DOMException('Frame fit became stale', 'AbortError'); };
     const release = () => {

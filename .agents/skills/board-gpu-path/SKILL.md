@@ -73,7 +73,10 @@ and the platform alone picks the device.
   the stroke it stopped at, its admitted strokes kept (`routeInk.ts` `pendingRuns`; the composer's `cancel` and `toCpu` call
   `ItemRoute.abandon`): started over, a slow GPU's frames never reached a run's last strokes ('Updating…' for good).
 - `prepare(view, budget, prepared, omit?)`: `omit` is the nodes a drag previews elsewhere; their tiles compose
-  without them. The draw never takes an omit set.
+  without them. The draw never takes an omit set. A committed preview overlay keeps its omission at any later document revision
+  until the base presents its commit (`attachView` `previewOmission`): the commit's hold ends at the apply, so a Delete or ⌘Z can
+  move the revision first. A key's edit made meanwhile ADVANCES it (`BoardPreview.advance`): drawn on the overlay's own pin
+  with what it committed, then committed in turn, so the base omits those nodes at any revision from the pin to the last commit.
 - Every upload belongs to prepare: each route's `uploadPrepared()` runs at its end, and `encodeOffscreen` (the text
   route's glyph-to-atlas conversion) only encodes what it staged. A device refuses a write after a pass is recorded
   in the frame (`rendering-platform`, "Uploads belong in prepare").

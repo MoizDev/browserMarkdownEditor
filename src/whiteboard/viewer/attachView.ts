@@ -132,8 +132,13 @@ export const attachView: AttachView = options => {
         const preview = previewCoverage?.();
         const none = (why: string): null => { if (renderAuditEnabled()) auditTape(`preview-omit:none:${why}`); return null; };
         if (!preview) return none('no-coverage');
-        if (preview.committed !== undefined && options.session.doc.rev === preview.committed) {
-            if (dry.sceneRevision !== preview.frame.sceneRevision && dry.sceneRevision !== preview.committed) return none('committed-dry');
+        // A committed overlay draws its nodes as of its commit; the base omits them until it presents that revision or later, whatever
+        // the document did since (a Delete, ⌘Z or tool key once the commit's hold ended at its apply). The picture lags the document
+        // by exactly what the base lags, never doubled and never popped back; in the one frame a base past the commit first presents,
+        // the overlay is composited once more before `presented` clears it.
+        if (preview.committed !== undefined && options.session.doc.rev >= preview.committed) {
+            // Every revision from the overlay's pin to its commit changed only nodes it draws (an advanced overlay commits several).
+            if (dry.sceneRevision < preview.frame.sceneRevision || dry.sceneRevision > preview.committed) return none('committed-dry');
         } else if (preview.frame.sceneRevision !== dry.sceneRevision || dry.sceneRevision !== options.session.doc.rev) {
             return none(preview.committed !== undefined ? `armed-rev:${options.session.doc.rev - preview.committed}` : 'revision');
         }

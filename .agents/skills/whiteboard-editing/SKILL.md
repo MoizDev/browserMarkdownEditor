@@ -65,19 +65,24 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   for a `completesTool` route (`keyboardCompletes`), which completes itself once it lands.
 - A tool whose work lands after pointer-up returns to Select itself (`completesTool` in `input/pointerRouter.ts`).
 - **A released gesture lands; it is not pending work.** After pointer-up a box (and an erase, for the last stretch of its
-  path; a move, resize, turn or Alt-copy drag, `input/transformGestures.ts`; an arrow end, bend or label drag and a line
-  vertex drag, which take it through `input/landing.ts` `takeLanding`) keeps a `settling` session hold
-  (`session.beginGesture('settling')`, and so does the preview's commit hold) and registers with `registerSettling`, not
-  `registerPending`: the next press is admitted (`claimInput` reads `isInputGestureActive`), Escape/Delete/tool keys wait for it
-  (`attach.ts` queues them with `enqueueAfterGesture`), only the view's end or an undo (an erase, a transform, a handle drag) cancels it, and a
-  revision that moves meanwhile is prepared again, not abandoned (`LAND_ATTEMPTS`: a tool chosen on the bar writes `ui.tool`).
-  A released move/resize/turn or handle drag also marks itself landing (`markLanding`; `editLanding` covers it and key edits)
-  until its commit is presented (`preview.afterCommit`, called before the commit's hold goes, so the queue never spins): a
-  press made meanwhile is queued and replayed on the landed board once the selection's handles are shown again
-  (`afterLanding` → `selectionHandles.ready`; a press hit-testing the old, hidden or unmeasured box turned a quick second
-  corner grab into a move, and a right-click found the commit's hold and offered Invert disabled), the next press's
-  `cancelPending` leaves the preview it commits through (cleared, the commit lost its frame and the picture popped back), and
-  ⌘Z while it lands cancels only it. A new gesture that reads the selection waits for `settled()`:
+  path; a move, resize, turn or Alt-copy drag, `input/transformGestures.ts`; an arrow end, bend or label drag, a line vertex
+  drag and a Shift-click ink continuation, which take it through `input/landing.ts` `takeLanding`) keeps a `settling` session
+  hold and registers with `registerSettling`, not `registerPending`: the next press is admitted (`claimInput` reads
+  `isInputGestureActive`), Escape/Delete/tool keys wait for it (`attach.ts` `runBound`), only the view's end or an undo cancels
+  it, and a revision that moves meanwhile is prepared again, not abandoned (`LAND_ATTEMPTS`: a tool chosen on the bar writes
+  `ui.tool`), never once applied (a transform's `applied` latch).
+  **Input lands at the apply; pixels at the presentation.** The preview's commit hold (`armCommit`) covers the apply only:
+  `finishCommit` lets it go, and the committed overlay stands, valid at any later revision, until the base presents its commit
+  (`preview.ts` `clear`/`presented`, `attachView` `previewOmission`), so a Delete or ⌘Z meanwhile neither doubles the picture
+  nor pops it back. Held to the presentation, a 4,000-stroke canvas2d board held a click, every key, Undo and Delete 4.7-5.6 s.
+  A released move/resize/turn, handle drag or creation marks itself landing (`markLanding`; `editLanding` covers it and released
+  edits) until the change is applied and the selection's handles are shown **at that revision**
+  (`selectionHandles.ready(signal, revision)`: notices arrive on the next frame, and a press replayed on the pre-drag box turned a
+  corner re-grab into a move). A press made meanwhile is queued and replayed on the landed board, a key waits the same way
+  (`runBound`), and the queue wakes on `whenLanded` (the marks' own events), never on a re-polled predicate. A creation marks
+  with `completesTool`: a press queued behind it resolves with the tool after the landing (`toolLanding`, `pressed()`
+  undefined), so a drag in the new rectangle moves it. The next press's `cancelPending` leaves the preview such work commits
+  through, and ⌘Z while it lands cancels only it. A new gesture that reads the selection waits for `settled()`:
   the work landing when it was pressed, never its own entry (a press released before deciding registers itself).
   Leaving the document waits for all of it: `session.settle()` resolves once no hold is open and no `trackEdit`ed work
   (paste, duplicate, drop: they apply through `enqueueAfterGesture`, so they must never hold a gesture) is running, and
@@ -87,23 +92,36 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   prepared ops are carried onto the board as it is when they land (`change/insertionLanding.ts` `rebaseInsertion`: on top,
   ids, frame and pictures re-checked), and its candidate is measured on the board as it is, again whenever a commit moves the
   board mid-measure (`measureInsertion`, `landedNodes`); only what that cannot follow (`InsertionStale`) prepares it again. It selects what it
-  placed unless the selection changed since ⌘V (`selectLanded`), and pans to it only if the view did not move. Keys pressed
+  placed unless the selection changed since ⌘V (`selectLanded`), and pans to it only if the view did not move. A ⌘V made while
+  presses or keys still wait on landing work reads the clipboard at once but takes its place and target after them
+  (`attach.ts` `inputSettled`, `pasteEvent`): taken at once, a queued click replayed after it cleared its selection. Keys pressed
   after it wait for it (`pasteLanding`, any view's), as do the chrome's Undo and Redo (`afterPaste`), and a press queued
-  behind such a key waits on `afterKeys`, never on the gesture FIFO alone (that spun in microtasks).
+  behind such a key waits on `afterKeys`, never on the gesture FIFO alone (that spun in microtasks); but a key pressed while the
+  paste still waits for queued input holds back no press (`keysBehindPaste`): counted, click → key → paste → click hung.
   The creation tools (figure, frame, connector, polyline, text/sticky placement) follow the same rule: released shapes land
   in the order drawn (`creationTurn`), each prepared again on a moved revision (`CreationGesture.rebase`); an undo while
   work settles cancels only the latest undoable one; an arrow key waits behind settling work, then nudges or pans.
-  A key's edit (nudge, turn, flip, stretch, resize: `selectServices` `keyEdit`) is released work from the press: tracked
-  (`trackEdit`), never cancelled by a press or by the view's end (a tab switch unmounts the board; it lands on the session),
-  stale only for a changed document; out of sight it commits without its preview frame. Its preparation pins `doc.rev`,
-  which a tool change moves too (no content): cut off that way it is prepared again (`KEY_EDIT_ATTEMPTS`), never dropped.
-  A press made while a key still waits behind landing work (`attach.ts` `keysWaiting`) is queued behind that key and
-  resolved with the tool the key leaves (`pressed()` undefined): taken at once, D then a stroke right after a sweep erased.
+  **`landEdit` (`selectServices`) is the one route for a released document edit** a person asked for with a key or a double-click
+  (the context menu's and header's rows still run `host/editCommandOperations.ts`, refused during a gesture): nudge, turn, flip, stretch, resize, Delete, group, lock, align, arrange, frame toggle, colour/fill keys and style
+  sampling, an arrowhead toggle, a frame-border fit, a sticky neighbour, a vertex delete. Undoable settling work, run FIFO under a
+  settling hold and tracked (`trackEdit`): never cancelled by a press, Escape, a tool key or the view's end (a tab switch; it
+  lands on the session); its targets are those named when asked, not the selection then; re-prepared on a moved revision
+  (`LAND_ATTEMPTS`), dropped only when its targets are gone or locked or the document ended; `applied()` ends its hold at the
+  apply; out of sight it commits without its preview frame. A key's edit while an earlier commit's overlay still stands is
+  drawn by that overlay (`BoardPreview.advance`, let go only by its caller's `withdraw`), so picture and handles move together:
+  waiting for each commit's pixels, 20 held nudges on a dense canvas2d board took 81-103 s to land (now 6 s), and committed
+  without the overlay the handles ran 4 s ahead of the picture. Commands it runs declare its hold (`heldGestures: 1`).
+  `registerPending` is only for speculative or selection-only work (hover picks, group focus, select all, the select tool's click
+  query, the sticky reveal) and for a gesture before its release. A key still waiting behind landing work (`keysWaiting`) holds the
+  presses made after it, resolved with the tool the key leaves (`pressed()` undefined): taken at once, D then a stroke right
+  after a sweep erased.
 - **No press before a presented frame.** A press is placed through a presented frame's mapping, so `PointerAcquisition`
   takes a new press (and the context menu) only once `MappingHistory.ready()`: a frame presented since the view was last shown
   (`framePresented`, from the lease's `presentedView`); meanwhile the surface shows the `progress` cursor (`inputHost.ts`
   `syncWaiting`). Only presses wait: gating the whole input detached the editing services, which faded the chrome and dropped
-  keys on every tab switch. Taking the press earlier raised "No presented input mapping" and lost the stroke.
+  keys on every tab switch. Taking the press earlier raised "No presented input mapping" and lost the stroke. **Nothing waits
+  silently**: the same cursor shows once a queued press, a queued key or a released edit has waited `BUSY_CURSOR_DELAY_MS`
+  (150; `attach.ts` `waitingChanged`), never over another inline cursor.
 - **One gesture owner at a time** (`input/router.ts`, `InputRouter`): tools receive normalised `RealSample`s only,
   stamped with an `InputToken` (vault epoch, tab, session and view generations). A replaced view cannot finish its
   successor's contact; check the token before acting on anything async.
@@ -146,7 +164,7 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   never the mouse (it starts on any touchscreen machine, external tablet included). A pen contact whose
   eraser end changed holds the input past its lift until its erase lands; a press meanwhile (not a finger) is queued and
   replayed in order when it ends, resolved with the tool chosen at the press (`pointerRouter.ts` `queued`), never refused.
-  A press made while a key's edit (a nudge, a turn: `keyEdit`) or a released transform or handle drag still lands (`editLanding`) is queued the same way. Its
+  A press made while released work still lands (`editLanding`: a `landEdit`, a transform, a handle drag, a creation) is queued the same way. Its
   mode starts from the eraser bit.
 - A pen is a mouse with its own tolerances: its barrel press is a right press (`secondaryPan`: drag pans, a click opens the
   menu, with the click slop of a pen), and its double-tap is decided by the board host (`components/whiteboard/penDoubleClick.ts`:

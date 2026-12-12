@@ -18,6 +18,8 @@ export interface BoardArrangementCommandOptions {
     readonly runtime: BoardRuntime;
     readonly current: () => boolean;
     readonly cooperate?: () => Promise<void>;
+    /** The session holds its caller has open while it runs (a released edit's own settling hold); any other refuses it. */
+    readonly heldGestures?: number;
 }
 export interface BoardArrangementPlan {
     readonly doc: BoardRuntime['session']['doc'];
@@ -36,7 +38,7 @@ export function createBoardArrangementCommands(options: BoardArrangementCommandO
         const current = () => {
             const now = runtime.selection.getSnapshot();
             return !released && !signal.aborted && options.current() && session.doc === doc && session.owner === owner && doc.rev === revision
-                && !session.isReadOnly && !session.isGestureActive && now.sheet === sheet && now.focus === focus
+                && !session.isReadOnly && session.gestureHolds === (options.heldGestures ?? 0) && now.sheet === sheet && now.focus === focus
                 && (font === undefined || runtime.render.text.fonts.epoch === font);
         };
         const check = () => { signal.throwIfAborted(); if (!current()) throw new DOMException('Arrangement became stale or unavailable', 'AbortError'); };

@@ -2,6 +2,7 @@ import { worldToLocal } from '../change/coordinates';
 import { isLocked } from '../change/commands';
 import { prepareBoardFrameFit } from '../commands/fitFrame';
 import type { BoardRuntime } from '../host/runtime';
+import type { LandingEdit } from '../input/landing';
 
 export function frameBorderAxes(frame: Readonly<{ w: number; h: number }>, local: Readonly<{ x: number; y: number }>, band: number): 'both' | 'x' | 'y' | null {
     const inX = local.x >= -band && local.x <= frame.w + band, inY = local.y >= -band && local.y <= frame.h + band;
@@ -13,19 +14,20 @@ export function frameBorderAxes(frame: Readonly<{ w: number; h: number }>, local
     return null;
 }
 
+/** A double-click on a selected frame's border fits it to its children: an edit asked for, so it lands (`landEdit`). */
 export function fitFrameAtBorder(options: { readonly runtime: BoardRuntime; readonly point: Readonly<{ x: number; y: number }>; readonly bandWorld: number;
-    readonly current: () => boolean; readonly registerPending: (cancel: () => void) => () => void; readonly error: (error: unknown) => void }): boolean {
+    readonly land: (run: (edit: LandingEdit) => Promise<void>) => boolean }): boolean {
     const { runtime } = options, doc = runtime.session.doc, selected = runtime.selection.getSnapshot().selected;
     if (selected.length !== 1) return false;
     const frame = doc.nodes.get(selected[0]);
     if (!frame || frame.kind !== 'frame' || isLocked(doc, frame)) return false;
     const axes = frameBorderAxes(frame, worldToLocal(doc, frame, options.point), options.bandWorld);
     if (!axes) return false;
-    const controller = new AbortController();
-    const unregister = options.registerPending(() => controller.abort());
-    prepareBoardFrameFit({ runtime, id: frame.id, axes, current: options.current, signal: controller.signal })
-        .then(plan => plan.commit())
-        .catch(error => { if (!(error instanceof DOMException && error.name === 'AbortError')) options.error(error); })
-        .finally(() => unregister());
-    return true;
+    const id = frame.id;
+    return options.land(async edit => {
+        const target = doc.nodes.get(id);
+        if (!target || target.kind !== 'frame' || isLocked(doc, target)) return;
+        const plan = await prepareBoardFrameFit({ runtime, id, axes, current: edit.active, signal: edit.signal, heldGestures: 1 });
+        plan.commit(); edit.applied();
+    });
 }

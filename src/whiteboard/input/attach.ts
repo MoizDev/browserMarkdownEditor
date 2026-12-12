@@ -28,6 +28,7 @@ import { CLICK_SLOP_CSS, sampleSurface, type GestureOwner, type InputToken, type
 import type { KeyboardNavigationPriority } from './scrollKeysTypes'
 import type { TextInputBridge } from '../text/edit/managerTypes'
 import { isCancellation } from '../../platform/workers/envelope'
+import type { ReleasedLandingHost } from './landing'
 
 export type BoardInputMode = 'edit' | 'view'
 const TOUCH_EDGE_GUARD_PX = 10
@@ -89,9 +90,23 @@ export interface BoardInputServices {
   error(error: unknown): void
   pointerChanged?(sample: RealSample): void
   editLanding?(): boolean
-  /** Resolves once the selection's handles are measured and shown again after a change (`selectionHandles` `ready`). */
+  /** Resolves once nothing lands (`editLanding` false), woken by the landings themselves. */
+  whenLanded?(signal: AbortSignal): Promise<void>
+  /** A landing that hands the tool back once it lands (a creation): a press queued behind it takes the tool as it is then. */
+  toolLanding?(): boolean
+  /** Released document edits a person asked for still landing (`landEdit`): a drag's result is already on screen in its overlay. */
+  releasedEditsInFlight?(): boolean
+  onLandingChanged?(listener: () => void): Detach
+  /** Resolves once the selection's handles are measured and shown at the landed revision (`selectionHandles` `ready`). */
   selectionShown?(signal: AbortSignal): Promise<void>
+  /** Whether a press, a key or a released edit is waiting on landing work (the input host shows the busy cursor). */
+  waitingChanged?(waiting: boolean): void
+  /** What a released Shift-click ink continuation holds while it lands. */
+  readonly releasedLanding: ReleasedLandingHost
   pasteLanding?(): Promise<void> | null
+  /** Receives (on attach; null on detach) when the presses and keys queued at a given moment have acted: a paste takes its place
+   * and its target after them (`nativeClipboardController` `pasteEvent`). */
+  bindInputSettled?(settled: ((signal: AbortSignal) => Promise<void> | null) | null): void
   hover?(event: PointerEvent): void
   contextMenu?(event: MouseEvent): void
   drop?(event: DragEvent): void
@@ -140,13 +155,38 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     if (held) { if (!router.activeOwner) overview.enter() } else overview.leave()
     showZoomCursor()
   }
-  let keysWaiting = 0
+  let keysWaiting = 0, keysQueued = 0, keysActed = 0
   const keysIdle: (() => void)[] = []
-  const keyActed = () => { if (--keysWaiting === 0) for (const resolve of keysIdle.splice(0)) resolve() }
+  const keysActedWaiters = new Set<{ readonly upTo: number; resolve(): void }>()
+  // Nothing waits silently: a queued press, a queued key or a released edit still landing is reported to the input host, which
+  // shows the busy cursor once it has lasted a moment (`inputHost.ts`).
+  let waiting = false
+  const syncWaiting = () => {
+    const now = live && (pointer.hasQueued() || keysWaiting > 0 || services.releasedEditsInFlight?.() === true)
+    if (now === waiting) return
+    waiting = now
+    try { services.waitingChanged?.(now) } catch (error) { services.error(error) }
+  }
+  // Keys pressed after a ⌘V that still waits for the input queued before it (`inputSettled`) wait for that paste, so the presses
+  // that paste waits for must not wait for them: counted, they closed a cycle (queued click → key → paste → queued click), and on a
+  // 1,500-stroke canvas2d board a click queued behind a resize, ⌘V, then Shift+1 left the busy cursor up and the paste unlanded for
+  // 90 s and more (it landed at 22 s without the key). Once no paste waits for input they count again, in their order.
+  let pastesAwaitingInput = 0
+  const keysBehindPaste = new Set<object>()
+  const keysAhead = () => keysWaiting - keysBehindPaste.size
+  const keyQueued = (behindPaste?: object) => { keysWaiting++; keysQueued++; if (behindPaste) keysBehindPaste.add(behindPaste); syncWaiting() }
+  const keyActed = (behindPaste?: object) => {
+    keysActed++
+    if (behindPaste) keysBehindPaste.delete(behindPaste)
+    for (const waiter of [...keysActedWaiters]) if (keysActed >= waiter.upTo) { keysActedWaiters.delete(waiter); waiter.resolve() }
+    keysWaiting--
+    if (keysAhead() === 0) for (const resolve of keysIdle.splice(0)) resolve()
+    syncWaiting()
+  }
   /** Once the keys still waiting have acted and every hold has let go: a press queued behind a key is replayed after it. A key
    * that waits for a paste is in no queue the gesture FIFO knows of, and the FIFO's empty task alone resolved at once while it
    * still waited: the router asked again, at once, for ever, and the page hung in microtasks. */
-  const afterKeys = (signal: AbortSignal): Promise<void> => keysWaiting === 0 ? session.enqueueAfterGesture(signal, () => undefined)
+  const afterKeys = (signal: AbortSignal): Promise<void> => keysAhead() === 0 ? session.enqueueAfterGesture(signal, () => undefined)
     : new Promise<void>((resolve, reject) => {
       if (signal.aborted) { reject(new DOMException('Cancelled', 'AbortError')); return }
       keysIdle.push(resolve)
@@ -258,6 +298,7 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     id: 'continue-ink', begin: () => new InkContinuationGesture(sample, plan, {
       session, handover, invalidate: () => view.wet.invalidate(), error: services.error,
       registerPending(cancel) { pendingContinuations.add(cancel); return () => { pendingContinuations.delete(cancel) } },
+      landing: services.releasedLanding,
     }),
   })
   const claim = (): boolean => services.tools.claimInput(owner, session.isInputGestureActive)
@@ -278,13 +319,17 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     // A press made while a released edit lands (a key's, or a move, resize, turn or handle drag let go) is queued and replayed on
     // the landed board: admitted, it hit-tested the old, hidden selection box, so a quick second grab of a corner moved the
     // picture instead...
-    landing: () => services.editLanding?.() === true || keysWaiting > 0,
-    // ...and replayed only once the selection's handles are back on screen, so it hits the corner the person aimed at.
-    afterLanding: signal => afterKeys(signal).then(() => services.selectionShown?.(signal)),
+    landing: () => services.editLanding?.() === true || keysAhead() > 0,
+    // ...and replayed only once the change is applied and the selection's handles are back on screen at its revision, so it hits
+    // the corner the person aimed at. Each wait is woken by its own event (a landing's end, a key acting), never polled.
+    afterLanding: signal => (services.whenLanded?.(signal) ?? Promise.resolve()).then(() => afterKeys(signal)).then(() => services.selectionShown?.(signal)),
+    queueChanged: syncWaiting,
     cancelPending: services.cancelPendingGestures,
     hover: services.hover,
     claim, releaseClaim,
-    pressed: () => keysWaiting > 0 ? undefined : services.tools.getSnapshot(),
+    // A press queued behind a key, or behind a creation that hands the tool back, is resolved with the tool as it is once that
+    // has acted: drawn 0 ms after a rectangle, a drag inside it moves it (Select) rather than drawing another.
+    pressed: () => keysAhead() > 0 || services.toolLanding?.() === true ? undefined : services.tools.getSnapshot(),
     resolve(sample, modifiers, event, pressed) {
       if (!current() || (sample.source === 'touch' && !touchAdmission.get(sample.pointerId))) return null
       if (touch.penMode && sample.source === 'touch') return null
@@ -638,18 +683,27 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
       if (!current()) return false
       const pasting = !router.activeOwner && !holdsMode(id) ? services.pasteLanding?.() ?? null : null
       if (pasting) {
-        keysWaiting++
-        void pasting.then(() => { keyActed(); if (current()) runBound(id, event) })
+        const behindPaste = pastesAwaitingInput > 0 ? {} : undefined
+        keyQueued(behindPaste)
+        void pasting.then(() => { keyActed(behindPaste); if (current()) runBound(id, event) })
           .catch(error => { if (!isCancellation(error)) services.error(error) })
         return true
       }
-      if (!router.activeOwner && session.isGestureActive && !session.isInputGestureActive) {
-        if (id === 'undo' && editable() && services.undoSettlingGestures?.()) return true
+      const settlingHold = session.isGestureActive && !session.isInputGestureActive
+      if (!router.activeOwner && (settlingHold || services.editLanding?.() === true)) {
+        if (id === 'undo' && editable() && settlingHold && services.undoSettlingGestures?.()) return true
         if (!holdsMode(id)) {
-          let waiting = true
-          const acted = () => { if (waiting) { waiting = false; keyActed() } }
-          keysWaiting++
-          void session.enqueueAfterGesture(new AbortController().signal, () => { acted(); if (current()) runKey(id, event) })
+          // A key made while released work lands acts on the landed board, as a press does: after the holds, once the change is
+          // applied and the selection's handles are shown at its revision. Run on the old handles, a quick second Delete on a line's
+          // vertex removed the vertex that had moved into the first one's index, not the one under the cursor. It is asked again
+          // (`runBound`), so work that began meanwhile (a key queued before it) is waited for too, in order.
+          let pending = true
+          const acted = () => { if (pending) { pending = false; keyActed() } }
+          const signal = new AbortController().signal
+          keyQueued()
+          void session.enqueueAfterGesture(signal, () => undefined)
+            .then(() => services.whenLanded?.(signal)).then(() => services.selectionShown?.(signal))
+            .then(() => { acted(); if (current()) runBound(id, event) })
             .catch(error => { acted(); if (!isCancellation(error)) services.error(error) })
           return true
         }
@@ -788,6 +842,25 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     else delete view.surface.dataset.boardCursor
   }
   const stopMirror = services.tools.subscribe(updateMirror)
+  const stopLanding = services.onLandingChanged?.(syncWaiting)
+  // A paste takes its place behind the presses and keys made before it: once they have acted, and the gestures they began have
+  // let go, its target (selection, view) is read (`nativeClipboardController` `pasteEvent`).
+  const inputSettled = (signal: AbortSignal): Promise<void> | null => {
+    const presses = pointer.whenReplayed(signal), upTo = keysQueued
+    if (!presses && keysActed >= upTo) return null
+    const keys = () => keysActed >= upTo ? undefined : new Promise<void>((resolve, reject) => {
+      const waiter = { upTo, resolve: () => { signal.removeEventListener('abort', abort); resolve() } }
+      const abort = () => { if (keysActedWaiters.delete(waiter)) reject(new DOMException('Cancelled', 'AbortError')) }
+      keysActedWaiters.add(waiter); signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+    const settled = (presses ?? Promise.resolve()).then(keys).then(() => session.enqueueAfterGesture(signal, () => undefined))
+    pastesAwaitingInput++
+    const done = () => { if (--pastesAwaitingInput === 0) keysBehindPaste.clear() }
+    void settled.then(done, done)
+    return settled
+  }
+  services.bindInputSettled?.(inputSettled)
   const stopSession = session.subscribe(() => {
     if (!current() || !editable()) return
     const snapshot = services.tools.getSnapshot()
@@ -810,6 +883,8 @@ export function attachBoardInput(view: BoardInputView, session: BoardSession, se
     stopFlush?.(); delegated?.dispose(); unbindPointer(); unbindChromeDrag(); doubleTap.dispose(); edgeScroll.dispose(); cursor.dispose(); stopCursor?.(); modifierRelease.dispose()
     pointer.dispose()
     live = false
+    stopLanding?.(); syncWaiting(); services.bindInputSettled?.(null)
+    for (const waiter of [...keysActedWaiters]) { keysActedWaiters.delete(waiter); waiter.resolve() }
     view.surface.removeEventListener('keydown', keyActivity, true)
     view.surface.removeEventListener('wheel', wheelActivity, true)
     view.surface.removeEventListener('dragover', dragover)

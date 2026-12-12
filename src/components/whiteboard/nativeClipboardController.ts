@@ -92,25 +92,30 @@ export function createNativeClipboardController(options: NativeClipboardControll
     const targetCurrent = (target: Readonly<ClipboardTarget>) => current() && options.canWriteDocument() && !session.isReadOnly
         && target.session === `${identity.documentId}:${identity.session}` && target.vaultEpoch === identity.vaultActivation
         && target.generation === identity.bytesGeneration && runtime.selection.getSnapshot().sheet === target.sheet;
-    const execute = (input: Promise<ClipboardInput> | null, captured: ReturnType<typeof targetNow>, intent: ClipboardIntent,
+    type Captured = ReturnType<typeof targetNow>;
+    // `captured` is the target as asked, or how to take it once the input queued before the paste has acted (`pasteEvent`).
+    const execute = (input: Promise<ClipboardInput> | null, captured: Captured | ((signal: AbortSignal) => Promise<Captured>), intent: ClipboardIntent,
         duplicate?: { snapshot: CopySnapshot; media: ReadonlyMap<MediaId, Blob>; repeatFrom: { x: number; y: number } | null },
         imageRead?: Promise<ClipboardInput | null>, externalSignal?: AbortSignal, capturedPin?: ClipboardCachePin | null) => {
         const pin = capturedPin === undefined ? (duplicate ? null : options.pinClipboard()) : capturedPin;
         const controller = new AbortController();
-        let sheetChanged = false;
+        let sheetChanged = false, resolved = typeof captured === 'function' ? null : captured;
+        const sheet = resolved?.target.sheet ?? runtime.selection.getSnapshot().sheet;
         const stop = runtime.selection.subscribe(() => {
-            if (runtime.selection.getSnapshot().sheet !== captured.target.sheet) { sheetChanged = true; controller.abort(); }
+            if (runtime.selection.getSnapshot().sheet !== sheet) { sheetChanged = true; controller.abort(); }
         });
         const signal = AbortSignal.any([lifetime.signal, controller.signal, ...externalSignal ? [externalSignal] : []]);
         pending++;
         const work = runtime.jobs.run(async context => {
+            if (!resolved && typeof captured === 'function') resolved = await captured(context.signal);
             for (let attempt = 1; ; attempt++) {
                 try { return await attemptPaste(context); }
                 catch (error) { if (!(error instanceof InsertionStale) || attempt >= PASTE_ATTEMPTS) throw error; }
             }
         }, { signal, deadlineMs: 120_000 });
         async function attemptPaste(context: Parameters<Parameters<typeof runtime.jobs.run>[0]>[0]): Promise<void> {
-            const { target, zoom } = captured, revision = doc.rev;
+            if (!resolved) throw new Error('Clipboard target is unavailable');
+            const { target, zoom } = resolved, revision = doc.rev;
             const check = () => { context.assertCurrent(); if (!targetCurrent(target)) throw new DOMException('Clipboard target changed', 'AbortError'); };
             check();
             const workerIdentity: BoardJobIdentity = { session: context.job.session, epoch: context.job.vaultEpoch, revision };
@@ -183,11 +188,21 @@ export function createNativeClipboardController(options: NativeClipboardControll
     };
     const report = (fn: () => void) => { try { fn(); } catch (error) { options.onError(error); } };
     const pasteFailure = (error: unknown) => { if (error instanceof PasteNotLanded) options.notice(error.message); else if (!isCancellation(error)) options.onError(error); };
-    const pasteEvent = (event: ClipboardEvent) => {
+    /**
+     * `settled` says when the presses and keys made before ⌘V have acted (the board's input queue; null when none waits): the
+     * clipboard is read now, while the event lasts, but the paste takes its place and target after them. Taken at once, a click on
+     * empty board queued behind a resize still landing (4-5 s on a 4,000-stroke canvas2d board) was replayed after a paste made
+     * 3 s later and cleared the pasted picture's selection, every time.
+     */
+    const pasteEvent = (event: ClipboardEvent, settled?: (signal: AbortSignal) => Promise<void> | null) => {
         if (options.editingText() || !event.clipboardData) return false;
-        return (() => { try { const captured = targetNow(), input = captureTransfer(event.clipboardData!); event.preventDefault();
+        return (() => { try {
+            const waits = settled?.(lifetime.signal) ?? null, captured = waits ? null : targetNow(), input = captureTransfer(event.clipboardData!);
+            void waits?.catch(() => undefined);
+            event.preventDefault();
             const imageRead = input.files.some(file => file.blob.type.startsWith('image/')) ? readClipboard().catch(() => null) : undefined;
-            void execute(Promise.resolve(input), captured, 'paste', undefined, imageRead).catch(pasteFailure); return true; }
+            const target = captured ?? (async (signal: AbortSignal) => { await waits; signal.throwIfAborted(); return targetNow(); });
+            void execute(Promise.resolve(input), target, 'paste', undefined, imageRead).catch(pasteFailure); return true; }
             catch (error) { options.onError(error); return false; } })();
     };
     const readClipboard = async (): Promise<ClipboardInput> => {

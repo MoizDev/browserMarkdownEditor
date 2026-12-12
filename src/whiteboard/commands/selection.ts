@@ -20,6 +20,8 @@ export interface BoardSelectionCommandOptions {
     readonly current: () => boolean;
     readonly zoom: () => number;
     readonly cooperate?: () => Promise<void>;
+    /** The session holds its caller has open while it runs (a released edit's own settling hold); any other refuses it. */
+    readonly heldGestures?: number;
 }
 export type SelectionOrder = 'front' | 'back' | 'forward' | 'backward';
 
@@ -52,17 +54,17 @@ export function ungroupEligibility(doc: BoardDoc, ids: Iterable<NodeId>, state: 
 
 export function createBoardSelectionCommands(options: BoardSelectionCommandOptions) {
     const { runtime } = options, session = runtime.session, doc = session.doc;
-    const cooperate = options.cooperate ?? yieldToHost;
+    const cooperate = options.cooperate ?? yieldToHost, held = options.heldGestures ?? 0;
     type Capture = { revision: number; sheet: SheetId; focus: ParentId; owner: typeof session.owner; font: number };
     const capture = (): Capture => {
-        if (!options.current() || session.isReadOnly || session.isGestureActive) throw new Error('Selection command is not currently editable');
+        if (!options.current() || session.isReadOnly || session.gestureHolds !== held) throw new Error('Selection command is not currently editable');
         const selection = runtime.selection.getSnapshot();
         return { revision: doc.rev, sheet: selection.sheet, focus: selection.focus, owner: session.owner, font: runtime.render.text.fonts.epoch };
     };
     const check = (state: Capture, signal: AbortSignal) => {
         signal.throwIfAborted();
         const selection = runtime.selection.getSnapshot();
-        if (!options.current() || session.isReadOnly || session.isGestureActive || session.doc !== doc || session.owner !== state.owner
+        if (!options.current() || session.isReadOnly || session.gestureHolds !== held || session.doc !== doc || session.owner !== state.owner
             || doc.rev !== state.revision || selection.sheet !== state.sheet || selection.focus !== state.focus
             || runtime.render.text.fonts.epoch !== state.font) throw new DOMException('Selection command became stale', 'AbortError');
     };

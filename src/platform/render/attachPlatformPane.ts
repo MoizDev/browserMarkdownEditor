@@ -101,8 +101,10 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
         const current = options.currentToken();
         const drawing = drawCompositor();
         if (disposed || !current || !sameDocument(current, options.documentToken) || !drawing) return null;
-        // The CPU target reflects this token, so reading its target.generation here would recurse.
-        const deviceGeneration = drawing === compositorRef.current ? lifecycle?.surface.snapshot().gpuGeneration ?? 0 : drawing.target.generation;
+        // The CPU target reflects this token, so reading its target.generation here would recurse. Read without a snapshot: every
+        // `budget.shouldYield()` validates the frame token, and a broker snapshot per call (spreads and a copied loss list) was 1.6 of
+        // 6.7 s of main thread while a canvas2d 4,000-stroke board rastered its tiles after one picture resize.
+        const deviceGeneration = drawing === compositorRef.current ? lifecycle?.surface.generation() ?? 0 : drawing.target.generation;
         return { ...current, viewLease: options.viewLease, deviceGeneration };
     };
     const mirrorView = (): MirrorView | null => {
@@ -192,7 +194,7 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
         return createLayerHost({
             auditId: id,
             allocator: { cpu, gpu: gpuCache, cpuGrantBytes: () => runtime.governor.grant(options.paneId)?.cpuBytes ?? 0 },
-            generation: () => lifecycle?.surface.snapshot().gpuGeneration ?? 0,
+            generation: () => lifecycle?.surface.generation() ?? 0,
             trouble: () => runtime.governor.trouble(),
             gpuError: error => candidate.fail(error, 'layer'),
             gpuResources: () => {

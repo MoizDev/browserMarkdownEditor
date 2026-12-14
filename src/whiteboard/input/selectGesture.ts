@@ -1,12 +1,14 @@
 import type { Vec2 } from '../geom/path';
 import type { NodeId } from '../model/ids';
-import type { SelectRegion, SelectToolContext } from '../tools/select';
+import type { PressHit, SelectRegion, SelectToolContext } from '../tools/select';
 import { SweepQueue, type SweepQueueServices } from './sweepQueue';
-import { sampleSurface, type CancelReason, type FinishReason, type GestureOwner, type Modifiers, type RealSample, type Tool } from './tool';
+import { sampleSurface, type CancelReason, type DroppedCause, type FinishReason, type GestureOwner, type Modifiers, type RealSample, type Tool } from './tool';
 import { isCancellation } from '../../platform/workers/envelope';
 
 export interface BoardSelectGestureContext extends SelectToolContext {
     readonly sampleToSurface: (sample: RealSample) => Vec2;
+    /** What the press takes hold of and what a click there selects; `hit` is its `id` alone. */
+    press(sample: RealSample, signal: AbortSignal): Promise<PressHit>;
     beginHandle(sample: RealSample, modifiers: Modifiers): GestureOwner | null;
     insideSelection(sample: RealSample): boolean;
     prewarm?(): void;
@@ -20,6 +22,8 @@ export interface BoardSelectGestureContext extends SelectToolContext {
     settled(): Promise<void>;
     /** Runs the callback on the next input frame (or `onDrop` if that frame is dropped); returns its cancel. */
     frame(callback: () => void, onDrop: () => void): () => void;
+    /** A box or free path the person was drawing that then selected nothing, and why (`DroppedCause`). */
+    dropped?(cause: DroppedCause): void;
 }
 const REGION_ATTEMPTS = 32;
 
@@ -35,7 +39,13 @@ class BoardSelectGesture implements GestureOwner {
     private selectionFence: ReturnType<SelectToolContext['selection']['getSnapshot']> | null = null;
     private last: RealSample;
     private keys: Modifiers;
+    // What the press takes hold of: null on empty board, undefined until the press is decided.
     private hit: NodeId | null | undefined;
+    private onText = false;
+    // The press took hold of a selected shape by its empty inside: a drag moves it, a click is a click on empty board.
+    private byInside = false;
+    // The shape with no fill whose empty inside the press is on, selected or not: a double-click there opens its label.
+    private inside: NodeId | null = null;
     private body = false;
     private dragging = false;
     private ended = false;
@@ -61,7 +71,7 @@ class BoardSelectGesture implements GestureOwner {
             this.unregister = context.registerPending(() => this.cancel('invalidated'));
             if (keys.alt) this.startSweep();
             void this.decide().catch(error => this.fail(error));
-        } catch (error) { this.cancel('invalidated'); throw error; }
+        } catch (error) { this.end(null); throw error; }
     }
 
     private startSweep(): void {
@@ -77,18 +87,30 @@ class BoardSelectGesture implements GestureOwner {
 
     private async decide(): Promise<void> {
         await this.context.settled();
-        if (!this.valid()) { this.cancel('invalidated'); return; }
+        if (!this.valid()) { this.invalid(); return; }
         this.selectionFence = this.context.selection.getSnapshot(); this.initial = this.selectionFence.selected;
         // A revision moved by other work while the press is hit-tested asks again, as the release's query does: it is not the press failing.
-        let id: NodeId | null;
+        let press: PressHit;
         for (let attempt = 1; ; attempt++) {
-            try { id = await this.context.hit(this.down, this.controller.signal); break; }
+            try { press = await this.context.press(this.down, this.controller.signal); break; }
             catch (error) {
                 if (!isCancellation(error) || this.controller.signal.aborted || !this.valid() || attempt >= REGION_ATTEMPTS) throw error;
             }
         }
-        if (!this.valid()) { this.cancel('invalidated'); return; }
+        if (!this.valid()) { this.invalid(); return; }
+        // The empty inside of a shape with no fill is empty board: a drag from it draws the box and a click on it clears the
+        // selection. Taken as a hit, a box pressed on the empty inside of a default rectangle moved it 10 of 10 (Brave, real
+        // disk) and 6 of 6 (Chrome for Testing, OPFS), and on a copy of a person's board 4 of 5 plain boxes moved a rectangle.
+        // Selected by a click there, the rectangle's frame took the next drag as a move: click (to clear), then box, moved it
+        // 3 of 3. A shape that is already selected is still taken by its inside when DRAGGED (its frame moves it anyway, and
+        // Alt-drag from inside it must still copy it); a click there clears the selection, as a click on empty board inside any
+        // selection's frame does. Kept selected by that click, a box that had taken the rectangle with its strokes could not be
+        // cleared from inside it: box, click inside, box moved the rectangle (2 of 60 gestures in a mixed run, both this).
+        const id = press.id ?? (press.inside !== null && this.initial.includes(press.inside) ? press.inside : null);
         this.hit = this.brushOnly ? null : id;
+        this.byInside = this.hit !== null && press.id === null;
+        this.inside = this.brushOnly ? null : press.inside;
+        this.onText = press.id !== null && press.text;
         this.body = !this.brushOnly && id === null && !this.startKeys.shift && !this.startKeys.alt && this.initial.length > 0
             && this.context.insideSelection(this.down) && !(this.startKeys.accel && this.context.selectionHandleAt?.(this.down));
         if (this.body || (id !== null && this.initial.includes(id))) this.context.prewarm?.();
@@ -110,11 +132,14 @@ class BoardSelectGesture implements GestureOwner {
             finally { try { this.unregister?.(); } finally { this.unregister = undefined; this.release(); } }
         }
     }
+    // A query the board outran `REGION_ATTEMPTS` times in a row is staleness; anything else is an error, reported itself.
     private fail(error: unknown): void {
         if (this.cleaned || this.controller.signal.aborted) return;
-        try { this.cancel('invalidated'); }
+        try { this.end(!isCancellation(error) ? null : this.context.isCurrent() ? 'stale' : 'not-writable'); }
         finally { if (!isCancellation(error)) this.context.onError(error); }
     }
+    /** `valid()` failed: the board stopped being editable, or something else changed the selection under the box. */
+    private invalid(): void { this.end(this.context.isCurrent() ? 'interrupted' : 'not-writable'); }
     private region(): SelectRegion {
         return this.keys.alt && this.hit === null
             ? { kind: 'scribble', points: this.points }
@@ -183,7 +208,7 @@ class BoardSelectGesture implements GestureOwner {
     }
     update(samples: readonly RealSample[], keys: Modifiers): void {
         if (this.ended || this.cleaned) return;
-        if (!this.valid()) { this.cancel('invalidated'); return; }
+        if (!this.valid()) { this.invalid(); return; }
         try {
             this.keys = keys;
             for (const sample of samples) {
@@ -199,7 +224,8 @@ class BoardSelectGesture implements GestureOwner {
                 this.dragging = Math.hypot(surface.x - this.downSurface.x, surface.y - this.downSurface.y) >= this.context.dragThresholdCss;
             }
             if (this.transform && keys.alt !== this.transformAlt) {
-                const previous = this.transform; this.transform = null; previous.cancel('invalidated');
+                const previous = this.transform; this.transform = null;
+                if (previous.discard) previous.discard(); else previous.cancel('invalidated');
                 if (this.dragging) this.activateDrag();
             }
             else if (this.transform) this.transform.update(samples, keys);
@@ -212,7 +238,8 @@ class BoardSelectGesture implements GestureOwner {
     }
     finish(reason: FinishReason): void {
         if (this.ended || this.cleaned) return;
-        if (reason !== 'up' || !this.valid()) { this.cancel('invalidated'); return; }
+        if (!this.valid()) { this.invalid(); return; }
+        if (reason !== 'up') { this.end(reason === 'capture-lost' || reason === 'os-cancel' ? 'pointer' : reason === 'escape' || reason === 'undo' ? null : 'interrupted'); return; }
         this.ended = true;
         if (!this.settling()) return;
         if (this.hit !== undefined) this.complete();
@@ -224,7 +251,7 @@ class BoardSelectGesture implements GestureOwner {
             const unregister = this.context.registerSettling(() => this.cancel('invalidated'), false);
             this.unregister?.(); this.unregister = unregister;
         } catch (error) {
-            settle?.(); this.cancel('invalidated');
+            settle?.(); this.end(isCancellation(error) ? 'not-writable' : null);
             if (!isCancellation(error)) this.context.onError(error);
             return false;
         }
@@ -235,7 +262,7 @@ class BoardSelectGesture implements GestureOwner {
     }
     private complete(): void {
         if (this.finishing || this.cleaned) return;
-        if (!this.valid()) { this.cancel('invalidated'); return; }
+        if (!this.valid()) { this.invalid(); return; }
         this.finishing = true;
         try {
             this.context.preview(null);
@@ -247,15 +274,27 @@ class BoardSelectGesture implements GestureOwner {
             if (!this.dragging) {
                 this.sweep?.cancel(); this.sweep = null;
                 const additive = (this.keys.shift || this.keys.accel) && !this.keys.alt;
-                if (this.hit === null) {
-                    if (!additive) { this.context.selection.clear(); this.context.leaveFocusAt?.({ x: this.down.x, y: this.down.y }); }
+                const hit = this.byInside ? null : this.hit;
+                if (hit === null) {
+                    // A double-click on the empty inside of a shape with no fill opens its label (the text bridge's `dblclick`,
+                    // which asks `hit`), so its second click selects the shape, as anything else being edited is selected. Cleared
+                    // like a single click, the label was typed into a shape with no frame round it, the style panel had no font
+                    // or alignment rows for it, and nothing was selected once the edit ended.
+                    if (!additive && this.inside !== null && (this.down.clicks ?? 1) >= 2) this.context.selection.replace([this.inside]);
+                    else if (!additive) { this.context.selection.clear(); this.context.leaveFocusAt?.({ x: this.down.x, y: this.down.y }); }
                 }
-                else if (this.hit !== undefined) {
-                    if (additive) this.context.selection.toggle(this.hit);
+                else if (hit !== undefined) {
+                    if (additive) this.context.selection.toggle(hit);
                     else {
-                        const sole = this.hit !== null && !this.keys.alt && this.initial.length === 1 && this.initial[0] === this.hit;
-                        this.context.selection.replace([this.hit]);
-                        if (sole) void this.context.editTextAt?.(this.hit, { x: this.down.x, y: this.down.y }, this.down.pointerId, this.down.clicks ?? 1);
+                        const sole = !this.keys.alt && this.initial.length === 1 && this.initial[0] === hit;
+                        this.context.selection.replace([hit]);
+                        // A second click opens the text only where there is text (a label, a frame's title, a text or a note);
+                        // anywhere else on the item it takes a double-click or Enter. Opened by any click, a second click on the
+                        // empty inside of a selected rectangle started a label edit whose caret was nowhere near the pointer: the
+                        // next two boxes did nothing 3 of 3 and V was typed into the label 3 of 3.
+                        if (sole && (this.onText || (this.down.clicks ?? 1) >= 2)) {
+                            void this.context.editTextAt?.(hit, { x: this.down.x, y: this.down.y }, this.down.pointerId, this.down.clicks ?? 1);
+                        }
                     }
                 }
                 this.cleanup(); return;
@@ -271,18 +310,31 @@ class BoardSelectGesture implements GestureOwner {
                 }
             };
             void query().then(ids => {
-                if (!this.valid()) { this.cancel('invalidated'); return; }
+                if (!this.valid()) { this.invalid(); return; }
                 this.context.selection.replace(this.keys.shift ? [...this.initial, ...ids] : ids);
                 this.cleanup();
             }).catch(error => this.fail(error));
         } catch (error) { this.fail(error); }
     }
+    // Ended from outside: see `AsyncTransformGesture.cancel` for the reasons.
     cancel(reason: CancelReason): void {
+        this.end(reason === 'pointer' ? 'pointer' : reason !== 'invalidated' ? null : this.context.isCurrent() ? 'interrupted' : 'not-writable', reason);
+    }
+    /** Ends the gesture with nothing selected. `cause` says why when the person did not end it themselves; null when they did
+     * (Escape, undo) or when the failure is reported as an error already. A move under way reports itself (`transform`). */
+    private end(cause: DroppedCause | null, reason: CancelReason = 'invalidated'): void {
         if (this.cleaned) return;
+        const lost = cause !== null && this.dragging && this.transform === null;
         this.ended = true;
         this.restoreShown();
         try { this.sweep?.cancel(); }
-        finally { try { this.transform?.cancel(reason); } finally { this.transform = null; this.cleanup(); } }
+        finally {
+            try { this.transform?.cancel(reason); }
+            finally {
+                this.transform = null;
+                try { this.cleanup(); } finally { if (lost) { try { this.context.dropped?.(cause); } catch (error) { this.context.onError(error); } } }
+            }
+        }
     }
 }
 

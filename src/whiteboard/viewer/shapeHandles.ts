@@ -206,7 +206,7 @@ export function createShapeHandles(options: ShapeHandleOptions) {
         begin(hit: ShapeHandleHit, sample: RealSample, modifiers: Modifiers): GestureOwner | null {
             if (!current() || !selected) return null;
             const common = { runtime, id: selected, current, hold: options.hold, registerPending: options.registerPending,
-                settle: options.settle, registerSettling: options.registerSettling, landing: options.landing,
+                settle: options.settle, registerSettling: options.registerSettling, landing: options.landing, dropped: options.dropped,
                 show: options.show, waitUntilReady: options.waitUntilReady, armCommit: options.armCommit,
                 finishCommit: options.finishCommit, cancelCommit: options.cancelCommit,
                 clear: options.clear, error: options.error, cooperate: options.cooperate };

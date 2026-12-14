@@ -31,8 +31,9 @@ before/after pair.
   outside the source root, and your own check scripts belong outside it too.
 - **Toolbox** (`verify/lib/`, its README has every option): `serve.mjs` (`prepareApp`, `serveApp`),
   `browser.mjs`, `paths.mjs`, `vault.mjs` (`installVault`, `seedVault`, `readVaultFile`, `readWitness`,
-  `waitForVault`, `outsideChange`), `identity.mjs` (`bindServedBodies`), `counters.mjs`, `input.mjs`,
-  `reload.mjs`, `fast.mjs` (`openDocument`, `treeRow`), `report.mjs`. Fixture generators are in `verify/fixtures/`
+  `waitForVault`, `outsideChange`, `openRealVault`), `identity.mjs` (`bindServedBodies`), `counters.mjs`, `input.mjs`,
+  `reload.mjs`, `fast.mjs` (`openDocument`, `treeRow`), `board.mjs` (`humanDrag`, `drawHandMadeBoard`,
+  `settledSelection`, `selectionBox`, `boardNodes`, `boardNotices`, `auditCounters`), `report.mjs`. Fixture generators are in `verify/fixtures/`
   (PDFs via `fixtures/lib/pdf.mjs`). A complete worked example: `verify/guards/toolbox-smoke.mjs`.
 
 ## Recipe
@@ -125,10 +126,38 @@ on, wait until the present count stops moving (`presents().records.length`, or a
 
 ## Traps, each one cost a wrong verdict
 
-- **OPFS, not disk.** The native picker cannot open headless; `installVault` stubs it with a NAMED OPFS folder
-  (the OPFS root's name is `''`, which hides the vault name and disables Trash) and patches
+- **A complaint about a gesture is reproduced with that gesture, on a board a person would make.** Never start from a
+  seeded fixture of filled shapes, a press already inside a selection, `page.mouse` jumps with no time between them, or
+  a hook that slows the app until the suspected race appears: each of those proves a mechanism, none proves the
+  complaint. Two fixes for "the box does not work reliably / a resize pops back" were verified that way, passed, and
+  changed nothing for the person, because the board they were checked on held no default (unfilled) rectangle, the one
+  thing every hand-made board has. Draw the board with the tools (`board.mjs` `drawHandMadeBoard`: a page-sized
+  rectangle, nested default rectangles, strokes, a pasted picture inside a rectangle, a rectangle whose label was typed
+  and deleted, a labelled rectangle, a frame), make the gesture at a
+  hand's pace (`humanDrag`: a press, ~60 moves a second, a release), and judge it by what the person would see: the
+  selection once it has stopped changing (`settledSelection`), the selection frame (`selectionBox`) and **the saved
+  file** (`boardNodes`: a box that moved a shape is a failure whatever is selected). One gesture proves nothing about
+  "sometimes": run N seeded random ones and report k of N, before and after. **Then run the same on a copy of the
+  person's own board** (kept in scratch, never in the repo; press only where a 9 × 9 px patch of the screen is blank): a
+  third fix passed 30 of 30 on the hand-made board as it then was and still moved a rectangle on 18 of 25 boxes on a copy
+  of the real one, whose shapes carried the empty label an old board's shapes are converted with (the helper draws one
+  such shape now; the next cause will be something it does not draw). **Say which way the boxes were made**: with
+  Escape before each, or one after another as a person makes them. A press inside the frame of what the last box selected
+  moves that selection (the documented rule), so in a row 16 of 20 boxes on that copy moved something, before and after the
+  fix that took boxes made after Escape from 4 of 25 right to 21-24 of 25; a count from the first way says nothing about the
+  second. An undo can pan the view to what it restored: a script that maps screen points to board coordinates takes its
+  bearings again after each one (a stale mapping called 7 of 20 right selections wrong). A gesture the app gave up on shows
+  in `boardNotices` and in the audit's `board-input:dropped:*` counters (`auditCounters(page, 'board-input:')`).
+- **OPFS, not disk, unless you ask for disk.** The native picker cannot open headless; `installVault` stubs it with a NAMED
+  OPFS folder (the OPFS root's name is `''`, which hides the vault name and disables Trash) and patches
   `queryPermission`/`requestPermission`. Install it (and `installCounters`) before the page; they skip opaque
-  frames. Real-disk FSEvents and `.crswap` cannot be driven headless: say so rather than claim them.
+  frames. A real folder CAN be opened headless: `openRealVault({ origin, dir, profile, files })` launches the pinned
+  browser on a persistent profile in scratch, with file access allowed for the app's origin, and `mount(page)` drops the
+  folder on the page (CDP `Input.dispatchDragEvent`) as the answer to the app's picker; `read(path)` is Node reading the
+  disk. Use it when the question is about the disk itself: save timing, the versioned write, the DiskBar, outside
+  changes through the real observer, `.crswap`. For input and drawing it changes nothing (measured: the box checks and the plain
+  resize, move, turn and invert checks gave the same counts on OPFS and on a real folder, on HEAD and after), so those
+  need no second arm. It is one browser per vault, with no `bindServedBodies` and no fresh context: say which arm a result is from.
 - **Seed after `goto`**: `navigator.storage.getDirectory` is undefined on `about:blank`. OPFS is per context:
   re-seed every run.
 - **Notes open in Reading mode**: press ⌘E (`input.mjs` `editMode`) before typing or caret checks.
@@ -158,9 +187,12 @@ on, wait until the present count stops moving (`presents().records.length`, or a
   instead, which also hands the board the keyboard.
 - **A CDP mouse release names its button.** `Input.dispatchMouseEvent` `mouseReleased` needs `button: 'left'`; without
   it the release does not end the press, so the gesture stays open.
-- **Read a board's file after it saves.** The save is debounced 150 ms after the last change and held through a gesture
-  (`session/saveScheduler.ts`); a headless run measured about 1.3 s before the disk holds it. Wait ≥ 3 s after the last
-  change before reading the file, or the check reads the previous version.
+- **Read a board's file after it saves, by polling it.** The save is debounced 150 ms after the last change and held
+  through a gesture (`session/saveScheduler.ts`). Measured after a plain resize: on OPFS about 1.3 s; on a real folder a
+  median of 1.3 s and up to 3.4 s (2 of 60 over 3 s). A fixed wait reads the previous version now and then and reports a
+  change that did not land (a 3.3 s wait "lost" resizes that were on screen and on disk a moment later): poll the file
+  until it holds what the screen shows, give up after ~12 s, and only then call it lost. Its node records are sorted by
+  id, which is random: find a node by kind and place, never by index (two filled rectangles made "the" rectangle either).
 - **Leave the machine as you found it**: stop your server when the run ends (`app.stop()` in a `finally`), never
   take a port another server holds (5173 is Vite's default, likely someone's dev server), and delete builds and
   screenshots in scratch once their evidence is no longer needed.

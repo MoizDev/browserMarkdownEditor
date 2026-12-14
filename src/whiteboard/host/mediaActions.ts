@@ -26,8 +26,9 @@ export interface MediaActions {
     crop(id: NodeId, preset: PictureCropPreset): void;
     invert(id: NodeId): void;
     /** The I key: inverts the selected pictures in one step, leaving the rest of the selection (strokes, locked pictures, videos)
-     * as it is. False when there is nothing it could invert or a gesture is still under way. */
-    invertSelection(writable: boolean): boolean;
+     * as it is. False when there is nothing it could invert (the key is not taken); the reason, to show, when there is and the
+     * board refuses (read-only, or a pointer still held: a key under a settling hold is queued before it gets here). */
+    invertSelection(writable: boolean): boolean | string;
     cropSource(id: NodeId): PictureCropInfo | null;
     readOriginal(id: NodeId, signal: AbortSignal): Promise<Blob | null>;
     cropWindow(id: NodeId, window: CropWindow, circle: boolean): void;
@@ -71,13 +72,15 @@ export function createMediaActions(options: MediaActionOptions): MediaActions {
         invert(id) { commands.invert([id]); },
         invertSelection(writable) {
             const session = runtime.session, doc = session.doc;
-            if (!writable || session.isReadOnly || session.isGestureActive) return false;
             const ids = runtime.selection.getSnapshot().selected.filter(id => {
                 const node = doc.nodes.get(id);
                 if (!node || node.kind !== 'picture' || isLocked(doc, node)) return false;
                 return !(node.media && doc.media.get(node.media)?.mime.startsWith('video/'));
             });
             if (!ids.length) return false;
+            // The same sentences the picture menu's row gives (`selection`): a refused I used to do nothing and say nothing.
+            if (!writable || session.isReadOnly) return 'This canvas is read-only.';
+            if (session.isGestureActive) return 'Finish the current gesture first.';
             commands.invert(ids); return true;
         },
         cropSource(id) {

@@ -1,4 +1,7 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import { readCounters } from './counters.mjs';
+import { pin, pinnedChrome, sourceRoot } from './paths.mjs';
 
 async function beforeDeadline(promise, deadline, message) {
     let timer;
@@ -55,6 +58,81 @@ export async function installVault(context, { name }) {
         };
         window.showDirectoryPicker = async () => grant(await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true }));
     }, { name });
+}
+
+/**
+ * A vault on the REAL disk, with no native picker: the pinned Chrome for Testing on a throwaway persistent profile whose
+ * preferences allow the File System Access guards for the app's origin; `mount(page)` drops the folder on the page through
+ * CDP (a real `FileSystemDirectoryHandle`), and `showDirectoryPicker` then returns it. Nothing else is stubbed: permissions,
+ * writes (`.crswap` then rename), `FileSystemObserver` and file stats are Chrome's own.
+ *
+ * Use it for anything about saving, outside changes or the DiskBar. For input logic it changes nothing (measured: the same
+ * tables for box selection, resize and invert on OPFS and on disk). `dir` and `profile` must be outside the clone.
+ *
+ * @param {{ origin: string, dir: string, profile: string, files?: Record<string, string | Uint8Array>,
+ *   launchOptions?: { args?: string[] }, contextOptions?: object }} options `origin` is the served app's, with no trailing slash.
+ * @returns {Promise<{ context, identity, mount(page): Promise<void>, read(path: string): Promise<string>, close(): Promise<void> }>}
+ */
+export async function openRealVault({ origin, dir, profile, files = {}, launchOptions = {}, contextOptions = {} }) {
+    dir = resolve(dir); profile = resolve(profile);
+    for (const path of [dir, profile]) {
+        if (path === sourceRoot || path.startsWith(sourceRoot + sep)) throw new Error(`A real-disk vault and its profile live in scratch, never in the clone: ${path}`);
+    }
+    if (!/^https?:\/\/[^/]+$/.test(origin)) throw new Error('openRealVault needs the app origin, e.g. http://127.0.0.1:5661');
+    for (const [path, data] of Object.entries(files)) {
+        const target = join(dir, ...checkedPath(path));
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, data);
+    }
+    await mkdir(dir, { recursive: true });
+    await mkdir(join(profile, 'Default'), { recursive: true });
+    const allow = { [`${origin},*`]: { setting: 1 } };
+    await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({ profile: {
+        content_settings: { exceptions: { file_system_write_guard: allow, file_system_read_guard: allow, file_system_access_extended_permission: allow } },
+        default_content_setting_values: { file_system_write_guard: 1, file_system_read_guard: 1 },
+    } }));
+    const executablePath = await pinnedChrome();
+    const { chromium } = await import('playwright');
+    const context = await chromium.launchPersistentContext(profile, { ...contextOptions, ...launchOptions, headless: true, executablePath });
+    try {
+        const first = context.pages()[0] ?? await context.newPage();
+        const { product } = await (await context.newCDPSession(first)).send('Browser.getVersion');
+        if (!product.endsWith(`/${pin.version}`)) throw new Error(`Unpinned Chrome: ${product}; expected ${pin.version}`);
+        await context.addInitScript(() => {
+            if (window !== window.top) return;
+            let resolveDir;
+            const dropped = new Promise(done => { resolveDir = done; });
+            window.__bmeRealVault = null;
+            window.addEventListener('dragover', event => { if (!window.__bmeRealVault) event.preventDefault(); }, true);
+            window.addEventListener('drop', async event => {
+                if (window.__bmeRealVault) return;
+                event.preventDefault(); event.stopImmediatePropagation();
+                window.__bmeRealVault = await event.dataTransfer.items[0].getAsFileSystemHandle();
+                resolveDir(window.__bmeRealVault);
+            }, true);
+            window.showDirectoryPicker = () => dropped;
+        });
+        return {
+            context, identity: { version: pin.version, executablePath, profile, dir, realDisk: true },
+            async mount(page) {
+                const size = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+                const cdp = await context.newCDPSession(page);
+                const data = { items: [], files: [dir], dragOperationsMask: 1 };
+                for (const type of ['dragEnter', 'dragOver', 'drop']) {
+                    await cdp.send('Input.dispatchDragEvent', { type, x: Math.round(size.width / 2), y: Math.round(size.height / 2), data });
+                }
+                await page.waitForFunction(() => !!window.__bmeRealVault, null, { timeout: 10000 });
+                const granted = await page.evaluate(async () => await window.__bmeRealVault.queryPermission({ mode: 'readwrite' }));
+                if (granted !== 'granted') throw new Error(`The dropped vault folder is not writable: ${granted}`);
+                await cdp.detach();
+            },
+            read: path => readFile(join(dir, ...checkedPath(path)), 'utf8'),
+            async close() { await context.close(); },
+        };
+    } catch (error) {
+        await context.close();
+        throw error;
+    }
 }
 
 function checkedPath(path) {

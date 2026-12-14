@@ -70,6 +70,23 @@ OPFS is **not real disk**.
   Count is absolute since reset: exclude fixture/external closes. waitForVault(asyncCondition,
   {arg?,timeoutMs:10000,intervalMs:50,report}) awaits native reads, requires true, hard deadline
   ≤300000ms; records last value/polls/elapsed. **No async filesystem waitForFunction.** Assert content.
+  **Real disk:** openRealVault({origin,dir,profile,files?,launchOptions?,contextOptions?}) →
+  context/identity/mount(page)/read(path)/close. Launches the pinned CfT itself on a persistent
+  profile (file access allowed for `origin`), seeds `files` into `dir` with Node; `mount(page)` after
+  goto drops `dir` on the page as the picker's answer, then click Open Vault. `dir` and `profile`
+  must be in scratch (refused inside the clone). No bindServedBodies, no fresh context: one
+  browser per vault. For disk questions only (save timing, versioned writes, outside changes).
+- **board:** a person's gestures on a board. boardSurface → the pane's box; chooseTool(page,name);
+  humanDrag(page,from,to,{ms:700,holdMs?,button?,during?,at?}) presses, moves ~60 times a second and
+  releases (`during` runs once at fraction `at`, the pointer still down); drawStroke; pastePicture
+  (a `paste` event carrying a PNG, dispatched on the board); boardSelection → {total,selected} counts
+  from the status line, settledSelection once it stopped changing (quietMs 450);
+  selectionHandles → {rotate,resize[8]}, selectionBox → the frame's box; boardNodes(text) parses a
+  saved board; boardNotices → the notice stack's texts; auditCounters(page,prefix) (needs
+  `bme.renderAudit`). drawHandMadeBoard(page) draws the board to reproduce a gesture complaint on
+  (page rectangle larger than the view, nested default rectangles, six strokes, a picture inside a
+  rectangle, a rectangle whose label was typed and deleted, a labelled rectangle, a frame holding a stroke) and returns every box plus `blank` points; needs a 900×700
+  pane at 100% on a fresh board.
 - **input:** editMode/typeText/press/pointer/wheel use real driver input; await fontsReady before
   geometry/screenshots. **reload:** installReload before page; forceReload checks vanished marker
   and explicit arm. pinned-chrome uses native IDB; idb-shim recursively packs handles in dev,

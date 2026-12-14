@@ -63,6 +63,8 @@ export interface PointerSink {
   move(pointerId: number, samples: readonly RealSample[], modifiers: Modifiers, event: PointerEvent): void
   up(pointerId: number, samples: readonly RealSample[], modifiers: Modifiers, event: PointerEvent): void
   cancel(pointerId: number, reason: 'cancel' | 'capture-lost' | 'capture-failed'): void
+  /** A press that was not taken, and why. `'no-frame'`: no frame has been presented since the view was last shown. */
+  dropped?(reason: 'no-frame'): void
   hover?(event: PointerEvent): void
   captured?(pointerId: number): void
   contextMenu?(event: MouseEvent): void
@@ -177,7 +179,7 @@ export class PointerAcquisition {
 
   private down = (event: PointerEvent): void => {
     if (this.contacts.has(event.pointerId)) return
-    if (!this.mappings.ready()) return
+    if (!this.mappings.ready()) { this.sink.dropped?.('no-frame'); return }
     try {
       const sample = { ...this.sample(event), clicks: this.clicks(event) }
       if (!this.sink.down(sample, modifiers(event, this.mac), event)) return

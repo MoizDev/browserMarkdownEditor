@@ -1,5 +1,5 @@
 import type { Affine, PathCommand, Rect } from '../../platform/types';
-import type { ClipNode, EmbedNode, FigureNode, FrameNode, LinkcardNode, PictureNode, PolylineNode, StickyNode, TextNode } from '../model/nodes';
+import type { ClipNode, EmbedNode, FigureNode, FrameNode, LinkcardNode, Node, PictureNode, PolylineNode, StickyNode, TextNode } from '../model/nodes';
 import type { InkCoverage } from '../ink/outline';
 import { InkPickJob } from '../ink/pick';
 import type { InkPickQuery } from '../ink/pick';
@@ -15,7 +15,7 @@ import type { PathOp, Vec2 } from './path';
 import { polylinePath } from './polylines';
 import type { PolylineGeometryOptions } from './polylineTypes';
 import { pointPath, regionPath } from './pick';
-import { registerClippedNarrow, registerVectorNarrow } from './vectorNarrow';
+import { registerClippedNarrow, registerVectorNarrow, type VectorNarrowDescriptor } from './vectorNarrow';
 import type { PathPickOptions } from './pick';
 import { styleGeometryMetrics } from './styleMetrics';
 import type { KindGeometry, NarrowResult } from './types';
@@ -117,6 +117,28 @@ function textBounds(label: PositionedFigureText): Rect {
     if (!Number.isFinite(scale) || scale < 0) throw new RangeError('Invalid text scale');
     return { x: label.x + label.paint.ink.x * scale, y: label.y + label.paint.ink.y * scale,
         width: label.paint.ink.width * scale, height: label.paint.ink.height * scale };
+}
+/**
+ * Where a label's text is written: the box of its lines' glyph runs, null when nothing is written. This, not `textBounds`, is
+ * what a pointer, a box or the eraser can take a figure's label by. `paint.ink` starts from the whole layout box, and a
+ * figure's label is laid out in the figure's whole inside (`figureLabelRequest`: its width, `minHeight` its height), so with
+ * it as the label's pick area any label made the empty inside of a shape with no fill a grab surface again (measured: a
+ * rectangle labelled "hello" in its middle was taken by a click at 135 of 135 grid points across it; on a copy of a person's
+ * board, whose rectangles carry the empty label an old board's shapes are converted with, 18 of 25 boxes pressed on blank
+ * board moved a rectangle), and the eraser took such a shape from anywhere inside it.
+ */
+function writtenBounds(label: PositionedFigureText): Rect | null {
+    const scale = label.scale ?? 1;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const line of label.paint.lines) {
+        for (const fragment of line.fragments) {
+            if (!(fragment.width > 0) || !fragment.text.trim()) continue;
+            left = Math.min(left, fragment.x); right = Math.max(right, fragment.x + fragment.width);
+            top = Math.min(top, line.top); bottom = Math.max(bottom, line.bottom);
+        }
+    }
+    if (!(right > left) || !(bottom > top) || ![left, top, right, bottom, scale].every(Number.isFinite)) return null;
+    return { x: label.x + left * scale, y: label.y + top * scale, width: (right - left) * scale, height: (bottom - top) * scale };
 }
 function rectPath(rect: Rect): readonly PathOp[] {
     const { x, y, width: w, height: h } = rect;
@@ -343,6 +365,25 @@ export function prepareMediaBoxGeometry(node: Readonly<MediaBoxNode>, options: C
     return containerGeometry(box, outline, 0, true, options);
 }
 
+/**
+ * A shape with no fill and an outline. For Select, a box and the eraser it is what is painted (its outline, its marks and its
+ * label), never its empty inside: that inside looks like blank board, and treated as a grab surface a box pressed on it moved
+ * the shape instead (measured: a box pressed on the empty inside of a default rectangle moved it 10 of 10 on Brave with a real
+ * disk and 6 of 6 on Chrome for Testing with OPFS; on a copy of a person's board 4 of 5 plain boxes moved a rectangle). A new
+ * shape has no fill. A figure with neither fill nor outline keeps its inside, or nothing could take it. Arrows still bind to
+ * the inside (`attachments`), which this does not touch.
+ */
+export function isHollowFigure(node: Readonly<Node>): node is Readonly<FigureNode> {
+    return node.kind === 'figure' && node.fill === 'none' && node.dash !== 'none';
+}
+/** A figure's narrow descriptor reduced to what is painted when it is hollow (`isHollowFigure`); a dashed outline counts whole
+ * (`solid`), so a point between two dashes is still on it. Any other figure's descriptor is returned as it is. */
+export function paintedFigureNarrow(node: Readonly<FigureNode>, descriptor: VectorNarrowDescriptor | undefined): VectorNarrowDescriptor | undefined {
+    if (!descriptor || !isHollowFigure(node)) return descriptor;
+    return { parts: descriptor.parts.map(part => part.part !== 'body' ? part
+        : { ...part, paths: part.solid ?? part.paths, options: { ...part.options, interiorPaths: [] } }) };
+}
+
 export function prepareFigureGeometry(node: Readonly<FigureNode>, options: FigureGeometryOptions): FigureGeometry | undefined {
     const { pathError, lengthError, maxPieces, hitMarginCss, hitErrorCss, label } = options;
     if ((!node.label && label) || (node.label && (!label || label.paint.fontEpoch !== options.fontEpoch))) return undefined;
@@ -392,7 +433,8 @@ export function prepareFigureGeometry(node: Readonly<FigureNode>, options: Figur
     const boxLocal = { x: 0, y: 0, width: node.w, height };
     const optionsForBody: PathPickOptions = { interiorPaths: [interior],
         strokeRadiusLocal: node.dash === 'none' ? 0 : node.width / 2, marginCss: hitMarginCss, errorCss: hitErrorCss, maxSegments: maxPieces };
-    const labelPath = textBox ? rectPath(textBox) : null;
+    const written = label ? writtenBounds(label) : null;
+    const labelPath = written ? rectPath(written) : null;
     const labelOptions: PathPickOptions = { interiorPaths: labelPath ? [labelPath] : [], strokeRadiusLocal: 0,
         marginCss: 0, errorCss: hitErrorCss, maxSegments: maxPieces };
     const none: NarrowResult = { hit: false, distanceCss: Infinity, part: 'none' };

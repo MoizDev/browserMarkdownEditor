@@ -71,6 +71,24 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   `isInputGestureActive`), Escape/Delete/tool keys wait for it (`attach.ts` `runBound`), only the view's end or an undo cancels
   it, and a revision that moves meanwhile is prepared again, not abandoned (`LAND_ATTEMPTS`: a tool chosen on the bar writes
   `ui.tool`), never once applied (a transform's `applied` latch).
+  **A held move, resize or turn follows the same rule** (`AsyncTransformGesture.replan`, shared by hold and release): a plan
+  the board outran (it pins the revision, the selection snapshot and the font epoch) is prepared again from the same press, and
+  the hold previews again on every board change (`host.changed`; `attachView` clears the preview on each revision). Ended
+  instead, a corner held while Q wrote `view.toolLock` popped back 3 of 3. The old size shows for the frames the new plan takes
+  (under ~100 ms on a one-picture board). **A drag the person did not end and that was not applied says so**: the gesture calls
+  `dropped(cause)` (`DroppedCause` in `input/tool.ts`: `stale`, `not-writable`, `pointer`, `interrupted`), only once a preview
+  that changes something was shown or a box was being drawn; `selectServices` counts `board-input:dropped:<transform|handle|box>:<cause>`
+  in the render audit and shows a notice (`onDropped` → `ui.notice`) for all but `interrupted` (a tool key, Delete, focus
+  leaving the board, the view going). `'pointer'` is `CancelReason`'s: `PointerRouter.cancelContact` → `InputRouter.interrupt(
+  'pointer-lost')` → `owner.cancel('pointer')`. A press before the first presented frame counts `dropped:press:no-frame`, and
+  a refused `I` returns its reason (`mediaActions.invertSelection`) for a notice.
+  **The handle drags follow the same rule in their own code** (`refit` in `connectorHandles.ts`, `polylineHandles.ts`,
+  `connectorControlsGesture.ts`): an arrow's end, a line's point and a bend or label drag whose board moved only by revision
+  (or fonts) are pinned to the board as it is and go on, held or released, previewing again on each change
+  (`session.subscribe`); a changed arrow, selection or document still ends them, through `cancel(cause)` → `dropped`
+  (`droppedCause` in `input/tool.ts` maps a finish or cancel reason). Before, an arrow's end and a line's point held while Q
+  wrote `view.toolLock` popped back with no sign, 2 of 2 each on WebGL2 and canvas2d. A new handle gesture takes all three:
+  re-pin on a moved revision, re-preview on change, say why it ended.
   **Input lands at the apply; pixels at the presentation.** The preview's commit hold (`armCommit`) covers the apply only:
   `finishCommit` lets it go, and the committed overlay stands, valid at any later revision, until the base presents its commit
   (`preview.ts` `clear`/`presented`, `attachView` `previewOmission`), so a Delete or ⌘Z meanwhile neither doubles the picture
@@ -185,6 +203,29 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   stale; a live answer the board outran is asked again on the next input frame (`refreshMarquee`), never the end of the box
   (it vanished as edge scrolling began), and the press's hit query retries a moved revision. Handles: `viewer/selectionHandles.ts`, `shapeHandles.ts`, `stickyHandles.ts`; a coarse pointer draws
   them larger (`viewer/pointerKind.ts`).
+- **For Select a shape with no fill is what is painted; its empty inside is empty board** (`geom/providers.ts`
+  `isHollowFigure`: `fill: 'none'` with an outline, which is what a new shape is; `paintedFigureNarrow`). The press asks
+  `pointQuery.press` → `PressHit { id, inside, text }` (`tools/select.ts`): `id` is something painted, ranked above every
+  inside hit whatever the order (`better`); `inside` is the hollow shape whose empty inside holds the point (a selected one
+  first, else the smallest, never one whose box holds the whole view). The gesture takes hold of `id`, or of `inside` only when
+  that shape is already selected, and then only for a drag (its frame moves it anyway; Alt-drag must copy it). So on an
+  unselected shape's inside a drag draws the box, a right-click (`secondarySelect`) opens the board's menu and the hover outline
+  (`hitHover`) stays off; and a click on ANY hollow inside clears the selection, selected shape or not (`byInside`), as a click
+  on empty board inside a selection's frame does. A double-click there opens the shape's label (the text bridge's `dblclick`
+  asks `hit`), so its second click selects the shape (`BoardSelectGesture.inside`): left cleared, the label was typed into a
+  shape with no frame round it and no font or alignment rows in the style panel. The box and the Alt path ask their region `painted`, as the eraser does: a hollow shape is reached by
+  its outline, marks or label, or by enclosing it. **A figure's label is picked by its written text** (`providers.ts`
+  `writtenBounds`: its lines' glyph runs; none for an empty label), never by `paint.ink`, which is the label's layout box and
+  so the figure's whole inside: with it any label, even the empty one an old board's shapes are converted with, made the
+  inside a grab surface for the pointer, the box and the eraser (a copy of a person's board: 18 of 25 boxes moved a rectangle). `hit` (painted, else the inside's shape) is only for a double-click's label
+  edit, the style keys and `hitLocked`; `hitTarget` still takes the inside (an arrow binds there). Measured, with the inside as
+  a grab surface: a box pressed on it moved a default rectangle 10 of 10, a hand-made board got 0 of 30 random boxes right, a
+  default rectangle round a picture took the picture's click, resize and `I`; with a click there selecting the shape, click
+  (to clear) then box moved it 3 of 3; with a click there keeping a selected shape selected, box (taking the rectangle with its
+  strokes), click inside, box moved it (2 of 60 mixed gestures). **A click on the sole selected item opens its text only where there is text**
+  (`PressHit.text`: a label, a frame's title, a text, a note; `locate(…, onText)` for a click made while another text is
+  open); anywhere else it takes Enter or a double-click (a second click on a selected rectangle's inside opened a label edit
+  that swallowed the next two boxes and took V as text, 3 of 3).
 - Creation: `viewer/creationTools.ts` (`boardCreationTool`: figure, text, sticky, frame, connector, polyline) and the
   text tool in `text/edit/tool.ts`. With grid mode on, every figure and frame rounds its origin and size, and a note its
   centre; an arrow's free start rounds to the grid (`input/gridCreation.ts` `gridBox`, `gridPoint`). A frame's border double-click fits it to its children (`viewer/frameBorderFit.ts`).
@@ -287,8 +328,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   in the document's media store (`media/store.ts`); decoding runs in `media/decode.worker.ts`. SVG and video decode
   in opaque contained frames (`contained-frames` skill).
 - `I` (`media.invert`) inverts every selected picture in one history step (`host/mediaActions.ts` `invertSelection`): all go
-  back to normal when all were inverted, else all invert; locked pictures, videos and other items are left as they are. The
-  picture menu's row inverts the one picture.
+  back to normal when all were inverted, else all invert; locked pictures, videos and other items are left as they are. With
+  a picture to invert and a board that refuses (read-only, a pointer still held) it returns the reason, shown as a notice.
+  The picture menu's row inverts the one picture.
 - **Crop is in-canvas**: `components/whiteboard/NativePictureCrop.tsx` (the crop bar and the floating controls over
   the picture) with `pictureCropStore.ts`, `nativeCropGeometry.ts` and the geometry in `media/crop.ts`. Enter applies,
   Escape cancels, and a click outside applies; a press on the bar (aspect, zoom, Fit) is not outside, and Apply or an

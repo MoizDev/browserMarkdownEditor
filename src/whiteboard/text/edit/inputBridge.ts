@@ -50,7 +50,7 @@ export function createTextInputBridge(ports: TextInputRoutingPorts): TextInputBr
                     return manager.start(target.node);
                 } catch (error) { ports.error(error); return false; }
             };
-            const target = ports.locate(x, y, request.signal);
+            const target = ports.locate(x, y, request.signal, false);
             if (isDeferred(target)) {
                 void Promise.resolve(target).then(resolve).catch(error => {
                     try { report(error); } catch { /* Error reporting must not leave a rejected input task. */ }
@@ -70,7 +70,7 @@ export function createTextInputBridge(ports: TextInputRoutingPorts): TextInputBr
             setTimeout(() => {
                 if (!ports.isCurrent()) return;
                 const controller = new AbortController();
-                void Promise.resolve(ports.locate(down.x, down.y, controller.signal)).then(target => {
+                void Promise.resolve(ports.locate(down.x, down.y, controller.signal, true)).then(target => {
                     if (target && typeof target === 'object' && ports.isCurrent()) manager.start(target.node);
                 }).catch(error => { if (!controller.signal.aborted) ports.error(error); });
             }, 0);

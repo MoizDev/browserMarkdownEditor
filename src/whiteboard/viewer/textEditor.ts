@@ -47,7 +47,7 @@ export interface BoardTextEditorOptions {
     readonly render: ReturnType<typeof createBoardRenderServices>;
     readonly engine: ViewerEngine;
     readonly preview: BoardPreview;
-    readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit'>;
+    readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit' | 'press'>;
     readonly camera: CameraController;
     readonly viewport: () => Viewport;
     readonly overlay: HTMLElement;
@@ -380,8 +380,15 @@ export function createBoardTextEditor(options: BoardTextEditorOptions) {
             const point = transformPoint(back, { x, y }), box = paint.ink;
             return point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height;
         },
-        async locate(x, y, signal) {
-            const world = clientWorld(x, y), id = await options.point.hit(world, 'mouse', signal);
+        async locate(x, y, signal, onText) {
+            const world = clientWorld(x, y);
+            let id: NodeId | null;
+            if (onText) {
+                // A click made while another text is open follows the select gesture's rule: it opens text only where there is text.
+                const press = await options.point.press(world, 'mouse', signal);
+                if (press.id === null || !press.text) return null;
+                id = press.id;
+            } else id = await options.point.hit(world, 'mouse', signal);
             if (!id) return 'blank';
             const node = doc.nodes.get(id), text = node && nodeText(node);
             if (!node || !text) return null;

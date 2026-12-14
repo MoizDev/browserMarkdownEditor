@@ -1,3 +1,4 @@
+import { auditCount } from '../../platform/render/renderAudit'
 import { PointerAcquisition, type MappingHistory, type PointerSink } from './pointer'
 import { PenContactTransitions } from './penTransitions'
 import { InputRouter } from './router'
@@ -94,6 +95,8 @@ export class PointerRouter<Context, Pressed = unknown> {
         if (this.refused.delete(id)) return
         this.cancelContact(id, reason)
       },
+      // Counted, never queued: a press before the board's first presented frame has no mapping to be placed through.
+      dropped: reason => auditCount('board-input', `dropped:press:${reason}`),
       hover: event => options.hover?.(event),
       contextMenu: options.contextMenu,
       error: (error, id) => options.error?.(error, id),
@@ -241,7 +244,7 @@ export class PointerRouter<Context, Pressed = unknown> {
       this.pen.end([], { shift: false, alt: false, accel: false, control: false }, end); return
     }
     this.pointerId = null
-    try { options.router.interrupt(options.token, 'os-cancel') } finally { this.released(end) }
+    try { options.router.interrupt(options.token, 'pointer-lost') } finally { this.released(end) }
   }
   publishPendingInk(): boolean { return this.pen?.publishPending() ?? false }
   modifiersChanged(modifiers: Modifiers): void {

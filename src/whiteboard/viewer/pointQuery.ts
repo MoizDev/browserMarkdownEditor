@@ -2,7 +2,7 @@ import type { Affine, Rect, ViewState } from '../../platform/types';
 import { cameraTransform, worldToSurface } from '../../platform/render/camera';
 import { isCancellation } from '../../platform/workers/envelope';
 import { worldPose, worldToLocal } from '../change/coordinates';
-import { compose } from '../geom/affine';
+import { compose, inverse, transformPoint } from '../geom/affine';
 import type { ConnectorGeometry } from '../geom/connectorTypes';
 import type { PathOp, Vec2 } from '../geom/path';
 import { createAttachmentPointJob } from '../geom/attachmentPointJob';
@@ -14,8 +14,8 @@ import type { PathPickOptions } from '../geom/pick';
 import { pointInTransformedFrame } from '../geom/frameContainment';
 import { boardFrameAncestors } from '../geom/ancestorFrames';
 import { resolvePolylineAttachments } from '../geom/polylineAttachments';
-import { preparePolylineGeometry } from '../geom/providers';
-import { createVectorPointJob, vectorNarrowDescriptor } from '../geom/vectorNarrow';
+import { isHollowFigure, paintedFigureNarrow, preparePolylineGeometry } from '../geom/providers';
+import { createVectorPointJob, vectorNarrowDescriptor, type VectorNarrowDescriptor } from '../geom/vectorNarrow';
 import { createClippedVectorPointJob } from '../geom/clippedVectorPointJob';
 import type { InputKind, NarrowResult, PointQuery } from '../geom/types';
 import type { BoardRuntime } from '../host/runtime';
@@ -26,6 +26,7 @@ import type { Attachment, Node, ConnectorNode } from '../model/nodes';
 import type { SpatialRef } from '../pick';
 import type { BoardVectorGeometry } from '../render/vectorGeometry';
 import { selectableAtFocus } from '../selection';
+import type { PressHit } from '../tools/select';
 import { yieldToHost } from '../../platform/yieldToHost';
 
 export interface BoardPointQueryOptions {
@@ -40,11 +41,30 @@ export interface BoardPointQueryOptions {
     readonly onError: (error: unknown) => void;
 }
 export interface BoardTargetHit { readonly id: NodeId; readonly localToWorld: Affine; readonly logicalBox: Readonly<Rect> }
-interface Candidate { readonly id: NodeId; readonly rank: number; readonly result: NarrowResult; readonly target?: BoardTargetHit }
+interface Candidate {
+    readonly id: NodeId; readonly rank: number; readonly result: NarrowResult; readonly target?: BoardTargetHit;
+    /** Set only for a hit on the empty inside of a shape with no fill (`isHollowFigure`): that shape's world area. */
+    readonly inside?: number;
+    /** The candidate is in the selection the query was asked under. */
+    readonly chosen: boolean;
+    /** The hit is on text a click opens: the node's own label or title, or a text or a note. */
+    readonly text: boolean;
+}
 const miss: NarrowResult = { hit: false, distanceCss: Infinity, part: 'none' };
+const noPress: PressHit = Object.freeze({ id: null, inside: null, text: false });
 const priority = (part: NarrowResult['part']): number => part === 'handle' ? 3 : part === 'label' || part === 'title' ? 2 : 0;
-const better = (a: Candidate, b: Candidate) => priority(a.result.part) > priority(b.result.part)
-    || (priority(a.result.part) === priority(b.result.part) && a.rank > b.rank);
+// Something painted beats the empty inside of a shape with no fill whatever their order: the inside looks like blank board, so
+// what shows through it is what the person pointed at. Ranked by order alone, a default rectangle drawn round a picture took the
+// picture's click, its handles resized the rectangle and I found no picture. Between two insides a selected shape wins (a press
+// inside it takes hold of it, whatever is nested in it), then the smaller shape (the innermost of nested ones), then the order.
+const better = (a: Candidate, b: Candidate) => {
+    if ((a.inside === undefined) !== (b.inside === undefined)) return a.inside === undefined;
+    if (a.inside !== undefined && b.inside !== undefined) {
+        if (a.chosen !== b.chosen) return a.chosen;
+        if (a.inside !== b.inside) return a.inside < b.inside;
+    }
+    return priority(a.result.part) > priority(b.result.part) || (priority(a.result.part) === priority(b.result.part) && a.rank > b.rank);
+};
 function cancelled(): DOMException { return new DOMException('Point query became stale', 'AbortError'); }
 function rectPath(rect: { x: number; y: number; width: number; height: number }): readonly PathOp[] {
     return [{ op: 'M', p: { x: rect.x, y: rect.y } }, { op: 'L', p: { x: rect.x + rect.width, y: rect.y } },
@@ -114,7 +134,12 @@ async function connectorPoint(node: Readonly<ConnectorNode>, geometry: Connector
 }
 
 export function createBoardPointQuery(options: BoardPointQueryOptions): {
+    /** What is at the point: something painted, else the shape with no fill whose empty inside holds it (a double-click's label
+     * edit, the style keys). Select's press, click and right-click do not ask this: see `press`. */
     hit(point: Vec2, input: InputKind, signal: AbortSignal, quiet?: boolean): Promise<NodeId | null>;
+    /** What a Select press at the point takes hold of, and so what a click or a right-click there selects (`PressHit`). */
+    press(point: Vec2, input: InputKind, signal: AbortSignal): Promise<PressHit>;
+    /** As `press().id`: the hover outline never promises a move the press will not make. */
     hitHover(point: Vec2, input: InputKind, signal: AbortSignal): Promise<NodeId | null>;
     hitTarget(point: Vec2, input: InputKind, signal: AbortSignal): Promise<BoardTargetHit | null>;
     hitLocked(point: Vec2, input: InputKind, signal: AbortSignal): Promise<NodeId | null>;
@@ -202,7 +227,7 @@ export function createBoardPointQuery(options: BoardPointQueryOptions): {
                     const prepared = await options.geometry.prepareForPick(node, combined, undefined, camera.z);
                     check();
                     if (!scene.ready || scene.resolveSpatial(ref)?.id !== resolved.id || scene.resolveSpatial(ref)?.rank !== resolved.rank) throw cancelled();
-                    let result = miss, ambiguous = false, target: BoardTargetHit | undefined;
+                    let result = miss, ambiguous = false, target: BoardTargetHit | undefined, inside: number | undefined;
                     const localToSurface = compose(matrix, ref.localToWorld);
                     if (node.kind === 'stroke') {
                         if (!prepared.ink) throw new Error('Stroke picking geometry is unavailable');
@@ -267,18 +292,39 @@ export function createBoardPointQuery(options: BoardPointQueryOptions): {
                             if (result.hit && !ambiguous) target = { id: node.id, localToWorld: ref.localToWorld, logicalBox: attachment.logicalBox };
                         } else {
                             void vector.key;
-                            const descriptor = vectorNarrowDescriptor(vector);
-                            if (descriptor) {
-                                const job = frameClips.length ? createClippedVectorPointJob(descriptor, query, frameClips) : createVectorPointJob(descriptor, query);
-                                try {
-                                    for (;;) {
-                                        const value = job.step({ deadline: performance.now() + 3, maxWork: 128 });
-                                        if (value.status === 'pending') { await tick(); continue; }
-                                        if (value.status === 'hit') { result = value.result; if (frameClips.length) clipUncertain = false; }
-                                        else if (value.status === 'uncertain') { result = { hit: true, distanceCss: 0, part: value.part }; ambiguous = true; }
-                                        break;
+                            const full = vectorNarrowDescriptor(vector);
+                            if (full) {
+                                const narrow = async (descriptor: VectorNarrowDescriptor): Promise<'hit' | 'miss' | 'uncertain'> => {
+                                    const job = frameClips.length ? createClippedVectorPointJob(descriptor, query, frameClips) : createVectorPointJob(descriptor, query);
+                                    try {
+                                        for (;;) {
+                                            const value = job.step({ deadline: performance.now() + 3, maxWork: 128 });
+                                            if (value.status === 'pending') { await tick(); continue; }
+                                            if (value.status === 'hit') { result = value.result; if (frameClips.length) clipUncertain = false; }
+                                            else if (value.status === 'uncertain') { result = { hit: true, distanceCss: 0, part: value.part }; ambiguous = true; }
+                                            return value.status;
+                                        }
+                                    } finally { job.cancel(); }
+                                };
+                                // A shape with no fill is asked for what is painted first; only a miss there asks for its inside.
+                                const painted = isHollowFigure(node) ? paintedFigureNarrow(node, full) : undefined;
+                                if (!painted) await narrow(full);
+                                else if (await narrow(painted) === 'miss' && await narrow(full) !== 'miss') {
+                                    // A shape whose box holds the whole view is the page the person is working on, not a thing on it: a
+                                    // click on it deselects (tldraw's rule too). Selected instead, a person's 9,520-unit rectangle took
+                                    // every click on its board, and its frame then captured every later drag as a move.
+                                    const back = inverse(ref.localToWorld, 1e12), box = vector.boxLocal;
+                                    const right = camera.x + viewport.width / camera.z, bottom = camera.y + viewport.height / camera.z;
+                                    const coversView = !!back && [[camera.x, camera.y], [right, camera.y], [right, bottom], [camera.x, bottom]].every(([x, y]) => {
+                                        const local = transformPoint(back, { x, y });
+                                        return local.x >= box.x && local.x <= box.x + box.width && local.y >= box.y && local.y <= box.y + box.height;
+                                    });
+                                    if (coversView) { result = miss; ambiguous = false; }
+                                    else {
+                                        const m = ref.localToWorld;
+                                        inside = Math.abs(m[0] * m[3] - m[1] * m[2]) * box.width * box.height;
                                     }
-                                } finally { job.cancel(); }
+                                }
                             } else result = vector.point(query);
                             if (targetMode && result.hit) ambiguous = true;
                         }
@@ -286,7 +332,9 @@ export function createBoardPointQuery(options: BoardPointQueryOptions): {
                     check();
                     if (result.hit) {
                         ambiguous ||= !targetMode && clipUncertain && (outsideFrame || node.kind === 'stroke' || result.distanceCss !== 0);
-                        const candidate = { id: selected, rank: resolved.rank, result, ...(target ? { target } : {}) };
+                        const text = selected === node.id && (result.part === 'label' || result.part === 'title' || node.kind === 'text' || node.kind === 'sticky');
+                        const candidate: Candidate = { id: selected, rank: resolved.rank, result, text, chosen: selection.selected.includes(selected),
+                            ...(inside !== undefined ? { inside } : {}), ...(target ? { target } : {}) };
                         if (ambiguous) rememberUncertain(candidate);
                         else if (!selectionResult.winner || (targetMode ? candidate.rank > selectionResult.winner.rank : better(candidate, selectionResult.winner))) selectionResult.winner = candidate;
                     }
@@ -325,7 +373,15 @@ export function createBoardPointQuery(options: BoardPointQueryOptions): {
     }
     return {
         async hit(point, input, signal, quiet) { return (await run(point, input, signal, false, false, quiet))?.id ?? null; },
-        async hitHover(point, input, signal) { return (await run(point, input, signal, false, false, true, true))?.id ?? null; },
+        async press(point, input, signal) {
+            const found = await run(point, input, signal, false);
+            if (!found) return noPress;
+            return found.inside === undefined ? { id: found.id, inside: null, text: found.text } : { id: null, inside: found.id, text: false };
+        },
+        async hitHover(point, input, signal) {
+            const found = await run(point, input, signal, false, false, true, true);
+            return found && found.inside === undefined ? found.id : null;
+        },
         async hitLocked(point, input, signal) {
             const id = (await run(point, input, signal, false, true))?.id ?? null;
             return id !== null && options.runtime.session.doc.nodes.get(id)?.locked ? id : null;

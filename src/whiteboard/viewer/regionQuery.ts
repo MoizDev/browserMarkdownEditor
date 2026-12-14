@@ -12,7 +12,7 @@ import { createClippedFilledPolygonJob } from '../geom/clippedFilledPolygonJob';
 import type { PointClipContour } from '../geom/clippedPointPathJob';
 import { createPolygonPathJob } from '../geom/polygonPathJob';
 import { resolvePolylineAttachments } from '../geom/polylineAttachments';
-import { preparePolylineGeometry } from '../geom/providers';
+import { paintedFigureNarrow, preparePolylineGeometry } from '../geom/providers';
 import { clippedNarrowDescriptor, createVectorRegionJob, vectorNarrowDescriptor, type VectorNarrowDescriptor } from '../geom/vectorNarrow';
 import { createClippedVectorRegionJob } from '../geom/clippedVectorRegionJob';
 import { orient2d } from '../geom/predicates';
@@ -91,11 +91,6 @@ function clipPolygon(subject: readonly Vec2[], clip: readonly ExactPoint[]): Vec
     });
 }
 const yieldToTask = yieldToHost;
-function paintedFigure(node: Readonly<FigureNode>, descriptor: VectorNarrowDescriptor | undefined): VectorNarrowDescriptor | undefined {
-    if (!descriptor || node.fill !== 'none' || node.dash === 'none') return descriptor;
-    return { parts: descriptor.parts.map(part => part.part !== 'body' ? part
-        : { ...part, paths: part.solid ?? part.paths, options: { ...part.options, interiorPaths: [] } }) };
-}
 
 export function createBoardRegionQuery(options: BoardRegionQueryOptions) {
     const { runtime } = options;
@@ -263,7 +258,7 @@ export function createBoardRegionQuery(options: BoardRegionQueryOptions) {
                         } finally { resolvedLine.release(); }
                     }
                     void vector.key;
-                    const descriptor = (painted && node.kind === 'figure' ? paintedFigure(node, vectorNarrowDescriptor(vector)) : vectorNarrowDescriptor(vector))
+                    const descriptor = (painted && node.kind === 'figure' ? paintedFigureNarrow(node, vectorNarrowDescriptor(vector)) : vectorNarrowDescriptor(vector))
                         ?? (partialFrame ? clippedNarrowDescriptor(vector) : undefined);
                     if (descriptor) {
                         if (decomposedContainment && query.kind === 'polygon') {

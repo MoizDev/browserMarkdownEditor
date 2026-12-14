@@ -38,7 +38,23 @@ export interface Modifiers {
 
 export type GestureKind = 'ink' | 'erase' | 'laser' | 'node-edit' | 'pan' | 'pinch' | 'zoom-brush' | 'marquee'
 export type FinishReason = 'up' | 'flush' | 'capture-lost' | 'os-cancel' | 'tool-change' | 'escape' | 'undo'
-export type CancelReason = 'undo' | 'escape' | 'invalidated'
+/** `'pointer'`: the browser took the pointer away mid-gesture (`pointercancel`, a lost capture, a rejected pointer batch). */
+export type CancelReason = 'undo' | 'escape' | 'invalidated' | 'pointer'
+/**
+ * Why a gesture the person did not end was not applied (`selectServices` `dropped`, counted as `board-input:dropped:…`):
+ * - `'stale'`: the board kept changing under it (`LAND_ATTEMPTS` plans or queries in a row outrun);
+ * - `'not-writable'`: the board stopped being editable (read-only, hidden, its session ended);
+ * - `'pointer'`: the browser took the pointer away;
+ * - `'interrupted'`: something else ended it: a tool key or Delete pressed mid-drag, focus leaving the board, the view going.
+ *   Counted only: the person asked for most of these.
+ */
+export type DroppedCause = 'stale' | 'not-writable' | 'pointer' | 'interrupted'
+/** Why a gesture ended from outside (`finish` without an up, or `cancel`), as a `DroppedCause`: null when the person ended it. */
+export function droppedCause(reason: FinishReason | CancelReason, writable: boolean): DroppedCause | null {
+  if (reason === 'escape' || reason === 'undo') return null
+  if (reason === 'pointer' || reason === 'capture-lost' || reason === 'os-cancel') return 'pointer'
+  return writable ? 'interrupted' : 'not-writable'
+}
 
 export interface GestureOwner {
   readonly pointerIds: ReadonlySet<number>

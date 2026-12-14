@@ -8,6 +8,19 @@ import type { Vec2 } from '../geom/path';
 export type SelectRegion =
     | Readonly<{ kind: 'marquee'; start: Vec2; end: Vec2; containment: boolean }>
     | Readonly<{ kind: 'scribble'; points: readonly Vec2[] }>;
+/** What a Select press finds under the pointer. For Select a shape with no fill is its outline, its marks and its label; its
+ * empty inside is empty board: a drag from it draws a box, a click on it clears the selection (`geom/providers.ts`
+ * `isHollowFigure`). Only a shape that is already selected is taken by its inside (`inside`), and only by a drag. */
+export interface PressHit {
+    /** What a drag from this point takes hold of, and a click selects: something painted. Null on empty board, the empty inside
+     * of a shape with no fill included. */
+    readonly id: NodeId | null;
+    /** The shape with no fill whose empty inside holds the point, when nothing painted does: a selected one first, else the
+     * innermost; never one whose box holds the whole view. */
+    readonly inside: NodeId | null;
+    /** Whether a click here on the sole selected item opens its text: a label, a frame's title, a text or a note. */
+    readonly text: boolean;
+}
 export interface SelectToolContext {
     readonly selection: SelectionState;
     readonly dragThresholdCss: number;

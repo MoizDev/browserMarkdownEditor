@@ -1,3 +1,5 @@
+import type { DroppedCause } from './tool';
+
 /** What a pointer gesture needs from its view to land once released (`whiteboard-editing`: a released gesture lands; it is
  * not pending work). */
 export interface ReleasedLandingHost {
@@ -9,6 +11,8 @@ export interface ReleasedLandingHost {
      * committing through (`selectServices` `editLanding`). `completesTool`: the work hands the tool back once it lands, so a press
      * queued behind it is resolved with the tool as it is then. */
     landing(options?: { readonly completesTool?: boolean }): () => void;
+    /** A drag the person saw under way that then was not applied, and why (`selectServices` `dropped`). */
+    dropped?(cause: DroppedCause): void;
 }
 export interface ReleasedLanding {
     readonly settle: () => void;

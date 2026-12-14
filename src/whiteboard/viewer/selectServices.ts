@@ -1,4 +1,4 @@
-import { auditTimed } from '../../platform/render/renderAudit';
+import { auditCount, auditTimed } from '../../platform/render/renderAudit';
 import { cameraChanged, forgetCamera } from './cameraCache';
 import { inverse } from '../geom/affine';
 import { commonResizeRotation } from '../geom/transforms';
@@ -28,7 +28,7 @@ import type { BoardRuntime } from '../host/runtime';
 import type { EraserContext } from '../input/basicTools';
 import type { SweptSelectionCursor, SweepPoint, SweepQueueServices } from '../input/sweepQueue';
 import type { NodeId } from '../model/ids';
-import { CLICK_SLOP_CSS, sampleSurface, type GestureOwner, type InputToken, type Modifiers, type RealSample } from '../input/tool';
+import { CLICK_SLOP_CSS, sampleSurface, type DroppedCause, type GestureOwner, type InputToken, type Modifiers, type RealSample } from '../input/tool';
 import { leafResizeHandleGesture, rotationHandleGesture, translationHandleGesture } from '../input/transformGestures';
 import { prepareFrameDrop } from '../input/frameDrop';
 import { fitFrameAtBorder } from './frameBorderFit';
@@ -39,7 +39,7 @@ import { createStyleShortcuts } from './styleShortcuts';
 import { createBackToContent } from './backToContent';
 import { createKeyboardContext, type KeyboardContextRequest } from './keyboardContext';
 import type { createBoardRenderServices } from '../render/services';
-import type { SelectRegion, SelectToolContext } from '../tools/select';
+import type { PressHit, SelectRegion, SelectToolContext } from '../tools/select';
 import { boardSelectTool, type BoardSelectGestureContext } from '../input/selectGesture';
 import { enterGroupAtPoint, leaveGroupAtPoint } from '../input/groupFocus';
 import type { createBoardPointQuery } from './pointQuery';
@@ -66,7 +66,7 @@ export interface BoardSelectServicesOptions {
     readonly inputToken: InputToken;
     readonly cameraChanged: () => void;
     readonly sampleToSurface: (sample: RealSample) => Vec2;
-    readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit' | 'hitTarget' | 'hitLocked'>;
+    readonly point: Pick<ReturnType<typeof createBoardPointQuery>, 'hit' | 'press' | 'hitTarget' | 'hitLocked'>;
     readonly region: Pick<ReturnType<typeof createBoardRegionQuery>, 'region'>;
     readonly preview: Pick<BoardPreview, 'showOps' | 'waitUntilReady' | 'waitUntilIdle' | 'armCommit' | 'finishCommit' | 'cancelCommit' | 'committing' | 'advance' | 'withdraw' | 'clear'>;
     readonly overlay: HTMLElement;
@@ -82,11 +82,18 @@ export interface BoardSelectServicesOptions {
     readonly cropFromHandle?: (id: NodeId, edge: { readonly dx: -1 | 0 | 1; readonly dy: -1 | 0 | 1 }, pointer: { readonly pointerId: number; readonly x: number; readonly y: number }) => boolean;
     onError(error: unknown): void;
     onKeptLocked?(ids: readonly NodeId[]): void;
+    /** A gesture the person did not end was not applied: the sentence to show them. */
+    onDropped?(message: string): void;
     toggleWhiteboardTheme?(): void;
     openKeyboardContextMenu?(request: KeyboardContextRequest): void;
 }
 const IDENTITY = [1, 0, 0, 1, 0, 0] as const;
 const FRAME_BORDER_CSS = 6;
+const DROPPED_WHY: Readonly<Record<Exclude<DroppedCause, 'interrupted'>, string>> = {
+    stale: 'the board kept changing while you made it.',
+    'not-writable': 'this board cannot be edited right now.',
+    pointer: 'the pointer was interrupted.',
+};
 export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const { runtime, render } = options, session = runtime.session, doc = session.doc;
     const token = Object.freeze({ ...options.token });
@@ -183,6 +190,19 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     });
     const onLandingChanged = (listener: () => void) => { landingListeners.add(listener); return () => { landingListeners.delete(listener); }; };
     const transformLanding = { settle: () => session.beginGesture('settling'), registerSettling, landing: markLanding, revision: () => session.doc.rev };
+    // A drag the person saw under way and did not end themselves, then not applied, never goes without a trace: three
+    // investigations of "the resize pops right back" had nothing to read. Counted for verify runs (`board-input:dropped:…` in the
+    // render audit) and, unless the person's own key ended it (`'interrupted'`), said in a notice.
+    const dropped = (kind: 'transform' | 'handle' | 'box', cause: DroppedCause) => {
+        auditCount('board-input', `dropped:${kind}:${cause}`);
+        if (cause === 'interrupted') return;
+        try { options.onDropped?.(`${kind === 'box' ? 'That selection was not made' : 'That change was not applied'}: ${DROPPED_WHY[cause]}`); }
+        catch (error) { report(error); }
+    };
+    // What a held move, resize or turn needs on top of landing: to hear the board change under it (it previews again) and to
+    // say when it was dropped.
+    const transformHost = { ...transformLanding, changed: (listener: () => void) => session.subscribe(listener),
+        dropped: (cause: DroppedCause) => dropped('transform', cause) };
     const settled = (): Promise<void> => settling.size
         ? new Promise(wake => { settledWaiters.add({ work: new Set(settling.keys()), wake }); }) : Promise.resolve();
     const cancelSettling = (undo: boolean): boolean => {
@@ -222,6 +242,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         hint: connectorHints.setTarget, binding: connectorHints.setBinding, editText: options.editSticky,
         sampleToSurface: physicalSurface, alwaysSnap: options.alwaysSnap ?? (() => false), guides: setGuides,
         invalidate: requestFrame, hold: () => session.beginGesture(), registerPending, ...transformLanding, land: run => landEdit(run),
+        dropped: cause => dropped('handle', cause),
         show: ops => showTransform(ops), waitUntilReady: options.preview.waitUntilReady, waitUntilIdle: options.preview.waitUntilIdle,
         armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
         clear: () => clearTransform(), resolveAttachment: (point, signal, request) => attachments.resolve(point, signal, request), error: report });
@@ -239,9 +260,12 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     };
     // A box's or a scribble's query is asked of the view it was projected through (`at`): its region is in world units, so a camera
     // moving while it runs (a wheel, edge scrolling) cannot make the answer wrong. Checked against the live camera, it went stale.
+    // Both ask for what is painted (`painted`), as the eraser does: a shape with no fill is reached by its outline, its marks or
+    // its label, or by enclosing it. Counting its empty inside, a box drawn wholly inside nested default rectangles over blank
+    // board selected all 3 of them, and the selection's frame then spanned the board and took the next drag as a move.
     const doRegion = async (points: readonly Vec2[], radiusCss: number, signal: AbortSignal) => {
         check(signal); const view = options.camera(), css = points.map(point => worldToSurface(point, view.camera));
-        return options.region.region({ kind: 'swept', points: css, radiusCss, localToSurface: IDENTITY }, signal, { at: view });
+        return options.region.region({ kind: 'swept', points: css, radiusCss, localToSurface: IDENTITY }, signal, { at: view, painted: true });
     };
     const beginSweep = (from: SweepPoint, to: SweepPoint, topOnly: boolean, radius: number): SweptSelectionCursor => {
         const controller = new AbortController(), revision = doc.rev;
@@ -278,22 +302,23 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         sceneRevision: () => doc.rev, now: () => performance.now(), schedule: (callback, onDrop) => options.inputFrames.schedule(callback, onDrop),
         preview(ids) { previewIds = new Set(ids); requestFrame(); },
     };
+    const press = async (sample: RealSample, signal: AbortSignal): Promise<PressHit> => {
+        check(signal); const revision = doc.rev;
+        const point = { x: sample.x, y: sample.y }, input = sample.source === 'keyboard' ? 'mouse' : sample.source;
+        const found = await options.point.press(point, input, signal); check(signal);
+        if (doc.rev !== revision) throw new DOMException('Board changed during selection query', 'AbortError');
+        return found;
+    };
     const select: SelectToolContext = {
         selection: runtime.selection, dragThresholdCss: CLICK_SLOP_CSS, scribble,
         hold: () => session.beginGesture(), registerPending, toSurface, isCurrent: mutable,
-        async hit(sample, signal) {
-            check(signal); const revision = doc.rev;
-            const point = { x: sample.x, y: sample.y }, input = sample.source === 'keyboard' ? 'mouse' : sample.source;
-            const id = await options.point.hit(point, input, signal); check(signal);
-            if (doc.rev !== revision) throw new DOMException('Board changed during selection query', 'AbortError');
-            return id;
-        },
+        async hit(sample, signal) { return (await press(sample, signal)).id; },
         async region(region, signal) {
             check(signal); const view = options.camera();
             if (region.kind === 'scribble') return doRegion(region.points, 6, signal);
             const a = worldToSurface(region.start, view.camera), b = worldToSurface(region.end, view.camera);
             return options.region.region({ kind: 'polygon', containment: region.containment, localToSurface: IDENTITY,
-                points: [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }] }, signal, { at: view });
+                points: [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }] }, signal, { at: view, painted: true });
         },
         preview(value) { regionPreview = value; if (!value) previewIds.clear(); if ((!value || value.kind === 'marquee') && current()) writeRegion(options.camera().camera); requestFrame(); },
         beginTransform(sample, _hit, modifiers) {
@@ -302,7 +327,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
             check(); const ids = runtime.selection.getSnapshot().selected;
             return translationHandleGesture(sample, modifiers, { runtime, ids, current: mutable,
                 zoom: () => options.camera().camera.z, alwaysSnap: options.alwaysSnap ?? (() => false) }, {
-                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformLanding,
+                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformHost,
                 show: (ops, live) => showTransform(ops, live === true), waitUntilReady: options.preview.waitUntilReady,
                 armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
                 guides: setGuides, clear() { setGuides([]); clearTransform(); }, error: report,
@@ -793,7 +818,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
                 return null;
             }
             const ids = [...runtime.selection.getSnapshot().selected], host = {
-                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformLanding,
+                hold: () => session.beginGesture(), registerPending, current: mutable, ...transformHost,
                 show: (ops: readonly Op[]) => showTransform(ops), waitUntilReady: options.preview.waitUntilReady,
                 armCommit: options.preview.armCommit, finishCommit: options.preview.finishCommit, cancelCommit: options.preview.cancelCommit,
                 guides: setGuides, clear: () => { setGuides([]); clearTransform(); }, error: report,
@@ -862,7 +887,9 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         if (!mutable() || runtime.tools.getSnapshot().active.id !== 'select') return;
         const before = runtime.selection.getSnapshot();
         if (before.selected.length && selectionHandles.contains(world)) return;
-        const id = await options.point.hit(world, 'mouse', signal);
+        // What a press there would take hold of: the empty inside of a shape with no fill is empty board here too. Selected by
+        // the right-click, the shape's frame took the next drag as a move (right-click, Escape, box: the rectangle moved 3 of 3).
+        const { id } = await options.point.press(world, 'mouse', signal);
         if (signal.aborted || !current() || runtime.selection.getSnapshot() !== before) return;
         if (id !== null) { if (!before.selected.includes(id)) runtime.selection.replace([id]); }
         else if (before.selected.length) runtime.selection.clear();
@@ -891,9 +918,10 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
         if (id.startsWith('nudge.')) return nudge(id.slice('nudge.'.length), false) || viewRefused();
         return navigate(id) || transform(id);
     };
-    const selectContext: BoardSelectGestureContext = { ...select, sampleToSurface: physicalSurface, beginHandle, editTextAt: options.editTextAt,
+    const selectContext: BoardSelectGestureContext = { ...select, press, sampleToSurface: physicalSurface, beginHandle, editTextAt: options.editTextAt,
         brushOverHandle: sample => shapeHandles.isEndOrLabel(physicalSurface(sample), sample.time),
         settle: () => session.beginGesture('settling'), registerSettling, settled,
+        dropped: cause => dropped('box', cause),
         frame: (callback, onDrop) => options.inputFrames.schedule(callback, onDrop),
         insideSelection: sample => selectionHandles.contains({ x: sample.x, y: sample.y }, sample.time),
         selectionHandleAt: sample => selectionHandles.hit(physicalSurface(sample), sample.source === 'touch', sample.time) !== null,

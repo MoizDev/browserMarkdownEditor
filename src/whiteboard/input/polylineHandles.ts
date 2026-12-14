@@ -9,7 +9,7 @@ import { PointerPace } from './pointerPace';
 import type { BoardRuntime } from '../host/runtime';
 import type { NodeId } from '../model/ids';
 import { worldPose } from '../change/coordinates';
-import type { CancelReason, FinishReason, GestureOwner, Modifiers, RealSample } from './tool';
+import { droppedCause, type CancelReason, type DroppedCause, type FinishReason, type GestureOwner, type Modifiers, type RealSample } from './tool';
 import { isCancellation } from '../../platform/workers/envelope';
 import { LAND_ATTEMPTS, takeLanding, type ReleasedLandingHost } from './landing';
 
@@ -52,25 +52,40 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
     const { runtime } = options, session = runtime.session, doc = session.doc, owner = session.owner;
     const selection = runtime.selection.getSnapshot(), pointerIds = new Set([first.pointerId]);
     let release = options.hold(), revision = doc.rev, landed: (() => void) | undefined, attempts = 0;
-    let sample = first, keys = modifiers, sequence = 0, ended = false, cleaned = false;
+    let sample = first, keys = modifiers, sequence = 0, ended = false, cleaned = false, shown = false;
     const pace = new PointerPace(first);
     const current = () => !cleaned && options.current() && session.owner === owner && session.doc === doc
         && doc.rev === revision && runtime.selection.getSnapshot() === selection;
     let controller: AbortController | undefined, preview: PolylineControlPreview | undefined, unregister: (() => void) | undefined;
+    // `attachView` clears the preview on every revision change, so a point held at rest would show its old place until the
+    // pointer next moved: the hold previews again as the board changes.
+    const stopChanged = session.subscribe(() => {
+        if (ended || cleaned || current()) return;
+        if (refit()) void render(false); else cancel(outrun());
+    });
     const cleanup = () => {
         if (cleaned) return; cleaned = true; controller?.abort();
-        try { preview?.release(); } finally {
-            try { options.snap?.guides([]); } finally { try { options.clear(); } finally { try { landed?.(); } finally { try { unregister?.(); } finally { release(); } } } }
+        try { stopChanged(); } finally {
+            try { preview?.release(); } finally {
+                try { options.snap?.guides([]); } finally { try { options.clear(); } finally { try { landed?.(); } finally { try { unregister?.(); } finally { release(); } } } }
+            }
         }
     };
-    const cancel = () => { if (cleaned) return; ended = true; sequence++; cleanup(); };
-    try { unregister = options.registerPending(cancel); } catch (error) { release(); throw error; }
-    // Released, the edit lands with only the revision it was pressed on moved (a tool chosen on the bar): it is prepared again
-    // against the board as it is, since every attempt reads the line afresh. Anything else that changed still ends it.
-    const reland = (commit: boolean): boolean => {
-        if (!commit || !ended || cleaned || doc.rev === revision || ++attempts >= LAND_ATTEMPTS || !options.current()
+    // Ends the drag without applying it. `cause` says why when the person did not end it themselves and had seen it under way.
+    const cancel = (cause: DroppedCause | null = null) => {
+        if (cleaned) return; ended = true; sequence++; cleanup();
+        if (cause !== null && shown) { try { options.dropped?.(cause); } catch (error) { options.error(error); } }
+    };
+    const outrun = (): DroppedCause => options.current() ? 'stale' : 'not-writable';
+    try { unregister = options.registerPending(() => cancel(droppedCause('invalidated', options.current()))); } catch (error) { stopChanged(); release(); throw error; }
+    // A point whose board moved only by revision (a tool chosen on the bar, Q, another pane's edit landing) is pinned to the board
+    // as it is and goes on, held or released: every attempt reads the line afresh. Taken as the end of the drag during the hold
+    // (measured: a line's point held while Q wrote `view.toolLock` popped back with no sign 2 of 2 on WebGL2 and 2 of 2 on canvas2d),
+    // anything that changed the board mid-drag undid it. A changed selection or document, or `LAND_ATTEMPTS` in a row, still ends it.
+    const refit = (): boolean => {
+        if (cleaned || doc.rev === revision || ++attempts >= LAND_ATTEMPTS || !options.current()
             || session.owner !== owner || session.doc !== doc || runtime.selection.getSnapshot() !== selection) return false;
-        revision = doc.rev; void render(true); return true;
+        revision = doc.rev; return true;
     };
     const render = async (commit: boolean) => {
         const turn = ++sequence, raw = { x: sample.x, y: sample.y }, detach = keys.accel;
@@ -98,15 +113,15 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
                     : { kind: 'move', index: options.index, point, detach }, signal: request.signal,
                 current: active, cooperate: options.cooperate });
             if (cleaned || request.signal.aborted || turn !== sequence) return;
-            if (!current()) { if (!reland(commit)) cancel(); return; }
+            if (!current()) { if (refit()) void render(commit); else cancel(outrun()); return; }
             options.snap?.guides(guides);
             if (commit) {
                 const notebook = result.ops.length ? await prepareNotebookTransform({ runtime, ids: [options.id], preview: result,
                     signal: request.signal, current: active, cooperate: options.cooperate }) : null;
                 try {
-                    options.show(notebook?.ops ?? result.ops); await options.waitUntilReady(request.signal);
+                    options.show(notebook?.ops ?? result.ops); shown = true; await options.waitUntilReady(request.signal);
                     if (cleaned || request.signal.aborted || turn !== sequence) return;
-                    if (!current()) { if (!reland(commit)) cancel(); return; }
+                    if (!current()) { if (refit()) void render(commit); else cancel(outrun()); return; }
                     options.armCommit();
                     try {
                         if (notebook) { const applied = runtime.session.apply({ origin: 'tool', label: 'Edit polyline', ops: notebook.ops }); applied.release(); result.release(); }
@@ -115,11 +130,11 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
                     } catch (error) { options.cancelCommit(); throw error; }
                     cleanup();
                 } finally { notebook?.release(); }
-            } else { preview = result; result = undefined; options.show(preview.ops); }
+            } else { preview = result; result = undefined; options.show(preview.ops); if (preview.ops.length) shown = true; attempts = 0; }
         } catch (error) {
             if (!cleaned && !request.signal.aborted && turn === sequence) {
-                if (isCancellation(error) && reland(commit)) return;
-                try { if (current() && !isCancellation(error)) options.error(error); } finally { cancel(); }
+                if (isCancellation(error) && refit()) { void render(commit); return; }
+                try { if (current() && !isCancellation(error)) options.error(error); } finally { cancel(isCancellation(error) ? outrun() : null); }
             }
         } finally { result?.release(); }
     };
@@ -128,7 +143,7 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
         kind: 'node-edit', pointerIds,
         update(samples, next) {
             if (ended || cleaned) return;
-            if (!current()) { cancel(); return; }
+            if (!current() && !refit()) { cancel(outrun()); return; }
             keys = next;
             const following = samples.filter(value => pointerIds.has(value.pointerId));
             pace.observe(following);
@@ -137,7 +152,8 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
         },
         finish(reason: FinishReason) {
             if (ended || cleaned) return;
-            if (reason !== 'up' || !current()) { cancel(); return; }
+            if (reason !== 'up') { cancel(droppedCause(reason, options.current())); return; }
+            if (!current() && !refit()) { cancel(outrun()); return; }
             options.onFinishUp?.(); ended = true;
             // Released, the edit lands; it is not pending work. Kept pending, a press right after letting go cancelled it and the
             // vertex jumped back (as a resize popped back).
@@ -148,7 +164,7 @@ export function polylineHandleGesture(first: RealSample, modifiers: Modifiers, o
             } catch (error) { try { if (!isCancellation(error)) options.error(error); } finally { cancel(); } return; }
             void render(true);
         },
-        cancel(_reason: CancelReason) { cancel(); },
+        cancel(reason: CancelReason) { cancel(droppedCause(reason, options.current())); },
     };
 }
 

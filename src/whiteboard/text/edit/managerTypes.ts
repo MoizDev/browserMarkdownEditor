@@ -34,7 +34,9 @@ export type TextInputHit = { readonly node: NodeId } | 'blank' | null;
 export interface TextInputRoutingPorts {
     readonly manager: TextEditingManager;
     selected(): NodeId | null;
-    locate(clientX: number, clientY: number, signal: AbortSignal): TextInputHit | Promise<TextInputHit>;
+    /** The text at a client point. `onText` (a plain click): a node only when the point is on its text (a label, a frame's title,
+     * a text or a note), else null. Otherwise (a double-click): any item that can hold text, and `'blank'` on empty board. */
+    locate(clientX: number, clientY: number, signal: AbortSignal, onText: boolean): TextInputHit | Promise<TextInputHit>;
     captureHit(): () => boolean;
     isCurrent(): boolean;
     error(error: unknown): void;

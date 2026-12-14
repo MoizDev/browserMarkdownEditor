@@ -15,7 +15,7 @@ import { projectBoardGeometrySets } from '../model/overlayDoc';
 import type { AttachmentRequest } from '../viewer/attachments';
 import { bindingSegments, elbowHintOf, type BindingSegment, type ElbowHint } from '../viewer/connectorHints';
 import { BindingPrecision, PRECISE_HOLD_MS } from './bindingPrecision';
-import type { CancelReason, FinishReason, GestureOwner, Modifiers, RealSample } from './tool';
+import { droppedCause, type CancelReason, type DroppedCause, type FinishReason, type GestureOwner, type Modifiers, type RealSample } from './tool';
 import { LAND_ATTEMPTS, takeLanding, type ReleasedLandingHost } from './landing';
 import { isCancellation } from '../../platform/workers/envelope';
 
@@ -44,7 +44,7 @@ const ANGLE_STEP = Math.PI / 12;
 
 export function connectorEndHandleGesture(first: RealSample, modifiers: Modifiers, options: ConnectorEndHandleOptions): GestureOwner {
     const { runtime } = options, session = runtime.session, doc = session.doc, owner = session.owner;
-    let revision = doc.rev, landed: (() => void) | undefined, attempts = 0;
+    let revision = doc.rev, landed: (() => void) | undefined, attempts = 0, pin = 0, shown = false;
     const selection = runtime.selection.getSnapshot(), node = doc.nodes.get(options.id), controller = new AbortController();
     if (!node || node.kind !== 'connector' || isLocked(doc, node) || session.isReadOnly) throw new Error('Connector endpoint is not editable');
     const otherTerminal = options.terminal === 'start' ? 'end' : 'start', otherEnd = node[otherTerminal].attach;
@@ -59,25 +59,47 @@ export function connectorEndHandleGesture(first: RealSample, modifiers: Modifier
     let release = options.hold();
     const current = () => !controller.signal.aborted && options.current() && session.owner === owner && session.doc === doc && doc.rev === revision
         && !session.isReadOnly && runtime.selection.getSnapshot() === selection && (font === undefined || runtime.render.text.fonts.epoch === font);
+    // `attachView` clears the preview on every revision change, so an end held at rest would show its old place until the pointer
+    // next moved: the hold previews again as the board changes.
+    const stopChanged = session.subscribe(() => {
+        if (ended || cleaned || current()) return;
+        if (refit()) void render(false); else cancel(outrun());
+    });
     const cleanup = () => {
         if (cleaned) return; cleaned = true; clearTimeout(wake); wake = undefined; options.hint?.(null); options.binding?.(null);
-        try { options.clear(); } finally { try { scope?.release(); } finally { try { landed?.(); } finally { try { unregister?.(); } finally { release(); } } } }
+        try { stopChanged(); } finally {
+            try { options.clear(); } finally { try { scope?.release(); } finally { try { landed?.(); } finally { try { unregister?.(); } finally { release(); } } } }
+        }
     };
-    const cancel = () => { if (cleaned) return; ended = true; generation++; controller.abort(); request?.abort(); cleanup(); };
-    try { unregister = options.registerPending(cancel); } catch (error) { release(); throw error; }
-    const acquire = () => acquireBoardGeometryScope(runtime, [node.id], { signal: controller.signal, current }).then(prepared => {
-        if (controller.signal.aborted) { prepared.release(); throw new DOMException('Connector handle ended', 'AbortError'); }
-        scope = prepared; font = runtime.render.text.fonts.epoch; return prepared;
-    });
+    // Ends the drag without applying it. `cause` says why when the person did not end it themselves and had seen it under way.
+    const cancel = (cause: DroppedCause | null = null) => {
+        if (cleaned) return; ended = true; generation++; controller.abort(); request?.abort(); cleanup();
+        if (cause !== null && shown) { try { options.dropped?.(cause); } catch (error) { options.error(error); } }
+    };
+    const outrun = (): DroppedCause => options.current() && !session.isReadOnly ? 'stale' : 'not-writable';
+    try { unregister = options.registerPending(() => cancel(droppedCause('invalidated', options.current()))); } catch (error) { stopChanged(); release(); throw error; }
+    // Only the latest pin may become the scope: one a newer pin replaced lets go of what it prepared.
+    const acquire = () => {
+        const mine = ++pin;
+        return acquireBoardGeometryScope(runtime, [node.id], { signal: controller.signal, current }).then(prepared => {
+            if (controller.signal.aborted || mine !== pin) { prepared.release(); throw new DOMException('Connector handle ended', 'AbortError'); }
+            scope = prepared; font = runtime.render.text.fonts.epoch; return prepared;
+        });
+    };
     let source = acquire();
-    // Released, an end whose board moved only by revision (a tool chosen on the bar) while the arrow itself stayed as it was is
-    // prepared again, its geometry pinned anew. A changed arrow, selection or document still ends it.
-    const reland = (commit: boolean): boolean => {
-        if (!commit || !ended || cleaned || controller.signal.aborted || doc.rev === revision || ++attempts >= LAND_ATTEMPTS || !options.current()
+    // An end whose board moved only by revision or fonts (a tool chosen on the bar, Q, another pane's edit landing) while the arrow
+    // itself stayed as it was is pinned to the board as it is and goes on, held or released: the drag is the person's, the pin is
+    // only derived from it. Taken as the end of the drag during the hold (measured: an arrow's end held while Q wrote
+    // `view.toolLock` popped back with no sign 2 of 2 on WebGL2 and 2 of 2 on canvas2d), anything that changed the board mid-drag undid
+    // it. A changed arrow, selection or document, or `LAND_ATTEMPTS` pins in a row outrun, still ends it.
+    const refit = (): boolean => {
+        const moved = doc.rev !== revision || (font !== undefined && runtime.render.text.fonts.epoch !== font);
+        if (!moved || cleaned || controller.signal.aborted || ++attempts >= LAND_ATTEMPTS || !options.current() || session.isReadOnly
             || session.owner !== owner || session.doc !== doc || doc.nodes.get(node.id) !== node || runtime.selection.getSnapshot() !== selection) return false;
         const stale = scope; scope = undefined; font = undefined; revision = doc.rev;
         stale?.release();
-        source = acquire(); void render(true); return true;
+        source.catch(() => undefined);
+        source = acquire(); return true;
     };
     const render = async (commit: boolean) => {
         const turn = ++generation; request?.abort(); const localRequest = new AbortController(); request = localRequest;
@@ -153,17 +175,17 @@ export function connectorEndHandleGesture(first: RealSample, modifiers: Modifier
                     signal: localRequest.signal, current: active, cooperate: options.cooperate });
                 try {
                     const finalOps = notebook?.ops ?? ops;
-                    options.show(finalOps); await options.waitUntilReady(localRequest.signal); check();
+                    options.show(finalOps); shown = true; await options.waitUntilReady(localRequest.signal); check();
                     options.armCommit();
                     try { const applied = session.apply({ origin: 'tool', label: 'Move connector endpoint', ops: finalOps }); applied.release(); options.finishCommit(); }
                     catch (error) { options.cancelCommit(); throw error; }
                     ended = true; controller.abort(); cleanup();
                 } finally { notebook?.release(); }
-            } else options.show(ops);
+            } else { options.show(ops); shown = true; attempts = 0; }
         } catch (error) {
             if (!cleaned && !localRequest.signal.aborted && turn === generation) {
-                if (isCancellation(error) && reland(commit)) return;
-                try { if (current()) options.error(error); } finally { cancel(); }
+                if (isCancellation(error) && commit === ended && refit()) { void render(commit); return; }
+                try { if (current()) options.error(error); } finally { cancel(isCancellation(error) ? outrun() : null); }
             }
         } finally { try { final?.release(); } finally { preview?.release(); } }
     };
@@ -171,7 +193,8 @@ export function connectorEndHandleGesture(first: RealSample, modifiers: Modifier
     return {
         kind: 'node-edit', pointerIds: new Set([first.pointerId]),
         update(samples, next) {
-            if (ended || !current()) { if (!ended) cancel(); return; }
+            if (ended) return;
+            if (!current() && !refit()) { cancel(outrun()); return; }
             keys = next;
             const before = lastSurface;
             for (const value of samples) if (value.pointerId === first.pointerId) {
@@ -187,7 +210,9 @@ export function connectorEndHandleGesture(first: RealSample, modifiers: Modifier
         },
         finish(reason: FinishReason) {
             if (ended) return;
-            if (reason !== 'up' || !current() || !moved) { cancel(); return; }
+            if (reason !== 'up') { cancel(droppedCause(reason, options.current())); return; }
+            if (!moved) { cancel(); return; }
+            if (!current() && !refit()) { cancel(outrun()); return; }
             ended = true;
             // Released, the end lands; it is not pending work (a press right after letting go cancelled it, and the end jumped back).
             try {
@@ -197,6 +222,6 @@ export function connectorEndHandleGesture(first: RealSample, modifiers: Modifier
             } catch (error) { try { if (!isCancellation(error)) options.error(error); } finally { cancel(); } return; }
             void render(true);
         },
-        cancel(_reason: CancelReason) { cancel(); },
+        cancel(reason: CancelReason) { cancel(droppedCause(reason, options.current())); },
     };
 }

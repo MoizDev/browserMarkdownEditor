@@ -84,15 +84,17 @@ export class InputRouter<Context> {
     return true
   }
 
-  interrupt(token: InputToken, reason: 'escape' | 'undo' | 'flush' | 'os-cancel'): boolean {
+  /** `'pointer-lost'`: the browser took the pointer away (`pointercancel`, a lost capture). It ends the gesture as `'os-cancel'`
+   * does, and tells the owner so (`CancelReason` `'pointer'`): a drag dropped that way says why. */
+  interrupt(token: InputToken, reason: 'escape' | 'undo' | 'flush' | 'os-cancel' | 'pointer-lost'): boolean {
     if (!this.isCurrent(token) || !this.owner) return false
     const owner = this.owner
     this.owner = null
     const release = this.takeRelease()
     try {
-      if (owner.kind === 'ink') owner.finish(reason)
+      if (owner.kind === 'ink') owner.finish(reason === 'pointer-lost' ? 'os-cancel' : reason)
       else if (reason === 'flush' && (owner.kind === 'pan' || owner.kind === 'pinch' || owner.kind === 'laser')) owner.finish(reason)
-      else owner.cancel(reason === 'undo' ? 'undo' : reason === 'escape' ? 'escape' : 'invalidated')
+      else owner.cancel(reason === 'undo' ? 'undo' : reason === 'escape' ? 'escape' : reason === 'pointer-lost' ? 'pointer' : 'invalidated')
     } finally { release?.() }
     return true
   }

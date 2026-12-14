@@ -4,7 +4,7 @@ import { createBoardRotationPlan, type BoardRotationOptions, type BoardRotationP
 import { createBoardTranslationPlan, type BoardTranslationOptions, type BoardTranslationPreview } from '../geom/runtimeTranslation';
 import { snapBoardBounds, type BoardSnapGuide } from '../geom/runtimeSnap';
 import { acquireBoardGeometryScope } from '../commands/geometryScope';
-import type { CancelReason, FinishReason, GestureOwner, Modifiers, RealSample } from './tool';
+import type { CancelReason, DroppedCause, FinishReason, GestureOwner, Modifiers, RealSample } from './tool';
 import { PointerPace } from './pointerPace';
 import { prepareFrameDrop, type FrameDropPlan } from './frameDrop';
 import { createDuplicateDragPlan, type DuplicateDragPreview } from './duplicateDrag';
@@ -29,6 +29,8 @@ export interface AsyncTransformGestureHost extends ReleasedLandingHost {
     guides?(guides: readonly BoardSnapGuide[]): void;
     clear(): void;
     error(error: unknown): void;
+    /** Calls back whenever the board changes (a transaction's notice); returns its unsubscribe. */
+    changed?(listener: () => void): () => void;
 }
 interface Plan<Preview extends { readonly ops: readonly Op[] }> {
     preview(sample: RealSample, modifiers: Modifiers, signal: AbortSignal, commit: boolean): Promise<Preview>;
@@ -44,12 +46,16 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
     private release: () => void;
     private unregister: (() => void) | undefined;
     private landed: (() => void) | undefined;
+    private stopChanged: (() => void) | undefined;
     private request: AbortController | undefined;
     private plan: Plan<Preview> | undefined;
     private sample: RealSample;
     private modifiers: Modifiers;
     private generation = 0;
-    private prepared = 0;
+    // The revision the preview on screen was last asked at: a board that moves under a resting pointer is previewed again.
+    private seen: number;
+    // A preview that changes something was shown: only then is an end without an apply a change the person lost (`dropped`).
+    private shown = false;
     private ended = false;
     private cleaned = false;
     // Set once the commit changed the document: a cancellation thrown after the apply (a plan's `finally` cleanup) would otherwise
@@ -62,38 +68,82 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
         this.release = host.hold();
         try { this.unregister = host.registerPending(() => this.cancel('invalidated')); }
         catch (error) { this.release(); throw error; }
+        this.seen = host.revision();
+        // `attachView` clears the preview on every revision change (a preview computed against the old document must not outlive
+        // it), so a held pointer at rest would show the old size until it next moved: the hold previews again as the board changes.
+        this.stopChanged = host.changed?.(() => {
+            const revision = this.host.revision();
+            if (revision === this.seen) return;
+            this.seen = revision;
+            if (!this.ended && !this.cleaned) void this.render();
+        });
         this.ready = this.prepare();
         void this.render();
     }
-    /** Every plan pins `doc.rev` synchronously as it starts, so the revision read here is the one it was prepared against. */
+    /** Every plan pins `doc.rev` (and the selection snapshot and the font epoch) synchronously as it starts. */
     private prepare(): Promise<Plan<Preview>> {
-        this.prepared = this.host.revision();
         return this.create(this.controller.signal).then(plan => {
             if (this.controller.signal.aborted || !this.host.current()) { plan.cancel(); throw new DOMException('Transform view ended', 'AbortError'); }
             this.plan = plan; return plan;
         });
     }
+    /**
+     * A plan the board outran (its revision, selection snapshot or fonts moved under it) is prepared again from the same press,
+     * ids and handle: the transform is the person's, the plan is only derived from it. The hold and the release share this rule.
+     * Taken as the end of the gesture during the hold (measured: a corner held while Q wrote `view.toolLock` popped back 3 of 3,
+     * drawn at its old size while the button was still down, and the release did nothing), anything else that changed the board
+     * mid-drag undid the drag in silence. False when it is not staleness: applied already, a real error, a board that can no
+     * longer be edited, or `LAND_ATTEMPTS` plans in a row outrun.
+     */
+    private replan(error: unknown, attempt: number): boolean {
+        if (this.applied || !isCancellation(error) || attempt >= LAND_ATTEMPTS || !this.host.current()) return false;
+        const stale = this.plan; this.plan = undefined;
+        try { stale?.cancel(); } catch (failure) { this.host.error(failure); }
+        this.ready = this.prepare();
+        return true;
+    }
+    /** Ends the gesture without applying it. `cause` says why when the person did not end it themselves; null when they did
+     * (Escape, undo) or when the failure is reported as an error already. */
+    private end(cause: DroppedCause | null): void {
+        if (this.cleaned) return;
+        const lost = cause !== null && this.shown && !this.applied;
+        this.ended = true; this.generation++; this.controller.abort(); this.request?.abort();
+        try { this.plan?.cancel(); }
+        finally { try { this.cleanup(); } finally { if (lost) { try { this.host.dropped?.(cause); } catch (error) { this.host.error(error); } } } }
+    }
+    /** Why a plan's failure ended the gesture: null for a real error, which is reported itself. */
+    private failed(error: unknown): DroppedCause | null {
+        return !isCancellation(error) ? null : this.host.current() ? 'stale' : 'not-writable';
+    }
     private cleanup(): void {
         if (this.cleaned) return;
         this.cleaned = true;
-        try { this.host.clear(); } finally { try { this.landed?.(); } finally { try { this.unregister?.(); } finally { this.release(); } } }
+        try { this.stopChanged?.(); } finally {
+            try { this.host.clear(); } finally { try { this.landed?.(); } finally { try { this.unregister?.(); } finally { this.release(); } } }
+        }
     }
-    /** The live drag's preview. */
+    /** The live drag's preview: the latest sample through the current plan, prepared again when the board outran it. */
     private async render(): Promise<void> {
         const generation = ++this.generation;
         this.request?.abort(); const request = new AbortController(); this.request = request;
-        const sample = this.sample, modifiers = this.modifiers;
-        try {
-            const plan = await this.ready;
-            if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) return;
-            if (!this.host.current()) { this.cancel('invalidated'); return; }
-            const value = await plan.preview(sample, modifiers, request.signal, false);
-            if (request.signal.aborted || this.controller.signal.aborted || generation !== this.generation) return;
-            if (!this.host.current()) { this.cancel('invalidated'); return; }
-            plan.display?.(value); this.host.show(value.ops, true);
-        } catch (error) {
-            if (!request.signal.aborted && !this.controller.signal.aborted && generation === this.generation) {
-                try { this.host.error(error); } finally { this.cancel('invalidated'); }
+        const superseded = () => request.signal.aborted || this.controller.signal.aborted || generation !== this.generation;
+        for (let attempt = 1; ; attempt++) {
+            const sample = this.sample, modifiers = this.modifiers;
+            try {
+                const plan = await this.ready;
+                if (superseded()) return;
+                if (!this.host.current()) { this.end('not-writable'); return; }
+                const value = await plan.preview(sample, modifiers, request.signal, false);
+                if (superseded()) return;
+                if (!this.host.current()) { this.end('not-writable'); return; }
+                plan.display?.(value); this.host.show(value.ops, true);
+                if (value.ops.length) this.shown = true;
+                return;
+            } catch (error) {
+                if (superseded()) return;
+                if (this.replan(error, attempt)) continue;
+                try { if (!isCancellation(error)) this.host.error(error); } finally { this.end(this.failed(error)); }
+                return;
             }
         }
     }
@@ -108,6 +158,7 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
         const plan = await this.ready; check();
         const value = await plan.preview(this.sample, this.modifiers, request.signal, true); check();
         if (value.ops.length) {
+            this.shown = true;
             this.host.show(value.ops);
             await this.host.waitUntilReady(request.signal); check();
             this.host.armCommit();
@@ -124,15 +175,10 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
             try { await this.commit(); }
             catch (error) {
                 if (this.controller.signal.aborted) return;
-                // A moved revision (a tool chosen on the bar writes `ui.tool`; `attachView` then clears the preview the commit waits
-                // on) made the plan stale, not the transform: prepare it again from the same press, ids and handle.
-                if (!this.applied && isCancellation(error) && attempt < LAND_ATTEMPTS && this.host.current() && this.host.revision() !== this.prepared) {
-                    const stale = this.plan; this.plan = undefined;
-                    try { stale?.cancel(); } catch (failure) { this.host.error(failure); }
-                    this.ready = this.prepare();
-                    continue;
-                }
-                try { if (!isCancellation(error)) this.host.error(error); } finally { this.cancel('invalidated'); }
+                // A plan made stale while the change lands (a tool chosen on the bar writes `ui.tool`; `attachView` then clears the
+                // preview the commit waits on) is prepared again, as during the hold (`replan`).
+                if (this.replan(error, attempt)) continue;
+                try { if (!isCancellation(error)) this.host.error(error); } finally { this.end(this.failed(error)); }
                 return;
             }
             // Outside the retry: once applied, nothing may prepare it a second time.
@@ -143,7 +189,7 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
         let taken: ReleasedLanding;
         try { taken = takeLanding(this.host, () => this.cancel('invalidated')); }
         catch (error) {
-            try { if (!isCancellation(error)) this.host.error(error); } finally { this.cancel('invalidated'); }
+            try { if (!isCancellation(error)) this.host.error(error); } finally { this.end(isCancellation(error) ? 'not-writable' : null); }
             return false;
         }
         this.unregister?.(); this.unregister = taken.unregister; this.landed = taken.landed;
@@ -153,7 +199,7 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
     }
     update(samples: readonly RealSample[], modifiers: Modifiers): void {
         if (this.ended || this.controller.signal.aborted) return;
-        if (!this.host.current()) { this.cancel('invalidated'); return; }
+        if (!this.host.current()) { this.end('not-writable'); return; }
         this.modifiers = modifiers;
         const following = samples.filter(sample => this.pointerIds.has(sample.pointerId));
         this.pace?.observe(following);
@@ -166,14 +212,17 @@ class AsyncTransformGesture<Preview extends { readonly ops: readonly Op[] }> imp
     // a click 0 ms after did the same; an I pressed meanwhile found an input hold and was dropped.
     finish(reason: FinishReason): void {
         if (this.ended || this.controller.signal.aborted) return;
-        if (reason !== 'up' || !this.host.current()) { this.cancel('invalidated'); return; }
+        if (!this.host.current()) { this.end('not-writable'); return; }
+        if (reason !== 'up') { this.end(reason === 'capture-lost' || reason === 'os-cancel' ? 'pointer' : reason === 'escape' || reason === 'undo' ? null : 'interrupted'); return; }
         this.ended = true;
         if (this.settling()) void this.land();
     }
-    cancel(_reason: CancelReason): void {
-        if (this.cleaned) return;
-        this.ended = true; this.generation++; this.controller.abort(); this.request?.abort();
-        try { this.plan?.cancel(); } finally { this.cleanup(); }
+    /** Ended by its own caller to be replaced (Alt pressed mid-move makes it a copy): nothing is lost. */
+    discard(): void { this.end(null); }
+    // Ended from outside. `'pointer'`: the browser took the pointer away. `'invalidated'`: something else ended it (a tool key,
+    // Delete, focus leaving the board, the view going), or the board stopped being editable. Escape and undo are the person's own.
+    cancel(reason: CancelReason): void {
+        this.end(reason === 'pointer' ? 'pointer' : reason !== 'invalidated' ? null : this.host.current() ? 'interrupted' : 'not-writable');
     }
 }
 

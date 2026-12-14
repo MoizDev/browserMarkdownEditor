@@ -216,9 +216,11 @@ function unionEdges(contours: readonly Float64Array[]): Float64Array | null {
         }
     }
     const out: number[] = [];
+    let walked = false;
     for (let c = 0; c < contours.length; c++) {
         const e0 = first[c], end = first[c + 1];
         if (end - e0 < 3) continue;
+        walked = true;
         const c0 = cuts[e0]; c0?.sort((p, q) => p.t - q.t);
         const t0 = c0?.length ? c0[0].t / 2 : 0.5;
         const dx = bx[e0] - ax[e0], dy = by[e0] - ay[e0];
@@ -238,6 +240,11 @@ function unionEdges(contours: readonly Float64Array[]): Float64Array | null {
         }
         if (w !== start) return null;
     }
+    // Contours with area always have an outer boundary, so a walk that kept no edge counted its winding wrong: refuse it (the
+    // caller's grid draws the stroke). Returned as an empty outline the stroke was drawn as nothing and still picked: a pen stroke
+    // whose first samples double back on their own line ((0,0) → (0.12,0) → (-0.23,0)) starts one winding too high, and was missing
+    // on WebGL2 at every zoom (measured: 2 of the 24 strokes of a hand-made board, a press on blank board there moved one).
+    if (walked && !out.length) return null;
     const balance = new Map<number, Map<number, number>>();
     const tally = (x: number, y: number, by: number): void => {
         let row = balance.get(x);

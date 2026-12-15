@@ -435,7 +435,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Elimină cadrul",
         "commands.fitFrame": "Potrivește la conținut",
-        "notice.keptLocked": "S-au păstrat {count} elemente blocate.",
         "commands.toggleAutoSize": "Comută dimensiunea automată",
         "styles.mixed": "Mixt",
         "styles.top": "Sus",

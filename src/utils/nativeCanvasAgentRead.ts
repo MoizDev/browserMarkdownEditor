@@ -49,7 +49,7 @@ export async function readNativeCanvasShapePage(options: {
                 if (pdf.getSnapshot().status !== 'ready') throw new Error('The PDF source is updating');
                 return pdf.retainSource();
             } } : {}),
-            isCurrent: () => guard.isCurrent() && source.isCurrent(), notice: deps.notify,
+            isCurrent: () => guard.isCurrent() && source.isCurrent(),
             onError: error => console.error('Native canvas tool capture failed:', error),
         }).shapes({ ...options.query }, job);
     }
@@ -98,7 +98,7 @@ export async function readNativeCanvasView(options: {
             if (pdf.getSnapshot().status !== 'ready') throw new Error('The PDF source is updating');
             return pdf.retainSource();
         } } : {}),
-        isCurrent, notice: deps.notify, onError: error => console.error('Native canvas view failed:', error) });
+        isCurrent, onError: error => console.error('Native canvas view failed:', error) });
     const job = { signal, deadlineMs: 30_000 };
     const recorded = readNativeAgentViewport(source.runtime);
     const info = await reader.describe(job, options.storedPage);
@@ -160,7 +160,7 @@ export async function readNativePdfPicture(options: {
             return null;
         }
         return await captureAdmittedPdfInk({ admitted, lease, maxSide, signal, isCurrent: () => guard.isCurrent(),
-            notice: deps.notify, onError: error => console.error('Closed PDF ink picture failed:', error) });
+            onError: error => console.error('Closed PDF ink picture failed:', error) });
     } finally {
         try { await admitted?.release(); } finally { await lease.release(); }
     }
@@ -172,7 +172,6 @@ async function captureAdmittedPdfInk(options: {
     readonly maxSide: number;
     readonly signal: AbortSignal;
     isCurrent(): boolean;
-    notice(message: string): void;
     onError(error: unknown): void;
 }): Promise<NativePdfPicture> {
     const { admitted: pdf, lease, signal } = options;
@@ -199,7 +198,7 @@ async function captureAdmittedPdfInk(options: {
         check();
         const capture = await prepareNativeExport({ runtime: source.runtime, route: 'menu', boardName: 'Picture', theme: 'light',
             transparent: false, maxSide: options.maxSide, signal, current: () => options.isCurrent() && lease.isCurrent(),
-            notice: options.notice, onError: options.onError, readMedia,
+            onError: options.onError, readMedia,
             retainPdfSource: () => ({ source: pdf, release() {} }) });
         try {
             const png = await capture.png(signal);
@@ -264,7 +263,7 @@ export async function readNativeClosedCanvasPicture(options: {
         check();
         const capture = await prepareNativeExport({ runtime: source.runtime, route: 'menu', boardName: 'Picture', theme: 'light',
             transparent: false, maxSide, signal: lease.signal, ...(region ? { region: { ...region } } : {}),
-            current: () => guard.isCurrent() && lease.isCurrent(), notice: deps.notify,
+            current: () => guard.isCurrent() && lease.isCurrent(),
             onError: error => console.error('Closed canvas picture failed:', error), readMedia });
         try {
             const png = await capture.png(lease.signal);

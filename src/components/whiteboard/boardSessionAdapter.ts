@@ -11,7 +11,6 @@ export interface HostedBoardAdapter<S extends BoardSessionPort> extends SessionA
     readonly owner: SourceOwner;
     readonly board: S;
     activateEditing?(): void;
-    readonly importNotice?: { readonly text: string; isDismissed(): boolean; dismiss(): void };
     readonly oldBoard?: import('../../types/nativeCanvas').NativeOldBoard;
     dispose(): void | Promise<void>;
 }

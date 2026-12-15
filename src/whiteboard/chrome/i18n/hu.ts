@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Keret eltávolítása",
         "commands.fitFrame": "Illesztés a tartalomhoz",
-        "notice.keptLocked": "{count} zárolt elem megmaradt.",
         "commands.toggleAutoSize": "Automatikus méret be/ki",
         "styles.mixed": "Vegyes",
         "styles.top": "Felül",

@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Poista kehys",
         "commands.fitFrame": "Sovita sisältöön",
-        "notice.keptLocked": "Säilytettiin {count} lukittua kohdetta.",
         "commands.toggleAutoSize": "Vaihda automaattinen koko",
         "styles.mixed": "Sekalainen",
         "styles.top": "Ylös",

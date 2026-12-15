@@ -8,7 +8,7 @@ import { getSessionIdentity } from '../../utils/sessionIdentity';
 import { acquireLegacyBoard, rehostLegacyBoard, type LegacyBoardAcquisition } from './legacyAcquisition';
 import type { NativeLoadReply } from '../workers/nativeLoad';
 import { acquireNativeBoard } from './nativeAcquisition';
-import { importFailure, importNotice } from '../import/report';
+import { importFailure } from '../import/report';
 import { inspectPdfVisualModel } from './pdfVisualPreflight';
 import { prepareAcceptedPdfInkSession, type PreparePdfInkSessionOptions } from './preparePdfInkSession';
 
@@ -118,8 +118,7 @@ export async function prepareLegacyPdfInkSession(options: PreparePdfInkSessionOp
             if (accepted.board !== qualification.board) { await accepted.release(); throw new Error('Converted PDF source changed its qualified board'); }
             transferred = true;
             const prepared = await prepareAcceptedPdfInkSession(options, accepted, detach);
-            const notice = final.status === 'editable' ? importNotice(final.legacyReport, () => 'The original file is kept in Trash when you first edit.') : null;
-            return { ...prepared, importNotice: notice, async dispose() { try { await prepared.dispose(); } finally { detach(); } } };
+            return { ...prepared, async dispose() { try { await prepared.dispose(); } finally { detach(); } } };
         } finally { try { preview?.dispose(); } finally { try { final?.dispose(); } finally { cache.close(); } } }
     } catch (error) {
         if (!transferred) await candidate?.release();

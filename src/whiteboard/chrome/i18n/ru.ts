@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Убрать рамку",
         "commands.fitFrame": "По содержимому",
-        "notice.keptLocked": "Сохранено заблокированных элементов: {count}.",
         "commands.toggleAutoSize": "Переключить автоматический размер",
         "styles.mixed": "Смешанные",
         "styles.top": "Сверху",

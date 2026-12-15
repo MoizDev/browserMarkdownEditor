@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "حذف قاب",
         "commands.fitFrame": "تطبیق با محتوا",
-        "notice.keptLocked": "{count} مورد قفل‌شده حفظ شد.",
         "commands.toggleAutoSize": "تغییر اندازه خودکار",
         "styles.mixed": "ترکیبی",
         "styles.top": "بالا",

@@ -169,7 +169,6 @@ export class ClipboardCopy {
             event.clipboardData.setData('text/html', envelope.html);
             event.preventDefault();
             this.remember(candidate.held, envelope);
-            if (envelope.cacheOnly) this.host.notice('This copy works only in this app window.');
             if (candidate.held.snapshot.skippedOpaque.length) this.host.notice(`This version can't copy: ${candidate.held.snapshot.skippedOpaque.join(', ')}`);
             preparedCut?.commit();
             return true;
@@ -214,7 +213,6 @@ export class ClipboardCopy {
             await navigator.clipboard.write([new ClipboardItem({ 'text/plain': plain, 'text/html': html })]);
             const result = await prepared;
             this.remember(result.owner, result.envelope);
-            if (result.envelope.cacheOnly) this.host.notice('This copy works only in this app window.');
             if (result.owner.snapshot.skippedOpaque.length) this.host.notice(`This version can't copy: ${result.owner.snapshot.skippedOpaque.join(', ')}`);
             if (commitCut) {
                 if (!this.host.isCurrent(result.owner.snapshot)) throw new Error('Source changed; content was copied but not cut.');
@@ -243,7 +241,6 @@ export class ClipboardCopy {
                 'text/html': new Blob([envelope.html], { type: 'text/html' }),
             })]);
             this.remember(held, envelope);
-            if (envelope.cacheOnly) this.host.notice('This copy works only in this app window.');
             if (held.snapshot.skippedOpaque.length) this.host.notice(`This version can't copy: ${held.snapshot.skippedOpaque.join(', ')}`);
             if (preparedCut && !this.host.isCurrent(held.snapshot)) throw new Error('Source changed; content was copied but not cut.');
             preparedCut?.commit();

@@ -5,7 +5,7 @@ import { FileSystemProvider } from './context/FileSystemContext'
 import './index.css'
 import { installTooltips } from './utils/tooltip'
 import { installPenPriority } from './utils/penPriority'
-import { installStorageRecovery, restoreStorageBeforeRender } from './utils/storage'
+import { endRestoreReload, installStorageRecovery, restoreStorageBeforeRender } from './utils/storage'
 import { ErrorBoundary, RootFailure } from './components/ErrorBoundary'
 import { listenForPreloadErrors } from './platform/chunkLoad'
 
@@ -21,6 +21,7 @@ function mount() {
       </ErrorBoundary>
     </React.StrictMode>,
   )
+  endRestoreReload()
   installStorageRecovery()
 }
 

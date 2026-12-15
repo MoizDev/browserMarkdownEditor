@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Вилучити рамку",
         "commands.fitFrame": "Підігнати до вмісту",
-        "notice.keptLocked": "Збережено заблокованих елементів: {count}.",
         "commands.toggleAutoSize": "Перемкнути автоматичний розмір",
         "styles.mixed": "Змішано",
         "styles.top": "Угорі",

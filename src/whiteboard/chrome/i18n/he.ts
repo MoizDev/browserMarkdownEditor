@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "הסרת מסגרת",
         "commands.fitFrame": "התאמה לתוכן",
-        "notice.keptLocked": "נשמרו {count} פריטים נעולים.",
         "commands.toggleAutoSize": "החלפת גודל אוטומטי",
         "styles.mixed": "מעורב",
         "styles.top": "למעלה",

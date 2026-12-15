@@ -429,7 +429,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Hapus bingkai",
         "commands.fitFrame": "Sesuaikan dengan konten",
-        "notice.keptLocked": "{count} item terkunci dipertahankan.",
         "commands.toggleAutoSize": "Alihkan ukuran otomatis",
         "styles.mixed": "Campuran",
         "styles.top": "Atas",

@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Odebrat rám",
         "commands.fitFrame": "Přizpůsobit obsahu",
-        "notice.keptLocked": "Ponecháno {count} uzamčených položek.",
         "commands.toggleAutoSize": "Přepnout automatickou velikost",
         "styles.mixed": "Smíšené",
         "styles.top": "Nahoře",

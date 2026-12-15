@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Xóa khung",
         "commands.fitFrame": "Vừa khít nội dung",
-        "notice.keptLocked": "Đã giữ lại {count} mục bị khóa.",
         "commands.toggleAutoSize": "Bật/tắt cỡ tự động",
         "styles.mixed": "Hỗn hợp",
         "styles.top": "Trên",

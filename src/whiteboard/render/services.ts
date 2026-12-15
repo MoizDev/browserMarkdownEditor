@@ -148,14 +148,11 @@ export function createBoardRenderServices(options: {
 }) {
     const cached = new Map<string, Prepared>(), variantsOf = new Map<NodeId, Set<string>>();
     const listeners = new Set<(ids: ReadonlySet<NodeId>) => void>();
-    const failedStrokes = new Set<NodeId>(), failureListeners = new Set<(count: number) => void>();
-    let failureAnnounce = false;
+    // A stroke whose shape stopped the worker is left undrawn and counted once; the person is not told (the user's decision).
+    const failedStrokes = new Set<NodeId>();
     const strokeFailed = (id: NodeId) => {
         if (failedStrokes.has(id)) return;
         failedStrokes.add(id); auditCount(AUDIT, 'geometry:crashed');
-        if (failureAnnounce) return;
-        failureAnnounce = true;
-        queueMicrotask(() => { failureAnnounce = false; for (const listener of [...failureListeners]) listener(failedStrokes.size); });
     };
     const sessionRasters = new SessionDenseRasters();
     let liveModelBytes = 0, modelReported = -1, modelReport = false;
@@ -892,11 +889,6 @@ export function createBoardRenderServices(options: {
             return paint(doc, request, signal, ids);
         },
         subscribeInvalidation(listener: (ids: ReadonlySet<NodeId>) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        subscribeStrokeFailures(listener: (count: number) => void) {
-            failureListeners.add(listener);
-            if (failedStrokes.size) listener(failedStrokes.size);
-            return () => { failureListeners.delete(listener); };
-        },
         releaseDerived() {
             if (disposed) return;
             releasePins();

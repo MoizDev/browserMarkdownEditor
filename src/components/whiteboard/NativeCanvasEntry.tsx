@@ -23,7 +23,7 @@ import { isCancellation } from '../../platform/workers/envelope';
 import { isAppReplaced } from '../../platform/chunkLoad';
 import { PartFailureBox } from '../ErrorBoundary';
 import { ReadOnlyBoardChrome } from './ReadOnlyBoardChrome';
-import { isEditableCopyRequested, requestEditableCopy, settleEditableCopy, subscribeEditableCopyRequests, takeCopyNotice, takeEditableCopyRequest } from '../../utils/oldBoards';
+import { isEditableCopyRequested, requestEditableCopy, settleEditableCopy, subscribeEditableCopyRequests, takeEditableCopyRequest } from '../../utils/oldBoards';
 import ViewerHost from './ViewerHost';
 import NativeNotebookThumbnails from './NativeNotebookThumbnails';
 import NativeMinimap, { type NativeMinimapBox, type NativeMinimapThumbnail } from './NativeMinimap';
@@ -91,7 +91,7 @@ function useEditableCopy(adapter: HostedBoardAdapter<BoardSessionPort>, host: Na
         void (async () => {
             try {
                 const source = await oldBoard.copySource(signal, view());
-                await host.makeEditableCopy(identity, { source, notice: oldBoard.copyNotice, focus }, signal);
+                await host.makeEditableCopy(identity, { source, focus }, signal);
             } catch (error) {
                 if (!(error instanceof DOMException && error.name === 'AbortError')) console.error('Could not make an editable copy:', error);
             } finally {
@@ -114,9 +114,7 @@ function NativeViewer({ props, identity, board, adapter, onError }: {
     const latest = useRef(props);
     useLayoutEffect(() => { latest.current = props; }, [props]);
     const [inverted, setInverted] = useState(false);
-    const importNotice = adapter.importNotice;
-    const dismissImport = useCallback((message: string) => { if (importNotice && message === importNotice.text) importNotice.dismiss(); }, [importNotice]);
-    const notices = useBoardNotices(importNotice && !importNotice.isDismissed() ? [importNotice.text] : [], dismissImport);
+    const notices = useBoardNotices();
     const setNotice = notices.show;
     const leaseRef = useRef<NativeViewLease | null>(null);
     const copyView = useCallback((): NativeCopyView | undefined => {
@@ -165,18 +163,6 @@ export function AttachedViewer({ props, identity, lease, inverted, setInverted, 
     viewNotice?: string | null;
 }) {
     const setNotice = notices.show;
-    const clearNotice = notices.clear;
-    useEffect(() => {
-        let shown: string | null = null;
-        const stop = lease.runtime.render.subscribeStrokeFailures(count => {
-            const text = count === 1
-                ? 'One stroke could not be drawn: working out its shape stopped the drawing worker. The rest of the board is drawn, and the stroke is unchanged in the file.'
-                : `${count} strokes could not be drawn: working out their shapes stopped the drawing worker. The rest of the board is drawn, and the strokes are unchanged in the file.`;
-            if (shown) clearNotice(shown);
-            shown = text; setNotice(text);
-        });
-        return stop;
-    }, [lease, setNotice, clearNotice]);
     const view = useSyncExternalStore(lease.subscribe, lease.getSnapshot, lease.getSnapshot);
     const navigation = useSyncExternalStore(lease.subscribe, lease.getNavigationSnapshot, lease.getNavigationSnapshot);
     const selection = lease.runtime.selection;
@@ -387,10 +373,7 @@ function NativeCanvasAcquisition({ props, onRetry }: { props: NativeCanvasEntryP
         if (identity.documentId !== documentId || identity.kind === 'pdfInk') throw new Error('Canvas identity does not match this entry');
         return prepareNativeRuntime({ host: nativeCanvasHost, identity, representation: identity.kind, signal,
             deadlineMs, zMax,
-            onError, onHistoryLimit: () => setError('The board history limit was reached.') }).then(prepared => {
-            const handed = takeCopyNotice(identity.documentId);
-            return handed && !prepared.importNotice ? { ...prepared, importNotice: handed } : prepared;
-        });
+            onError, onHistoryLimit: () => setError('The board history limit was reached.') });
     }, [identity, documentId, nativeCanvasHost, deadlineMs, zMax, onError]);
     const acquisition = useMemo(() => createNativeAcquisitionOptions<ComposedBoardSession>({ host: nativeCanvasHost,
         identity, attachCanvasSession: attach, onNativeCanvasReady: ready, prepare, onError,

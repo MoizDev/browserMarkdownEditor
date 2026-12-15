@@ -6,7 +6,6 @@ import type { BoardSessionPort, HostedBoardAdapter } from './boardSessionAdapter
 export interface PreparedNativeBoard<S extends BoardSessionPort> {
     readonly legacyOriginalSha256: string | null;
     readonly conversionPending?: boolean;
-    readonly importNotice?: string | null;
     readonly oldBoard?: import('../../types/nativeCanvas').NativeOldBoard;
     acceptPinnedSource?(source: DeferredSource): boolean;
     take(owner: SourceOwner, isLiveOwner: (owner: SourceOwner) => boolean, readOnlyReason: () => string | null): {

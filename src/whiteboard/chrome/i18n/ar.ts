@@ -480,7 +480,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "إزالة الإطار",
         "commands.fitFrame": "ملاءمة للمحتوى",
-        "notice.keptLocked": "تم الإبقاء على {count} عناصر مقفلة.",
         "commands.toggleAutoSize": "تبديل الحجم التلقائي",
         "styles.mixed": "مختلط",
         "styles.top": "أعلى",

@@ -446,7 +446,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Retirer le cadre",
         "commands.fitFrame": "Ajuster au contenu",
-        "notice.keptLocked": "{count} élément(s) verrouillé(s) conservé(s).",
         "commands.toggleAutoSize": "Basculer la taille automatique",
         "styles.mixed": "Mixte",
         "styles.top": "Haut",

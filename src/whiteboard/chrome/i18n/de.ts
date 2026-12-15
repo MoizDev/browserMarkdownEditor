@@ -443,7 +443,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Rahmen entfernen",
         "commands.fitFrame": "An Inhalt anpassen",
-        "notice.keptLocked": "{count} gesperrte Elemente wurden beibehalten.",
         "commands.toggleAutoSize": "Automatische Größe umschalten",
         "styles.mixed": "Gemischt",
         "styles.top": "Oben",

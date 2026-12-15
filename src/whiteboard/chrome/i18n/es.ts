@@ -429,7 +429,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Quitar marco",
         "commands.fitFrame": "Ajustar al contenido",
-        "notice.keptLocked": "Se conservaron {count} elementos bloqueados.",
         "commands.toggleAutoSize": "Alternar tamaño automático",
         "styles.mixed": "Mixto",
         "styles.top": "Arriba",

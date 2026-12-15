@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "프레임 제거",
         "commands.fitFrame": "콘텐츠에 맞추기",
-        "notice.keptLocked": "잠긴 항목 {count}개를 유지했습니다.",
         "commands.toggleAutoSize": "자동 크기 전환",
         "styles.mixed": "혼합",
         "styles.top": "위",

@@ -1,5 +1,5 @@
 import { isLocked, selectedRoots } from '../change/commands';
-import { keptLockedMessage, planDelete } from '../commands/delete';
+import { planDelete } from '../commands/delete';
 import { prepareBoardFrameFit } from '../commands/fitFrame';
 import { createBoardSelectionCommands } from '../commands/selection';
 import { childrenOf, hasOpaqueDescendant } from '../model/doc';
@@ -17,7 +17,6 @@ export function createEditCommandOperations(options: {
     readonly runtime: BoardRuntime;
     readonly current: () => boolean;
     readonly canWrite: () => boolean;
-    readonly notice: (message: string) => void;
     readonly frameName: () => string;
     readonly zoom: () => number;
 }) {
@@ -92,11 +91,10 @@ export function createEditCommandOperations(options: {
             let builder: ReturnType<typeof session.begin> | undefined, open = true;
             try {
                 builder = session.begin('tool', 'Delete');
-                const result = planDelete(doc, builder, before.sheet, ids, runtime.render.changeGeometry);
+                planDelete(doc, builder, before.sheet, ids, runtime.render.changeGeometry);
                 const applied = builder.commit(); builder = undefined;
                 try { runtime.selection.reconcile(doc); } finally { applied.release(); }
                 session.history.close(); open = false;
-                if (result.kept.length) options.notice(keptLockedMessage(result.kept.length));
             } catch (error) {
                 try { builder?.abort(); } finally { if (open) session.history.cancel(); }
                 throw error;

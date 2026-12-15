@@ -11,7 +11,7 @@ import { focusedPath, focusTab, openTab, renamePath } from '../utils/tabPanes';
 import { representationFor } from '../utils/documentReading';
 import { setBaseline } from '../utils/docBaselines';
 import {
-  editableCopyNames, handOffCopyNotice, registerBoardRowPeek, registerEditableCopyOpener, requestEditableCopy, settleEditableCopy,
+  editableCopyNames, registerBoardRowPeek, registerEditableCopyOpener, requestEditableCopy, settleEditableCopy,
   startsAsOldBoard,
 } from '../utils/oldBoards';
 import { isCanvasFile, isNativeDrawingFile } from '../utils/fileTypes';
@@ -111,7 +111,6 @@ export function useEditableCopy(deps: UseEditableCopyDeps) {
     if (identity.kind === 'notebook') copyCanvasViewPos(file.path, written.path);
     const node: FileTreeNode = { kind: 'file', name: written.name, path: written.path, handle: written.handle, parentHandle: file.parentHandle! };
     const id = newTabId();
-    if (copy.notice) handOffCopyNotice(id, copy.notice);
     const representation = representationFor(written.name);
     const text = representation.bufferKind === 'text' ? await written.bytes.text() : '';
     if (!vaultCurrent()) return;

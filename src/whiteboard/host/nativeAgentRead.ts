@@ -24,7 +24,6 @@ export function createNativeAgentReader(options: {
     readonly retainPdfSource?: NativeExportOptions['retainPdfSource'];
     readonly readMedia?: NativeExportOptions['readMedia'];
     isCurrent(): boolean;
-    notice(message: string): void;
     onError(error: unknown): void;
 }) {
     const { runtime } = options;
@@ -79,7 +78,7 @@ export function createNativeAgentReader(options: {
     };
     const wholeSheetBounds = async (job: JobOptions): Promise<Rect> => {
         const prepared = await prepareNativeExport({ runtime, route: 'menu', boardName: 'Describe', theme: 'light', transparent: false,
-            signal: requestSignal(job), current: options.isCurrent, notice: options.notice, onError: options.onError,
+            signal: requestSignal(job), current: options.isCurrent, onError: options.onError,
             readMedia: options.readMedia, retainPdfSource: options.retainPdfSource });
         try { return { ...prepared.bounds }; } finally { prepared.release(); }
     };
@@ -93,7 +92,7 @@ export function createNativeAgentReader(options: {
             if (!Number.isSafeInteger(maxSide) || maxSide < 1 || maxSide > 1568) throw new RangeError('Invalid agent capture maximum side');
             const signal = requestSignal(job);
             const capture = await prepareNativeExport({ runtime, route: 'menu', boardName: 'Capture', theme: 'light', transparent: false,
-                ...(region ? { region } : {}), maxSide, signal, current: options.isCurrent, notice: options.notice, onError: options.onError,
+                ...(region ? { region } : {}), maxSide, signal, current: options.isCurrent, onError: options.onError,
                 readMedia: options.readMedia, retainPdfSource: options.retainPdfSource });
             try { return await capture.png(signal); } finally { capture.release(); }
         },

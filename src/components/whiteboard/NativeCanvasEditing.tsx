@@ -67,9 +67,7 @@ export function NativeCanvasEditing({ props, board, adapter, factory, createLeas
     const languageRef = useRef(language);
     useLayoutEffect(() => { languageRef.current = language; }, [language]);
     const dialogs = useNativeBoardDialogs({ documentId: identity.documentId, session: identity.session, isVisible: props.isVisible, currentOwner: current });
-    const importNotice = adapter.importNotice;
-    const dismissImport = useCallback((message: string) => { if (importNotice && message === importNotice.text) importNotice.dismiss(); }, [importNotice]);
-    const notices = useBoardNotices(importNotice && !importNotice.isDismissed() ? [importNotice.text] : [], dismissImport);
+    const notices = useBoardNotices();
     const setNotice = notices.show, clearNotice = notices.clear;
     const diskHeld = props.diskHeld;
     useEffect(() => {
@@ -215,7 +213,6 @@ function ConnectedEditor({ props, lease, adapter, clipboard, capabilities, langu
         const labels = localizeBoardChrome((key, values) => translateBoard(language.getSnapshot().table, key, values));
         const commands = createNativeBoardOperations({ runtime, lease, current, canWrite,
             frameName: () => 'Frame', flatten: capabilities.flatten, editLink: link.editLink, actions,
-            keptLockedNotice: count => translateBoard(language.getSnapshot().table, 'notice.keptLocked', { count }),
             label: labels.commandLabel, shortcut: id => nativeCommandShortcut(id, mac), actionLabel: labels.actionLabel,
             actionShortcut: id => nativeActionShortcut(id, mac), notice: setNotice, pasteLanding: () => clipboard.landing(), onError: report });
         const value = { camera, commands }; setOwned(value);

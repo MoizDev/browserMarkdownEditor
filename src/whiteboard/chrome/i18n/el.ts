@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Αφαίρεση πλαισίου",
         "commands.fitFrame": "Προσαρμογή στο περιεχόμενο",
-        "notice.keptLocked": "Διατηρήθηκαν {count} κλειδωμένα στοιχεία.",
         "commands.toggleAutoSize": "Εναλλαγή αυτόματου μεγέθους",
         "styles.mixed": "Μικτό",
         "styles.top": "Πάνω",

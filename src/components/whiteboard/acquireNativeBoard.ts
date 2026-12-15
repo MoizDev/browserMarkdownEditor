@@ -42,9 +42,6 @@ async function acquire<S extends BoardSessionPort>(options: NativeBoardAcquisiti
             let reason: string | null = emergencyReadOnlyReason;
             let activated = false, sealed: string | null = null;
             const conversionPending = !!prepared!.conversionPending, digest = prepared!.legacyOriginalSha256;
-            let noticeDismissed = false;
-            const importNotice = prepared!.importNotice ? { text: prepared!.importNotice,
-                isDismissed: () => noticeDismissed, dismiss() { noticeDismissed = true; } } : undefined;
             const owned = prepared!.take(owner, isLiveOwner, () => reason ??
                 (sourceAuthorized() ? null : options.sourceBlockReason?.() ?? 'Canvas source is not currently authorized for editing.'));
             taken = true;
@@ -57,7 +54,7 @@ async function acquire<S extends BoardSessionPort>(options: NativeBoardAcquisiti
                 const emergency = policy.emergencyReadOnly;
                 const hosted = createBoardSessionAdapter(owner, owned.board, isLiveOwner, () => owned.dispose());
                 const oldBoard = prepared!.oldBoard;
-                return { ...hosted, ...(importNotice ? { importNotice } : {}), ...(oldBoard ? { oldBoard } : {}), activateEditing() {
+                return { ...hosted, ...(oldBoard ? { oldBoard } : {}), activateEditing() {
                     if (!isLiveOwner(owner) || !currentOwner() || getSessionIdentity(documentId)?.serial !== owner.session) throw new DOMException('Board session ended', 'AbortError');
                     if (sealed) throw new Error(sealed);
                     if (activated) {

@@ -1,5 +1,4 @@
 import { getBoardPreferences, mouseInputChosen, mouseZoomInverted } from '../../utils/boardPreferences';
-import { isTransientPictureFailure } from '../../whiteboard/media/transientFailure';
 import { isMissingMedia, MissingMediaError, missingPictureSentence } from '../../whiteboard/media/missingMedia';
 import { recordBoardPresentation } from './debugStats';
 import { encodeTiledPngInWorker } from '../../whiteboard/export/pngWorkerClient';
@@ -250,14 +249,12 @@ export function createNativeViewLease(options: {
         if (key !== viewportKey) { viewportKey = key; cameraOwner.resize(viewport); }
         return camera.viewport;
     };
-    const toldMissing = new Set<MediaId>();
     const missingPicture = (id: MediaId): MissingMediaError => {
         const entry = board.doc.media.get(id);
         const sentence = entry ? missingPictureSentence({ ...entry, file: runtime.media.currentFile(id) ?? entry.file })
             : 'A picture on this board is missing.';
         return new MissingMediaError(id, `${sentence} The rest of the board can be edited, saved and exported.`);
     };
-    const tellMissing = (error: MissingMediaError) => { if (!toldMissing.has(error.id)) { toldMissing.add(error.id); options.onNotice(error.message); } };
     const images = createBoardHostImages({ identity: { session: `${identity.documentId}:${identity.session}`,
         epoch: identity.vaultActivation, revision: board.doc.rev }, token, media: runtime.media,
         current: () => current() && parameters.visible,
@@ -275,10 +272,9 @@ export function createNativeViewLease(options: {
             if (!found) throw missingPicture(id);
             return found.blob;
         }, invalidate: hintFrom('media'),
-        onError: error => {
-            if (isMissingMedia(error)) tellMissing(error);
-            else if (!isTransientPictureFailure(error)) options.onNotice(`A picture could not be shown: ${error instanceof Error ? error.message : String(error)}`);
-        } });
+        // A missing or failed picture draws as a grey box and is not announced (the user's decision); the failure still
+        // reaches the draw that asked for it, which `acquire` rethrows to.
+        onError: () => {} });
     const video = new BoardVideoPlayback({ memory: images.memory, frames: images.frames,
         source(id) {
             const node = board.doc.nodes.get(id);
@@ -405,7 +401,7 @@ export function createNativeViewLease(options: {
                 { session: `view:${token.session}:${revision}`, epoch: token.vaultEpoch, revision }, encodeOptions),
             snapshot: (capture, memory) => {
             if (!current()) throw new DOMException('Native view ended', 'AbortError');
-            const captureError = (error: unknown) => { if (isMissingMedia(error)) tellMissing(error); else options.onError(error); };
+            const captureError = (error: unknown) => { if (!isMissingMedia(error)) options.onError(error); };
             const readMedia = async (entry: { readonly id: MediaId; readonly bytes: number }, signal: AbortSignal) => {
                 signal.throwIfAborted();
                 const blob = blobs.get(entry.id);

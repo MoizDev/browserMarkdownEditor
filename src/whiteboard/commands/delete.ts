@@ -18,9 +18,6 @@ function refuse(code: ConstructorParameters<typeof ApplyRefused>[0]['code'], rea
     throw new DeleteRefused(new ApplyRefused({ ok: false, code, reason, nodeId: id, opIndex: -1 }));
 }
 
-export function keptLockedMessage(count: number): string {
-    return count === 1 ? 'Kept 1 locked item; it was not deleted.' : `Kept ${count} locked items; they were not deleted.`;
-}
 export function planDelete(doc: BoardDoc, builder: CommandBuilder, sheet: SheetId,
     roots: readonly NodeId[], geometry: ChangeGeometry): DeleteResult {
     if (!doc.sheets.has(sheet)) refuse('V-1', 'Sheet does not exist', sheet);

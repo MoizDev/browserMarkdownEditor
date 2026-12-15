@@ -431,7 +431,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Kader verwijderen",
         "commands.fitFrame": "Aanpassen aan inhoud",
-        "notice.keptLocked": "{count} vergrendelde items behouden.",
         "commands.toggleAutoSize": "Automatische grootte wisselen",
         "styles.mixed": "Gemengd",
         "styles.top": "Boven",

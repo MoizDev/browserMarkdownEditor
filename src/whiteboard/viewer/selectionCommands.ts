@@ -20,7 +20,6 @@ export interface SelectionCommandDriverOptions {
     /** Lands a document command asked for (`selectServices` `landEdit`). */
     land(run: (edit: LandingEdit) => Promise<void>): boolean;
     error(error: unknown): void;
-    keptLocked?(ids: readonly NodeId[]): void;
     cooperate?(): Promise<void>;
 }
 
@@ -84,11 +83,10 @@ export function createSelectionCommandDriver(options: SelectionCommandDriverOpti
             let builder: ReturnType<typeof session.begin> | undefined, open = true;
             try {
                 builder = session.begin('tool', 'Delete');
-                const result = planDelete(doc, builder, sheet, ids, runtime.render.changeGeometry);
+                planDelete(doc, builder, sheet, ids, runtime.render.changeGeometry);
                 const applied = builder.commit(); builder = undefined; edit.applied();
                 try { runtime.selection.reconcile(doc); } finally { applied.release(); }
                 session.history.close(); open = false;
-                if (result.kept.length) options.keptLocked?.(result.kept);
             } catch (error) {
                 try { builder?.abort(); } finally { if (open) session.history.cancel(); }
                 throw error;

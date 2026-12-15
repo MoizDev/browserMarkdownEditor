@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Rimuovi cornice",
         "commands.fitFrame": "Adatta al contenuto",
-        "notice.keptLocked": "Conservati {count} elementi bloccati.",
         "commands.toggleAutoSize": "Attiva/disattiva dimensione automatica",
         "styles.mixed": "Misto",
         "styles.top": "Sopra",

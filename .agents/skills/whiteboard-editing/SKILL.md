@@ -356,8 +356,9 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   is measured when shown, so it steps back only when the wider level fits (wrapped, a 339 px pane's bar was four rows over the page).
 - The minimap is `components/whiteboard/NativeMinimap.tsx`; its open state is `boardPreferences.minimapOpen`.
 - Context menus are the app's own (`nativeBoardContextMenu.ts`; `app-context-menu`).
-  Dialogs and notices are the app's own UI; no native confirm/alert/prompt/tooltip. A board's notices (render status is
-  never one: `rendering-platform`) show together in its own `.board-viewer-notice` box, each with Dismiss, newest last (`useBoardNotices`,
+  Dialogs and notices are the app's own UI; no native confirm/alert/prompt/tooltip. A board's notices (never render status,
+  a missing or failed picture, an undrawable stroke, an old board's left-out items, locked items kept by Delete, or a
+  copy/PNG size or density note: each was removed at the user's request) show together in its own `.board-viewer-notice` box, each with Dismiss, newest last (`useBoardNotices`,
   `BoardNoticeStack`): a new notice never replaces one, and only Dismiss counts as dismissing. In viewing and editing alike, a bare
   `role="status"` element with no place in the layout is in the DOM and nowhere on screen.
 - Board preferences persist in `localStorage['bme.whiteboard.preferences']` (`utils/boardPreferences.ts`).

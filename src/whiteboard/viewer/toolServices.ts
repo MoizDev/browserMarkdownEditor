@@ -4,7 +4,6 @@ import { getPlatformRuntime } from '../../platform/render/platformRuntime';
 import type { ScheduledFrame, TouchPanSample } from '../../platform/render/scheduler';
 import type { RenderToken } from '../../platform/render/types';
 import type { PaintSource } from '../render/paintStream';
-import { keptLockedMessage } from '../commands/delete';
 import type { Camera, ViewState, Viewport } from '../../platform/types';
 import type { BoardRuntime } from '../host/runtime';
 import type { BoardInputServices } from '../input/attach';
@@ -126,8 +125,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         surface: options.surface, inputToken, cameraChanged: options.interaction.cameraChanged, sampleToSurface: options.sampleToSurface, point, region, preview,
         overlay: options.overlay, token, current: t => current() && options.current(t), canMutateView: () => options.editable() && !runtime.session.isReadOnly,
         inputFrames: options.inputFrames, alwaysSnap: options.alwaysSnap, wrapMode: options.wrapMode, cropFromHandle: options.cropFromHandle,
-        editSticky: async id => { await text.editText(id); }, editTextAt: (id, point, pointerId, clicks) => text.editTextAt(id, point, pointerId, clicks), cards: ui.cards, onError: ui.error, openKeyboardContextMenu: ui.openKeyboardContextMenu,
-        onKeptLocked: kept => ui.notice?.(keptLockedMessage(kept.length)) });
+        editSticky: async id => { await text.editText(id); }, editTextAt: (id, point, pointerId, clicks) => text.editTextAt(id, point, pointerId, clicks), cards: ui.cards, onError: ui.error, openKeyboardContextMenu: ui.openKeyboardContextMenu });
     const sensitive = createSensitiveTargets(() => { if (!disposed) options.interaction.invalidate(); });
     let hoverPick: AbortController | null = null, hoverSeq = 0;
     const endHoverPick = () => { hoverPick?.abort(); hoverPick = null; };

@@ -81,7 +81,6 @@ export interface BoardSelectServicesOptions {
     readonly wrapMode?: () => boolean;
     readonly cropFromHandle?: (id: NodeId, edge: { readonly dx: -1 | 0 | 1; readonly dy: -1 | 0 | 1 }, pointer: { readonly pointerId: number; readonly x: number; readonly y: number }) => boolean;
     onError(error: unknown): void;
-    onKeptLocked?(ids: readonly NodeId[]): void;
     toggleWhiteboardTheme?(): void;
     openKeyboardContextMenu?(request: KeyboardContextRequest): void;
 }
@@ -896,7 +895,7 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const keyboardContextMenu = (surface: Vec2, world: Vec2) => keyboardContext?.request(surface, world) ?? false;
     const lockedAt = (world: Vec2, signal: AbortSignal) => options.point.hitLocked(world, 'mouse', signal);
     const selectionCommands = createSelectionCommandDriver({ runtime, zoom: () => options.camera().camera.z, current,
-        canMutateView: options.canMutateView, registerPending, land: landEdit, error: report, keptLocked: options.onKeptLocked });
+        canMutateView: options.canMutateView, registerPending, land: landEdit, error: report });
     const styleShortcuts = createStyleShortcuts({ runtime, inputToken: options.inputToken,
         hit: (point, signal) => options.point.hit(point, 'mouse', signal), current, canMutateView: options.canMutateView,
         land: landEdit, error: report, toggleWhiteboardTheme: options.toggleWhiteboardTheme });

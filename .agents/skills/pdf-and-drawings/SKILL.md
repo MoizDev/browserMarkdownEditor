@@ -277,8 +277,9 @@ come back to either.
 - A tile rejected by a cancellation (`isCancellation`: the pool's `'Cancelled'`, e.g. a recycled worker, or an
   `AbortError`) is removed unmarked and asked for again, never failed with "could not be rendered".
 - The pane's notice bar offers **Retry** (reloads the document) only for a failed page or an error notice, and the
-  post-retry note clears on the next sharp frame (`clearRetryNotice`). Render status (memory, canvas2d, pinned) is never
-  shown: `PdfTiledView` passes no `onNotice` (`rendering-platform`). Failed pages are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
+  post-retry note clears on the next sharp frame (`clearRetryNotice`). Render status (memory, canvas2d, pinned) and a
+  degraded page (`pageQuality`, e.g. a missing JBIG2 image) are never shown: `PdfTiledView` passes no `onNotice`
+  (`rendering-platform`), and `pageQuality` reaches only the reader status. Failed pages are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
   progress for 2 s, `pageStatus.ts`) passes by itself and has no button.
 - A failed tile the current plan still asks for is settled coverage (`failedBoxes`): counted as missing, a page that
   could not be drawn held back every present (a scan of 12 OOM pages never showed paper). Links and mirror text load in
@@ -445,9 +446,8 @@ come back to either.
 - The legacy importer (`whiteboard/import/`) reads every tldraw generation by each record's own layout and version
   (`records/versions.ts`; stroke layouts in `segments.ts`). An item it cannot represent is left out, preserved raw as a
   `legacy-*` record in the native file, and reported with an `item` noun; it never makes the board read-only. Only a
-  file with no readable board fails, through `importFailure`. `importNotice` (items left out, repairs carrying a
-  `notice`) is shown once in the board's notice (its closing sentence is the caller's: a board's says the file is
-  never changed, the PDF's says where the original is kept); float16 pressure drift below 0 is silent. Never join issue reasons
+  file with no readable board fails, through `importFailure`. Items left out and repairs (the report's `item`/`notice`
+  fields) are recorded in the report but never shown to the person (the user's decision); float16 pressure drift below 0 is silent. Never join issue reasons
   raw: use `groupIssueText`. Its `legacy-*` records and node fields are provenance or bookkeeping, never an undrawn visual
   (`format/legacyRecords.ts`, every family's meaning), so the print/PDF/thumbnail/minimap preflight (`host/pdfVisualPreflight.ts`)
   passes them and refuses only what a NEWER app version wrote; a new family is added there, or every old board's export breaks. A legacy load (board, notebook or old annotated PDF) is admitted by `host/legacyLoadQueue.ts`:

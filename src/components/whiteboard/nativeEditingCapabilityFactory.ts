@@ -37,7 +37,7 @@ export function createNativeEditingCapabilities(context: NativeEditingCapability
             await flattenNativeSelection({ runtime, memory: clipboard.memory, signal, current: writable,
                 boardName: host.identity(identity.documentId)?.name ?? identity.name, theme: clipboard.theme(),
                 readMedia: clipboard.readMedia, storeMedia: clipboard.storeMedia,
-                notice: context.notice, onError: fail });
+                onError: fail });
         }),
         insertEmbed: operation(() => !!context.lease.editing?.getBinding(), async () => {
             const binding = context.lease.editing?.getBinding();

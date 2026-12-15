@@ -139,7 +139,7 @@ export function documentClipboard(runtime: BoardRuntime, host: NativeCanvasHost,
         noticeRefused: files => report(files.map(file => `${file.name}: ${file.reason}`).join('; ')) });
     const prepareExport = (route: Parameters<typeof prepareNativeExport>[0]['route'], signal: AbortSignal, wholeSheet = false) => prepareNativeExport({ runtime, route, signal,
         boardName: host.identity(identity.documentId)?.name ?? identity.name, theme: active?.theme() ?? 'light',
-        transparent: runtime.session.doc.view.transparent, current, notice: report, onError: fail,
+        transparent: runtime.session.doc.view.transparent, current, onError: fail,
         ...(retainPdfSource ? { retainPdfSource } : {}), ...(wholeSheet ? { wholeSheet } : {}) });
     let commands: ReturnType<typeof createNativeClipboardCommands>;
     try {

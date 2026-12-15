@@ -31,8 +31,6 @@ export interface NativeCopyView { readonly sheet: string; readonly x: number; re
 
 export interface NativeOldBoard {
     readonly kind: 'drawing' | 'notebook';
-    readonly notice: string | null;
-    readonly copyNotice: string | null;
     copySource(signal: AbortSignal, view?: NativeCopyView): Promise<NativeBoardCopySource>;
 }
 
@@ -76,7 +74,7 @@ export interface NativeCanvasHost {
     confirmLegacyPdfConversion(identity: NativeCanvasIdentity, request: { originalSha256: string;
         foreign: Extract<import('../utils/pdfWriteMark').PdfWriteMarkCheck, { kind: 'foreign' }> | null }, signal: AbortSignal): Promise<boolean>;
     acceptConvertedSource(identity: NativeCanvasIdentity, source: DeferredSource, originalDigest: string): void;
-    makeEditableCopy(identity: NativeCanvasIdentity, copy: { source: NativeBoardCopySource; notice: string | null; focus?: boolean },
+    makeEditableCopy(identity: NativeCanvasIdentity, copy: { source: NativeBoardCopySource; focus?: boolean },
         signal: AbortSignal): Promise<void>;
     appendJournal(identity: NativeCanvasIdentity, source: ContentSource, capture: JournalCapture): Promise<void>;
     readMedia(identity: NativeCanvasIdentity, media: NativeCanvasMedia, signal: AbortSignal): Promise<{ name: string; blob: Blob } | null>;

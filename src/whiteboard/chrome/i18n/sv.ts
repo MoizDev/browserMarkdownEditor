@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Ta bort ram",
         "commands.fitFrame": "Anpassa till innehåll",
-        "notice.keptLocked": "{count} låsta objekt behölls.",
         "commands.toggleAutoSize": "Växla automatisk storlek",
         "styles.mixed": "Blandat",
         "styles.top": "Överst",

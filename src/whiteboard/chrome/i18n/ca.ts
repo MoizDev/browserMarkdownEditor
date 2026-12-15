@@ -436,7 +436,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Suprimeix el marc",
         "commands.fitFrame": "Ajusta al contingut",
-        "notice.keptLocked": "S'han mantingut {count} elements bloquejats.",
         "commands.toggleAutoSize": "Canvia la mida automàtica",
         "styles.mixed": "Barrejat",
         "styles.top": "Dalt",

@@ -92,10 +92,3 @@ export function boardRowOrigin(node: FileTreeNode): Promise<BoardRowOrigin> {
     return Promise.race([peek(node).catch(() => byName), new Promise<BoardRowOrigin>(resolve => setTimeout(() => resolve(byName), PEEK_WAIT_MS))]);
 }
 
-const copyNotices = new Map<string, string>();
-export function handOffCopyNotice(documentId: string, text: string): void { copyNotices.set(documentId, text); }
-export function takeCopyNotice(documentId: string): string | null {
-    const text = copyNotices.get(documentId) ?? null;
-    copyNotices.delete(documentId);
-    return text;
-}

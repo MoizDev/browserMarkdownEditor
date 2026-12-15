@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "นำกรอบออก",
         "commands.fitFrame": "พอดีกับเนื้อหา",
-        "notice.keptLocked": "เก็บรายการที่ล็อกไว้ {count} รายการ",
         "commands.toggleAutoSize": "สลับขนาดอัตโนมัติ",
         "styles.mixed": "ผสม",
         "styles.top": "บน",

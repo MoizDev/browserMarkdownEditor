@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { subscribeRestoreNotice, takeRestoreNotice } from '../utils/storage';
+import { useCallback, useRef, useState } from 'react';
 
 export function useStatusLine() {
   const [saveStatus, setSaveStatus] = useState<string>('');
@@ -17,14 +16,5 @@ export function useStatusLine() {
     setSaveStatus(message);
   }, []);
   const announce = useCallback((message: string) => showStatus(message, 5000), [showStatus]);
-  useEffect(() => {
-    const showRestoreNotice = () => {
-      const notice = takeRestoreNotice();
-      if (notice) announce(notice);
-    };
-    const unsubscribe = subscribeRestoreNotice(showRestoreNotice);
-    showRestoreNotice();
-    return unsubscribe;
-  }, [announce]);
   return { saveStatus, setSaveStatus, showStatus, holdStatus, announce };
 }

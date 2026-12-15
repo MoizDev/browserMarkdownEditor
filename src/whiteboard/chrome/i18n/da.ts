@@ -436,7 +436,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Fjern ramme",
         "commands.fitFrame": "Tilpas til indhold",
-        "notice.keptLocked": "{count} låste elementer blev bevaret.",
         "commands.toggleAutoSize": "Skift automatisk størrelse",
         "styles.mixed": "Blandet",
         "styles.top": "Top",

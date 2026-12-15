@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "移除框架",
         "commands.fitFrame": "适应内容",
-        "notice.keptLocked": "已保留 {count} 个锁定项目。",
         "commands.toggleAutoSize": "切换自动大小",
         "styles.mixed": "混合",
         "styles.top": "顶部",

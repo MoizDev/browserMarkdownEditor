@@ -7,7 +7,6 @@ export interface NativeFlattenOptions extends Omit<FlattenOptions, 'capture'> {
     readonly boardName: string;
     readonly theme: 'light' | 'dark';
     readMedia(entry: MediaEntry, signal: AbortSignal): Promise<Blob | null>;
-    notice(message: string): void;
     onError(error: unknown): void;
 }
 
@@ -16,7 +15,7 @@ export function flattenNativeSelection(options: NativeFlattenOptions): Promise<N
         const job = await prepareNativeExport({ runtime: options.runtime, route: 'copy', boardName: options.boardName,
             theme: options.theme, transparent: true, signal, maxSide: 8192,
             selection: { roots, excludeSubtrees: excludedLocked }, readMedia: options.readMedia,
-            current: options.current, notice: options.notice, onError: options.onError });
+            current: options.current, onError: options.onError });
         let transferred = false;
         try {
             signal.throwIfAborted();

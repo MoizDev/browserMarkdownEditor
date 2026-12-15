@@ -79,7 +79,6 @@ export const english = {
     "commands.frameSelection": "Frame selection",
     "commands.removeFrame": "Remove frame",
     "commands.fitFrame": "Fit to content",
-    "notice.keptLocked": "Kept {count} locked items.",
     "commands.toggleLocked": "Toggle locked",
     "commands.alignLeft": "Align left",
     "commands.alignHorizontal": "Align horizontally",

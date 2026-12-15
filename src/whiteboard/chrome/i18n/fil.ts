@@ -432,7 +432,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Alisin ang frame",
         "commands.fitFrame": "I-fit sa nilalaman",
-        "notice.keptLocked": "Pinanatili ang {count} naka-lock na item.",
         "commands.toggleAutoSize": "I-toggle ang auto size",
         "styles.mixed": "Halo-halo",
         "styles.top": "Itaas",

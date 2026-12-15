@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "Odstrani okvir",
         "commands.fitFrame": "Prilagodi vsebini",
-        "notice.keptLocked": "Ohranjenih zaklenjenih elementov: {count}.",
         "commands.toggleAutoSize": "Preklopi samodejno velikost",
         "styles.mixed": "Mešano",
         "styles.top": "Zgoraj",

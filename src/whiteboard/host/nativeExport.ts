@@ -53,7 +53,6 @@ export interface NativeExportOptions {
     readonly wholeSheet?: boolean;
     readMedia?(entry: MediaEntry, signal: AbortSignal): Promise<Blob | null>;
     current(): boolean;
-    notice(message: string): void;
     onError(error: unknown): void;
     retainPdfSource?(): PdfInkSourceLease;
 }
@@ -158,12 +157,11 @@ export async function prepareNativeExport(options: NativeExportOptions): Promise
             if (!blob || blob.size !== entry.bytes) throw new Error(`Captured board media is unavailable: ${id}`);
             blobs.set(id, blob.slice(0, blob.size, blob.type));
         }
-        const told = new Set<MediaId>();
         const token = pin.token;
         const readBlob = async (id: MediaId, readSignal: AbortSignal) => {
             readSignal.throwIfAborted();
             const blob = blobs.get(id), gone = missing.get(id);
-            if (!released && gone) { if (!told.has(id)) { told.add(id); options.notice(gone.message); } throw gone; }
+            if (!released && gone) throw gone;
             if (released || !blob) throw new Error(`Captured board media is unavailable: ${id}`);
             return blob;
         };
@@ -459,8 +457,6 @@ export async function prepareNativeExport(options: NativeExportOptions): Promise
         signal.addEventListener('abort', release, { once: true });
         if (signal.aborted) { release(); throw stale(); }
         const exportPng = (requestSignal: AbortSignal) => run(requestSignal, combined => {
-            if (route === 'copy' && pngScale < 2) options.notice('The copied PNG was scaled down to fit the clipboard size limit.');
-            else if (route !== 'copy' && sizeLimit < 2 && pngScale < 2) options.notice('The PNG was scaled down to fit the image size limit.');
             return pdfBackdrop ? pdfPng(combined) : streamRasterPng(source, capturedImages, scope.bounds, pngScale, combined,
                 { background: background && colourCss(background), clipboard: route === 'copy' });
         });

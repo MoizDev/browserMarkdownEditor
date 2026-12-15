@@ -4,8 +4,8 @@ export const INDEXED_DB_NAMES = { recoveryJournal: 'bme-recovery-journal' } as c
 
 export const STORAGE_MIRROR_SENTINEL = 'bme.lsMirror';
 const MIRROR_VERSION = '1';
-const RESTORE_NOTICE = 'Settings restored after another tab reset them';
-const RELOAD_NOTICE_KEY = 'bme.lsMirror.restoreNotice';
+// Set for the one reload a restore asks for, so the load after it does not reload again; cleared once the app mounts.
+const RELOAD_GUARD_KEY = 'bme.lsMirror.restoreNotice';
 
 // Exact keys only: the old canvas library shares this origin, but restoring
 // its own state could bring back the state that caused its reset screen.
@@ -38,18 +38,14 @@ const WORKSPACE_KEYS = new Set<string>([
     'openTabsVaultId', 'activeTabPath', 'lastFilePath',
 ]);
 let startupPuts = 0;
-let restoreNotice: string | null = null;
-const restoreListeners = new Set<() => void>();
+let mirrorRestored = false;
 const mirror = createLocalStorageMirror({
     keys: LOCAL_STORAGE_KEYS.filter(key => key !== STORAGE_MIRROR_SENTINEL),
     get: key => localStorage.getItem(key),
     put: (key, value) => { localStorage.setItem(key, value); startupPuts++; },
     hasSentinel: () => localStorage.getItem(STORAGE_MIRROR_SENTINEL) === MIRROR_VERSION,
     stamp: () => { localStorage.setItem(STORAGE_MIRROR_SENTINEL, MIRROR_VERSION); },
-    restored: () => {
-        restoreNotice = RESTORE_NOTICE;
-        for (const listener of restoreListeners) listener();
-    },
+    restored: () => { mirrorRestored = true; },
 });
 
 export function isRegisteredStorageKey(key: string): boolean { return ownedKeys.has(key); }
@@ -89,21 +85,9 @@ export function removeStoredValue(key: string): boolean {
     }
 }
 
-export function takeRestoreNotice(): string | null {
-    let notice = restoreNotice;
-    restoreNotice = null;
-    try {
-        if (sessionStorage.getItem(RELOAD_NOTICE_KEY) === '1') {
-            sessionStorage.removeItem(RELOAD_NOTICE_KEY);
-            notice ??= RESTORE_NOTICE;
-        }
-    } catch { /* recovery still works when session storage is unavailable */ }
-    return notice;
-}
-
-export function subscribeRestoreNotice(listener: () => void): () => void {
-    restoreListeners.add(listener);
-    return () => { restoreListeners.delete(listener); };
+/** Ends the restore's reload guard (`RELOAD_GUARD_KEY`): the app is up, so a later restore may reload once again. */
+export function endRestoreReload(): void {
+    try { sessionStorage.removeItem(RELOAD_GUARD_KEY); } catch { /* recovery still works when session storage is unavailable */ }
 }
 
 const RESTORE_DEADLINE_MS = 1500;
@@ -116,10 +100,10 @@ export function restoreStorageBeforeRender(): Promise<boolean> | undefined {
         return;
     }
     let reloadedForRestore = false;
-    try { reloadedForRestore = sessionStorage.getItem(RELOAD_NOTICE_KEY) === '1'; } catch { /* no guard key: mount */ }
+    try { reloadedForRestore = sessionStorage.getItem(RELOAD_GUARD_KEY) === '1'; } catch { /* no guard key: mount */ }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), RESTORE_DEADLINE_MS); });
-    const restore = mirror.restore(key => !WORKSPACE_KEYS.has(key)).then(() => restoreNotice !== null);
+    const restore = mirror.restore(key => !WORKSPACE_KEYS.has(key)).then(() => mirrorRestored);
     return Promise.race([restore, late]).then(outcome => {
         clearTimeout(timer);
         let restored = outcome === true;
@@ -134,7 +118,7 @@ export function restoreStorageBeforeRender(): Promise<boolean> | undefined {
             return false;
         }
         if (restored) {
-            try { sessionStorage.setItem(RELOAD_NOTICE_KEY, '1'); } catch { /* notice only */ }
+            try { sessionStorage.setItem(RELOAD_GUARD_KEY, '1'); } catch { /* the guard only */ }
         }
         return restored;
     }, error => {

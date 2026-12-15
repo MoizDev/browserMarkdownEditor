@@ -1149,10 +1149,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
     };
 
     // Retry reloads the document, so only a failure offers it: a page still drawing passes by itself (Retry only restarted
-    // its work) and a quality note is how the page is.
+    // its work). A page PDFium drew with an image missing (`pageQuality` degraded) is not announced (the user's decision).
     const failureNotice = failedOnScreen.length ? failedPagesNotice(failedOnScreen) : undefined;
-    const pageNotice = failureNotice ?? (pageQuality.state === 'degraded' ? pageQuality.reason ?? 'This page may contain missing image content.'
-        : pageSlow ? `Still drawing page ${settledPage + 1}…` : undefined);
+    const pageNotice = failureNotice ?? (pageSlow ? `Still drawing page ${settledPage + 1}…` : undefined);
     const visibleNotice = pageNotice ?? notice?.message;
     const offerRetry = !!failureNotice || (!pageNotice && !!notice?.error);
     return <div className={`pdf-viewer pdf-tiled-view${thumbs ? ' has-thumbs' : ''}${contents ? ' has-contents' : ''}`}

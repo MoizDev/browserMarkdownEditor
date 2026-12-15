@@ -428,7 +428,6 @@ export default defineBoardLanguage({
         "commands.exportJson": "JSON",
         "commands.removeFrame": "ફ્રેમ દૂર કરો",
         "commands.fitFrame": "સામગ્રી પ્રમાણે ફિટ કરો",
-        "notice.keptLocked": "{count} લૉક આઇટમ રાખી.",
         "commands.toggleAutoSize": "ઓટો સાઇઝ ટૉગલ કરો",
         "styles.mixed": "મિશ્ર",
         "styles.top": "ટોચ",

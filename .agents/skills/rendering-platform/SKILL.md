@@ -27,7 +27,7 @@ rebuildable cache of it. The board's own route is in `board-gpu-path`; PDF tiles
 | `mirrorSet.ts`, `mirrorBridge.ts` | Session-owned CPU mirrors that outlive panes. |
 | `camera.ts`, `pageStack.ts`, `compositorProjection.ts` | Camera, paged layout, `pagePresentation`/`projectPage`. |
 | `renderAudit.ts` | `window.__bmeRenderAudit`, off unless `localStorage['bme.renderAudit']='1'`. |
-| `../renderStatus.ts` | The app-wide render notices (pinned, reduced quality). |
+| `../renderStatus.ts` | `GpuUnavailableCause`, the causes of a canvas2d pane. |
 
 Constants are in `types.ts` (`RenderConstants`, documented per field) with values in `constants.ts`.
 
@@ -62,7 +62,7 @@ Constants are in `types.ts` (`RenderConstants`, documented per field) with value
 - A draw-time GPU error demotes the pane (`fallback:pane-2d:gpu-error:<code>`), retried once after
   `GPU_RETRY_QUIET_MS` (1 s) without input; the second error of the attach latches canvas2d
   (`gpu-error-latched`).
-- Three context losses in 60 s pin the pane's session on canvas2d (`cpu-pinned`, `reportRenderPinned` notice).
+- Three context losses in 60 s pin the pane's session on canvas2d (`cpu-pinned`, counted `context:loss:pinned`).
 - A resize of a displayed GL canvas is bridged by a detached CPU picture while the same GPU rebuilds
   (`fallback:2d-bridge`, with its pixel count). A bridge that cannot present within `BRIDGE_WAIT_MS` (300 ms) is
   skipped (`fallback:2d-bridge-skipped`): the GPU resizes directly and draws from the textures it kept. Measured:
@@ -80,16 +80,17 @@ Constants are in `types.ts` (`RenderConstants`, documented per field) with value
   is allocated and charged, the GPU display it replaces already zeroed, so a refusal freed nothing and ended the pane in
   "CPU backing promotion was refused". A pool it leaves over target is pressure (`promote-floor:over-target`). No pane ever
   ends in an error for memory a neighbour holds or for a resize: it waits, or degrades visibly.
-- **The person is told** when a pane really runs on canvas2d: `SurfaceCallbacks.onGpuUnavailable(cause)` →
-  `options.onNotice('gpu-unavailable', cause)`, cause `no-webgl2 | software | unsupported | gpu-error`, text from
-  `gpuUnavailableText` (`platform/renderStatus.ts`). Device causes show once per app session, `gpu-error` (the
-  second-error latch) once per document session; never for a bridge, memory or a context loss. A budget fallback
-  (`fallback:budget`, no GPU slot) that lasts 1 s raises cause `too-many-panes`, withdrawn through
-  `PlatformPaneOptions.onNoticeCleared` at the pane's first GPU frame (unreachable today: the layout stops at five
-  panes and the broker gives five visible panes a GPU). Other pane
-  notices: `memory-pressure`, `cpu-floor-denied`, `cpu-pinned`. All appear in the app's own UI, never a native
-  dialog.
-- **Memory notices come from the pane's own grant, never the governor's state** (`PlatformRuntime.reconcileMemoryNotices`):
+- **The person is NOT told** about render status: the platform still reports it through the optional
+  `PlatformPaneOptions.onNotice`/`onNoticeCleared`, but no app pane subscribes (the user's decision: the "quality was
+  reduced", "compatible mode" and GPU-unavailable cards were removed). The counters are the record and must stay:
+  `SurfaceCallbacks.onGpuUnavailable(cause)` (cause `no-webgl2 | software | unsupported | gpu-error`, `GpuUnavailableCause`
+  in `platform/renderStatus.ts`) counts `context:unavailable:<cause>` on every call; it is raised once per app session per
+  device cause, `gpu-error` (the second-error latch) once per document session; never for a bridge, memory or a context
+  loss. A budget fallback (`fallback:budget`, no GPU slot) that lasts 1 s raises cause `too-many-panes` (counted
+  `pane:notice:too-many-panes`), withdrawn at the pane's first GPU frame (unreachable today: the layout stops at five
+  panes and the broker gives five visible panes a GPU). Other pane signals: `memory-pressure`, `cpu-floor-denied`,
+  `cpu-pinned`. Do not show any of them without asking the user.
+- **Memory signals come from the pane's own grant, never the governor's state** (`PlatformRuntime.reconcileMemoryNotices`):
   `memory-pressure` when that pane's `qualityScale < 1`, `cpu-floor-denied` when its grant is under its
   `cpuMandatoryBytes`, each raised once it has lasted `memoryNoticeDelayMs` (1 s) and withdrawn via `onNoticeCleared`
   when it ends. `trimming` is cache eviction and is silent: announced, every DPR 2 PDF said "quality was reduced" ~1 s
@@ -159,7 +160,7 @@ draws differently because a GPU exists.
   beside it. Never fold quality into `sharp`: a grant can stay below 1 for good (a 4 GB device; 8 GB with a 2560x1440 window at
   DPR 2, quality 0.819), and every wait on `sharp` then waited forever (measured: Annotate's cover never lifted, 0 frames of
   a flick shown, ⌘S never saved; the rotation stand-in, `present-kept:sharpened` and `offscreen-sharpen` wait on it too).
-  Only "at full quality" questions (withdrawing the reduced-quality notice) read `qualityScale === 1`.
+  Only "at full quality" questions read `qualityScale === 1`.
 - `encode`/`submit` may return null: never acknowledge a present or advance overlays without a complete current
   frame. A layer is acknowledged under the token of the frame it DREW in: canvas2d inverts in two steps. The document layers
   draw whole, in one frame, into one full-size buffer kept while pages are inverted, shown at once through the native

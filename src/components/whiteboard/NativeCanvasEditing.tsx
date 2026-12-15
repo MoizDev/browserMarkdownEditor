@@ -53,8 +53,7 @@ export function NativeCanvasEditing({ props, board, adapter, factory, createLeas
     readonly board: ComposedBoardSession;
     readonly adapter: HostedBoardAdapter<BoardSessionPort>;
     readonly factory: NativeEditingCapabilityFactory;
-    readonly createLease: (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void,
-        clearNotice: (message: string) => void) => Promise<NativeViewLease>;
+    readonly createLease: (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void) => Promise<NativeViewLease>;
     readonly renderView: (context: NativeEditingRenderContext) => ReactNode;
     readonly inversion?: { readonly value: boolean; readonly set: (value: boolean) => void };
     readonly onError: (error: unknown) => void;
@@ -129,7 +128,7 @@ export function NativeCanvasEditing({ props, board, adapter, factory, createLeas
                             touchHandles(show) { viewRef.current?.editing?.announce(show ? 'Text selection handles shown.' : 'Text selection handles hidden.'); },
                             reducedMotion: () => getBoardPreferences().animationSpeed === 0,
                             dynamicTextSize: () => getBoardPreferences().isDynamicResizeMode } } };
-            view = await createLease(editing, controller.signal, setNotice, clearNotice);
+            view = await createLease(editing, controller.signal, setNotice);
             if (!live || controller.signal.aborted || !current()) { view.dispose(); return; }
             viewRef.current = view; setClipboard(service); setLease(view);
             const acquired = view;
@@ -144,7 +143,7 @@ export function NativeCanvasEditing({ props, board, adapter, factory, createLeas
         return () => { live = false; controller.abort(); setLifetime(previous => previous === controller ? null : previous); owned?.dispose();
             setCapabilities(null); setAttached(false); setLease(previous => previous === view ? null : previous); setClipboard(null);
             if (viewRef.current === view) viewRef.current = null; view?.dispose(); };
-    }, [props.isVisible, runtime, host, identity, factory, createLease, current, canMutateView, dialogs.requestText, report, onUnavailable, setNotice, clearNotice]);
+    }, [props.isVisible, runtime, host, identity, factory, createLease, current, canMutateView, dialogs.requestText, report, onUnavailable, setNotice]);
     if (!props.isVisible) return null;
     if (!lease || !clipboard || !capabilities || !language || !lifetime) return <>{dialogs.dialogs}<div role="status">Preparing canvas editor…{notices.list.map(message => ` ${message}`).join('')}</div></>;
     return <ConnectedEditor props={props} lease={lease} adapter={adapter} clipboard={clipboard} capabilities={capabilities}
@@ -230,11 +229,7 @@ function ConnectedEditor({ props, lease, adapter, clipboard, capabilities, langu
             openShortcuts: () => { if (!shortcutRef.current) return false; shortcutRef.current(); return true; },
             openCommandPalette,
             invertPicture: () => {
-                try {
-                    const done = clipboard.media.invertSelection(canWrite());
-                    if (typeof done !== 'string') return done;
-                    setNotice(done); return true;
-                } catch (error) { report(error); return true; }
+                try { return clipboard.media.invertSelection(canWrite()); } catch (error) { report(error); return true; }
             },
             cropPicture: () => {
                 const picture = clipboard.media.selection(canWrite());

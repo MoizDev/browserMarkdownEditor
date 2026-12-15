@@ -276,9 +276,9 @@ come back to either.
   (`mirrorTrimmed`) releases the uploaded bitmaps, which were that room (the view keeps its older mirror).
 - A tile rejected by a cancellation (`isCancellation`: the pool's `'Cancelled'`, e.g. a recycled worker, or an
   `AbortError`) is removed unmarked and asked for again, never failed with "could not be rendered".
-- The pane's notice bar offers **Retry** (reloads the document) only for a failed page or an error notice; memory and
-  mode notices get Dismiss only, and the post-retry note clears on the next sharp frame (`PASSING_NOTICES`); "quality was
-  reduced" only on a sharp frame at `qualityScale === 1` (or the platform's `onNoticeCleared`). Failed pages are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
+- The pane's notice bar offers **Retry** (reloads the document) only for a failed page or an error notice, and the
+  post-retry note clears on the next sharp frame (`clearRetryNotice`). Render status (memory, canvas2d, pinned) is never
+  shown: `PdfTiledView` passes no `onNotice` (`rendering-platform`). Failed pages are those ON SCREEN (`failedPagesOnScreen`, read per present), never a sticky session notice; "Still drawing" (no
   progress for 2 s, `pageStatus.ts`) passes by itself and has no button.
 - A failed tile the current plan still asks for is settled coverage (`failedBoxes`): counted as missing, a page that
   could not be drawn held back every present (a scan of 12 OOM pages never showed paper). Links and mirror text load in

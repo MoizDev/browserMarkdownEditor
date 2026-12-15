@@ -75,13 +75,12 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   the board outran (it pins the revision, the selection snapshot and the font epoch) is prepared again from the same press, and
   the hold previews again on every board change (`host.changed`; `attachView` clears the preview on each revision). Ended
   instead, a corner held while Q wrote `view.toolLock` popped back 3 of 3. The old size shows for the frames the new plan takes
-  (under ~100 ms on a one-picture board). **A drag the person did not end and that was not applied says so**: the gesture calls
+  (under ~100 ms on a one-picture board). **A drag the person did not end and that was not applied is counted, never shown**: the gesture calls
   `dropped(cause)` (`DroppedCause` in `input/tool.ts`: `stale`, `not-writable`, `pointer`, `interrupted`), only once a preview
   that changes something was shown or a box was being drawn; `selectServices` counts `board-input:dropped:<transform|handle|box>:<cause>`
-  in the render audit and shows a notice (`onDropped` → `ui.notice`) for all but `interrupted` (a tool key, Delete, focus
-  leaving the board, the view going). `'pointer'` is `CancelReason`'s: `PointerRouter.cancelContact` → `InputRouter.interrupt(
-  'pointer-lost')` → `owner.cancel('pointer')`. A press before the first presented frame counts `dropped:press:no-frame`, and
-  a refused `I` returns its reason (`mediaActions.invertSelection`) for a notice.
+  in the render audit, and nothing is shown to the person (a notice for these was removed at the user's request).
+  `'pointer'` is `CancelReason`'s: `PointerRouter.cancelContact` → `InputRouter.interrupt(
+  'pointer-lost')` → `owner.cancel('pointer')`. A press before the first presented frame counts `dropped:press:no-frame`.
   **The handle drags follow the same rule in their own code** (`refit` in `connectorHandles.ts`, `polylineHandles.ts`,
   `connectorControlsGesture.ts`): an arrow's end, a line's point and a bend or label drag whose board moved only by revision
   (or fonts) are pinned to the board as it is and go on, held or released, previewing again on each change
@@ -329,7 +328,7 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   in opaque contained frames (`contained-frames` skill).
 - `I` (`media.invert`) inverts every selected picture in one history step (`host/mediaActions.ts` `invertSelection`): all go
   back to normal when all were inverted, else all invert; locked pictures, videos and other items are left as they are. With
-  a picture to invert and a board that refuses (read-only, a pointer still held) it returns the reason, shown as a notice.
+  a picture to invert and a board that refuses (read-only, a pointer still held) it takes the key and does nothing.
   The picture menu's row inverts the one picture.
 - **Crop is in-canvas**: `components/whiteboard/NativePictureCrop.tsx` (the crop bar and the floating controls over
   the picture) with `pictureCropStore.ts`, `nativeCropGeometry.ts` and the geometry in `media/crop.ts`. Enter applies,
@@ -357,8 +356,8 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   is measured when shown, so it steps back only when the wider level fits (wrapped, a 339 px pane's bar was four rows over the page).
 - The minimap is `components/whiteboard/NativeMinimap.tsx`; its open state is `boardPreferences.minimapOpen`.
 - Context menus are the app's own (`nativeBoardContextMenu.ts`; `app-context-menu`).
-  Dialogs and notices are the app's own UI; no native confirm/alert/prompt/tooltip. A board's notices (the render
-  notices included) show together in its own `.board-viewer-notice` box, each with Dismiss, newest last (`useBoardNotices`,
+  Dialogs and notices are the app's own UI; no native confirm/alert/prompt/tooltip. A board's notices (render status is
+  never one: `rendering-platform`) show together in its own `.board-viewer-notice` box, each with Dismiss, newest last (`useBoardNotices`,
   `BoardNoticeStack`): a new notice never replaces one, and only Dismiss counts as dismissing. In viewing and editing alike, a bare
   `role="status"` element with no place in the layout is in the DOM and nowhere on screen.
 - Board preferences persist in `localStorage['bme.whiteboard.preferences']` (`utils/boardPreferences.ts`).

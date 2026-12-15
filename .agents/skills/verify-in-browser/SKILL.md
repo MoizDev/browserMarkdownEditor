@@ -101,9 +101,9 @@ button. PDFs: pdf-lib through `verify/fixtures/lib/pdf.mjs`, or a small file kep
 - **WebGL2**: headless CfT with no flags uses the machine's real GPU where there is one (measured on macOS:
   `ANGLE Metal Renderer: Apple M4 Pro`).
 - **canvas2d**: launch with `args: ['--disable-webgl']`. The audit then counts `context:unavailable:no-webgl2`
-  and `pane:fallback:pane-2d:gpu-unavailable`, and the app shows its `gpu-unavailable` notice once.
+  and `pane:fallback:pane-2d:gpu-unavailable`; no notice is shown (the counters are the proof).
 - **Software WebGL2**: `--use-angle=swiftshader` gives a SwiftShader context; the app refuses it and runs canvas2d,
-  counting `context:unavailable:software` and showing the `gpu-unavailable` notice once. A machine with no GPU
+  counting `context:unavailable:software`, with no notice. A machine with no GPU
   (most CI and Linux containers) lands here by itself: say the WebGL2 path was not exercised.
 - **Prove the backend, never assume it**: with the audit on, `window.__bmeRenderAudit.presents().records` carries
   `backend: 'webgl2' | 'canvas2d'` per present, and `snapshot().counters` every `fallback:` count. Record the
@@ -147,7 +147,7 @@ on, wait until the present count stops moving (`presents().records.length`, or a
   fix that took boxes made after Escape from 4 of 25 right to 21-24 of 25; a count from the first way says nothing about the
   second. An undo can pan the view to what it restored: a script that maps screen points to board coordinates takes its
   bearings again after each one (a stale mapping called 7 of 20 right selections wrong). A gesture the app gave up on shows
-  in `boardNotices` and in the audit's `board-input:dropped:*` counters (`auditCounters(page, 'board-input:')`).
+  only in the audit's `board-input:dropped:*` counters (`auditCounters(page, 'board-input:')`), never in `boardNotices`.
 - **OPFS, not disk, unless you ask for disk.** The native picker cannot open headless; `installVault` stubs it with a NAMED
   OPFS folder (the OPFS root's name is `''`, which hides the vault name and disables Trash) and patches
   `queryPermission`/`requestPermission`. Install it (and `installCounters`) before the page; they skip opaque

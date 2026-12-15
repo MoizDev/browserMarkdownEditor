@@ -82,18 +82,11 @@ export interface BoardSelectServicesOptions {
     readonly cropFromHandle?: (id: NodeId, edge: { readonly dx: -1 | 0 | 1; readonly dy: -1 | 0 | 1 }, pointer: { readonly pointerId: number; readonly x: number; readonly y: number }) => boolean;
     onError(error: unknown): void;
     onKeptLocked?(ids: readonly NodeId[]): void;
-    /** A gesture the person did not end was not applied: the sentence to show them. */
-    onDropped?(message: string): void;
     toggleWhiteboardTheme?(): void;
     openKeyboardContextMenu?(request: KeyboardContextRequest): void;
 }
 const IDENTITY = [1, 0, 0, 1, 0, 0] as const;
 const FRAME_BORDER_CSS = 6;
-const DROPPED_WHY: Readonly<Record<Exclude<DroppedCause, 'interrupted'>, string>> = {
-    stale: 'the board kept changing while you made it.',
-    'not-writable': 'this board cannot be edited right now.',
-    pointer: 'the pointer was interrupted.',
-};
 export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const { runtime, render } = options, session = runtime.session, doc = session.doc;
     const token = Object.freeze({ ...options.token });
@@ -192,15 +185,10 @@ export function createBoardSelectServices(options: BoardSelectServicesOptions) {
     const transformLanding = { settle: () => session.beginGesture('settling'), registerSettling, landing: markLanding, revision: () => session.doc.rev };
     // A drag the person saw under way and did not end themselves, then not applied, never goes without a trace: three
     // investigations of "the resize pops right back" had nothing to read. Counted for verify runs (`board-input:dropped:…` in the
-    // render audit) and, unless the person's own key ended it (`'interrupted'`), said in a notice.
-    const dropped = (kind: 'transform' | 'handle' | 'box', cause: DroppedCause) => {
-        auditCount('board-input', `dropped:${kind}:${cause}`);
-        if (cause === 'interrupted') return;
-        try { options.onDropped?.(`${kind === 'box' ? 'That selection was not made' : 'That change was not applied'}: ${DROPPED_WHY[cause]}`); }
-        catch (error) { report(error); }
-    };
+    // render audit); the person is not told.
+    const dropped = (kind: 'transform' | 'handle' | 'box', cause: DroppedCause) => { auditCount('board-input', `dropped:${kind}:${cause}`); };
     // What a held move, resize or turn needs on top of landing: to hear the board change under it (it previews again) and to
-    // say when it was dropped.
+    // count it when it was dropped.
     const transformHost = { ...transformLanding, changed: (listener: () => void) => session.subscribe(listener),
         dropped: (cause: DroppedCause) => dropped('transform', cause) };
     const settled = (): Promise<void> => settling.size

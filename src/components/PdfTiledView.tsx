@@ -45,7 +45,6 @@ import { usePdfTiledSelection } from './usePdfTiledSelection';
 import { usePdfTiledCopyMenu } from './usePdfTiledCopyMenu';
 import PdfContents, { ContentsToggle, type PdfContentsPort } from './PdfContents';
 import { registerView, type PdfViewInfo } from '../utils/viewRegistry';
-import { gpuUnavailableText } from '../utils/renderStatus';
 import { isCancellation } from '../platform/workers/envelope';
 import '../pdf/overlay/links.css';
 import './PdfTiledView.css';
@@ -111,9 +110,7 @@ interface Props {
     readonly onCapabilities: (capabilities: ReaderCapabilities) => void;
 }
 
-const MEMORY_NOTICES = { 'memory-pressure': 'PDF rendering quality was reduced to fit memory.', 'cpu-floor-denied': 'PDF rendering is limited by available memory.' } as const;
 const RETRY_REQUESTED = 'Retry requested. Pages may remain unavailable until rendering completes.';
-const PASSING_NOTICES = new Set<string>([MEMORY_NOTICES['memory-pressure'], RETRY_REQUESTED]);
 const NO_PAGES: readonly number[] = [];
 
 function failedPagesNotice(pages: readonly number[]): string {
@@ -179,15 +176,8 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
         sessionNotices.set(session, next);
         setNoticeState({ session, notice: next });
     }, [session]);
-    const clearQualityNotice = useCallback((fullQuality: boolean) => {
-        if (!mounted.current || liveSession.current !== session) return;
-        const current = sessionNotices.get(session);
-        if (!current || current.error || !PASSING_NOTICES.has(current.message) || (!fullQuality && current.message === MEMORY_NOTICES['memory-pressure'])) return;
-        sessionNotices.delete(session);
-        setNoticeState({ session, notice: undefined });
-    }, [session]);
-    const clearRenderNotice = useCallback((message: string) => {
-        if (!mounted.current || liveSession.current !== session || sessionNotices.get(session)?.message !== message) return;
+    const clearRetryNotice = useCallback(() => {
+        if (!mounted.current || liveSession.current !== session || sessionNotices.get(session)?.message !== RETRY_REQUESTED) return;
         sessionNotices.delete(session);
         setNoticeState({ session, notice: undefined });
     }, [session]);
@@ -925,14 +915,9 @@ export default function PdfTiledView({ reading, session, document: pdf, filePath
                 token?.vaultEpoch === session.token.vaultEpoch && token.documentId === session.token.documentId &&
                 token.bytesGeneration === session.token.bytesGeneration && token.session === session.token.session && token.viewLease === lease;
             if (currentSharp.current && updatingRef.current) { updatingRef.current = false; setUpdating(false); }
-            // `sharp` is judged at the granted quality: only a frame at full quality withdraws "quality was reduced".
-            if (presentation && currentSharp.current) clearQualityNotice(presentation.qualityScale === 1);
-
+            if (currentSharp.current) clearRetryNotice();
         }, onError: () => reportRenderNotice('The PDF viewer encountered a rendering error.', true),
-        onNotice: (message, cause) => reportRenderNotice(message === 'memory-pressure' || message === 'cpu-floor-denied' ? MEMORY_NOTICES[message]
-            : message === 'cpu-pinned' ? 'PDF rendering is using a compatible mode.' : gpuUnavailableText(cause)),
-        onNoticeCleared: (message, cause) => clearRenderNotice(message === 'gpu-unavailable' ? gpuUnavailableText(cause) : MEMORY_NOTICES[message]),
-    }), [lease, mirror, capturer, mirrorView, pageLayer, session, stack, onFindView, pageWork, filePath, persist, correctReveal, clamp, turning, paceView, refreshSelectionPointer, capabilities, reportRenderNotice, clearQualityNotice, clearRenderNotice, wheelInput]);
+    }), [lease, mirror, capturer, mirrorView, pageLayer, session, stack, onFindView, pageWork, filePath, persist, correctReveal, clamp, turning, paceView, refreshSelectionPointer, capabilities, reportRenderNotice, clearRetryNotice, wheelInput]);
     const platformPane = usePlatformPane<PdfMirrorPixels>({ host, isVisible, isFocused, vaultEpoch: session.token.vaultEpoch,
         documentId: session.token.documentId, layers, services });
     paneRef.current = platformPane;

@@ -117,7 +117,7 @@ function NativeViewer({ props, identity, board, adapter, onError }: {
     const importNotice = adapter.importNotice;
     const dismissImport = useCallback((message: string) => { if (importNotice && message === importNotice.text) importNotice.dismiss(); }, [importNotice]);
     const notices = useBoardNotices(importNotice && !importNotice.isDismissed() ? [importNotice.text] : [], dismissImport);
-    const { show: setNotice, clear: clearNotice } = notices;
+    const setNotice = notices.show;
     const leaseRef = useRef<NativeViewLease | null>(null);
     const copyView = useCallback((): NativeCopyView | undefined => {
         const view = leaseRef.current;
@@ -134,8 +134,7 @@ function NativeViewer({ props, identity, board, adapter, onError }: {
             const current = latest.current;
             view = createNativeViewLease({ host: nativeCanvasHost, identity, board,
                 parameters: { mode: 'view', visible: current.isVisible, focused: current.isFocused, theme: current.theme, inverted: false },
-                limits: { min, max }, insets: { left, right, top, bottom }, readonlyAccessibility: true, onError, onNotice: setNotice,
-                onNoticeCleared: clearNotice });
+                limits: { min, max }, insets: { left, right, top, bottom }, readonlyAccessibility: true, onError, onNotice: setNotice });
         } catch (error) { onError(error); return; }
         setLease(view);
         leaseRef.current = view;
@@ -143,7 +142,7 @@ function NativeViewer({ props, identity, board, adapter, onError }: {
             if (leaseRef.current === view) leaseRef.current = null;
             setLease(previous => previous === view ? null : previous); view.dispose();
         };
-    }, [board, identity, nativeCanvasHost, min, max, left, right, top, bottom, onError, setNotice, clearNotice]);
+    }, [board, identity, nativeCanvasHost, min, max, left, right, top, bottom, onError, setNotice]);
     if (!lease) return <div className="canvas-pane-message is-waiting" role="status">Preparing {identity.kind === 'notebook' ? 'notebook' : 'drawing'} view…</div>;
     return <AttachedViewer props={props} identity={identity} lease={lease} inverted={inverted} setInverted={setInverted} notices={notices}
         oldBoard={oldBoard} viewNotice={oldBoard ? null : viewOnlyReason(identity.kind)} />;
@@ -336,12 +335,11 @@ function NativeDrawingEditing({ props, board, adapter, onError, onUnavailable }:
 }) {
     const latest = useRef(props); useLayoutEffect(() => { latest.current = props; }, [props]);
     const { identity, nativeCanvasHost: host, zoomLimits: { min, max }, insets: { left, right, top, bottom } } = props;
-    const createLease = useCallback(async (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void,
-        clearNotice: (message: string) => void) => {
+    const createLease = useCallback(async (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void) => {
         signal.throwIfAborted(); const now = latest.current;
         return createNativeViewLease({ host, identity, board, parameters: { mode: 'edit', visible: now.isVisible,
             focused: now.isFocused, theme: now.theme, inverted: false }, limits: { min, max }, insets: { left, right, top, bottom },
-            editing, onError, onNotice: notice, onNoticeCleared: clearNotice });
+            editing, onError, onNotice: notice });
     }, [host, identity, board, min, max, left, right, top, bottom, onError]);
     const renderView = useCallback((context: NativeEditingRenderContext) => <AttachedViewer props={props} identity={identity}
         lease={context.lease} inverted={context.inverted} setInverted={context.setInverted} notices={context.notices}

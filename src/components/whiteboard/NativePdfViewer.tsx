@@ -281,8 +281,7 @@ function PdfEditingView({ props, onUnavailable }: { props: NativePdfViewerProps;
         if (!props.isVisible) { handoff.current?.dispose(); handoff.current = null; }
     }, [props.isVisible]);
     useEffect(() => () => { handoff.current?.dispose(); handoff.current = null; }, []);
-    const createLease = useCallback(async (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void,
-        clearNotice: (message: string) => void) => {
+    const createLease = useCallback(async (editing: NativeEditingViewOptions, signal: AbortSignal, notice: (message: string) => void) => {
         while (true) {
             const value = latest.current;
             await waitWhilePdfRebinding(value.sourceState, signal);
@@ -298,7 +297,7 @@ function PdfEditingView({ props, onUnavailable }: { props: NativePdfViewerProps;
                     isVisible: () => latest.current.isVisible, isFocused: () => latest.current.isVisible && latest.current.isFocused,
                     emphasisEnabled: () => latest.current.emphasisEnabled, onUpdating: setUpdating,
                     onEmphasis: availability => latest.current.onEmphasis?.(availability),
-                    onPresented: () => setAwaitingPresentation(false), onError: value.onError, onNotice: notice, onNoticeCleared: clearNotice });
+                    onPresented: () => setAwaitingPresentation(false), onError: value.onError, onNotice: notice });
                 if (handoff.current === capturedHandoff) handoff.current = null;
                 return view;
             } catch (error) {

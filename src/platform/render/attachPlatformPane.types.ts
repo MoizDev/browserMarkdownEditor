@@ -42,7 +42,7 @@ export interface PlatformPresentation extends LayerCoverage {
     readonly revision: string;
     readonly drawnFrameId?: number;
     /** The quality the governor granted the frame (`CompositorCoverage.qualityScale`): `sharp` is judged at it, so whatever
-     * means "at full quality" (withdrawing the reduced-quality notice) reads this, never `sharp`. */
+     * means "at full quality" reads this, never `sharp`. */
     readonly qualityScale: number;
 }
 
@@ -76,7 +76,10 @@ export interface PlatformPaneOptions<T extends object> {
     writeOverlays(frame: ScheduledFrame): void;
     onPresentation(presentation: PlatformPresentation | null): void;
     onError(error: unknown): void;
-    onNotice(message: 'memory-pressure' | 'cpu-floor-denied' | 'gpu-unavailable' | 'cpu-pinned', cause?: GpuUnavailableCause): void;
+    /** The pane's render status — reduced quality, memory floor, a pinned or GPU-less backend — for a host that wants it.
+     * The app's own panes take none: these are not shown to the person, and the fallback counters (`fallback:…`,
+     * `unavailable:…`) are their record. */
+    onNotice?(message: 'memory-pressure' | 'cpu-floor-denied' | 'gpu-unavailable' | 'cpu-pinned', cause?: GpuUnavailableCause): void;
     onNoticeCleared?(message: 'gpu-unavailable' | 'memory-pressure' | 'cpu-floor-denied', cause?: GpuUnavailableCause): void;
     onQualityChange?(report: { readonly qualityScale: number }): void;
     mirrorQuad?(entry: BorrowedMirror<T>, view: MirrorView): CompositorMirrorQuad | null;

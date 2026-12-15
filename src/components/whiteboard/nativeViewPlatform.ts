@@ -7,7 +7,7 @@ import type { RenderToken } from '../../platform/render/types';
 
 type Services = Omit<PlatformPaneOptions<object>, 'documentToken' | 'initialVisible' | 'initialFocused' | 'layers'>;
 type NativeViewPorts = Pick<Services, 'consumeInput' | 'isInteracting' | 'setInputEnabled' | 'cancelViewWork'
-    | 'writeOverlays' | 'onPresentation' | 'onError' | 'onNotice' | 'onNoticeCleared'>;
+    | 'writeOverlays' | 'onPresentation' | 'onError'>;
 
 export function createNativeViewPlatform(options: {
     host: NativeCanvasHost;
@@ -54,7 +54,5 @@ export function createNativeViewPlatform(options: {
         writeOverlays: frame => ports.writeOverlays(frame),
         onPresentation: presentation => ports.onPresentation(presentation),
         onError: error => ports.onError(error),
-        onNotice: (message, cause) => ports.onNotice(message, cause),
-        onNoticeCleared: (message, cause) => ports.onNoticeCleared?.(message, cause),
     };
 }

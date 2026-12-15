@@ -127,7 +127,7 @@ export function createBoardToolServices(options: BoardToolServicesOptions) {
         overlay: options.overlay, token, current: t => current() && options.current(t), canMutateView: () => options.editable() && !runtime.session.isReadOnly,
         inputFrames: options.inputFrames, alwaysSnap: options.alwaysSnap, wrapMode: options.wrapMode, cropFromHandle: options.cropFromHandle,
         editSticky: async id => { await text.editText(id); }, editTextAt: (id, point, pointerId, clicks) => text.editTextAt(id, point, pointerId, clicks), cards: ui.cards, onError: ui.error, openKeyboardContextMenu: ui.openKeyboardContextMenu,
-        onKeptLocked: kept => ui.notice?.(keptLockedMessage(kept.length)), onDropped: message => ui.notice?.(message) });
+        onKeptLocked: kept => ui.notice?.(keptLockedMessage(kept.length)) });
     const sensitive = createSensitiveTargets(() => { if (!disposed) options.interaction.invalidate(); });
     let hoverPick: AbortController | null = null, hoverSeq = 0;
     const endHoverPick = () => { hoverPick?.abort(); hoverPick = null; };

@@ -43,7 +43,6 @@ import { createNativeEditingLease, type NativeEditingToolOptions, type NativeEmb
 import { createBoardAccessibilityDom } from '../../whiteboard/viewer/accessibilityDom';
 import { createSelectionHandles } from '../../whiteboard/viewer/selectionHandles';
 import type { NativeClipboardService } from './useNativeClipboard';
-import { gpuUnavailableText } from '../../utils/renderStatus';
 
 export interface NativePdfBackdrop {
     readonly layers: readonly PlatformLayerDefinition[];
@@ -152,7 +151,6 @@ export function createNativeViewLease(options: {
     };
     onError(error: unknown): void;
     onNotice(message: string): void;
-    onNoticeCleared?(message: string): void;
 }): NativeViewLease {
     const { board, host, identity, limits, insets } = options;
     if (options.parameters.mode === 'edit' && !options.editing) {
@@ -366,7 +364,7 @@ export function createNativeViewLease(options: {
             reveal, onError: options.onError });
         snapshotNow = () => viewer.getSnapshot();
     } catch (error) { animation.dispose(); video.dispose(); backdrop?.dispose(); images.dispose(); if (!cameraClaim) cameraOwner.dispose(); throw error; }
-    let presentedView: ViewState | null = null, presentedFrame: number | null = null, qualityNotice: string | null = null;
+    let presentedView: ViewState | null = null, presentedFrame: number | null = null;
     const edit = options.parameters.mode === 'edit' ? options.editing : undefined;
     const editing = (() => { try { return edit ? createNativeEditingLease({ session: board, runtime, engine: viewer, token,
         framePresented: () => presentedView !== null,
@@ -520,25 +518,7 @@ export function createNativeViewLease(options: {
                 viewer.presentationAccepted(presentation && certifyPresentation(presentation) ? presentation : null);
                 if (presentation && certifyPresentation(presentation)) backdrop?.notePresentation?.(presentation.backend);
                 if (presentation && certifyPresentation(presentation)) recordBoardPresentation(performance.now(), presentation.backend);
-                // `sharp` is judged at the granted quality, so a frame drawn below full quality says nothing about the notice.
-                if (qualityNotice === noticeText('memory-pressure') && presentation && presentedFrame !== null && presentation.complete && presentation.sharp
-                    && presentation.qualityScale === 1 && !presentation.staleVersion && certifyPresentation(presentation)) clearQualityNotice();
-            }, onError: options.onError,
-            onNoticeCleared: (code, cause) => {
-                if (code === 'gpu-unavailable') options.onNoticeCleared?.(gpuUnavailableText(cause));
-                else if (qualityNotice === noticeText(code)) clearQualityNotice();
-            },
-            onNotice: (code, cause) => {
-                const text = code === 'gpu-unavailable' ? gpuUnavailableText(cause) : noticeText(code);
-                if (code !== 'memory-pressure' && code !== 'cpu-floor-denied') { options.onNotice(text); return; }
-                if (disposed || qualityNotice === text) return;
-                if (qualityNotice) clearQualityNotice();
-                qualityNotice = text; options.onNotice(text);
-            } } });
-    function clearQualityNotice(): void {
-        if (!qualityNotice) return;
-        const shown = qualityNotice; qualityNotice = null; options.onNoticeCleared?.(shown);
-    }
+            }, onError: options.onError } });
     const platform = { ...services, camera, readCamera: () => { refreshViewport(); return camera.camera; } };
     let snapshot: BoardViewSnapshot<object> | undefined, priorLayers: ReturnType<typeof viewer.getSnapshot>['layers'], priorProgress = '';
     let navigationSnapshot: NativeNavigationSnapshot = { page: 0, zoom: 1 };
@@ -752,11 +732,4 @@ function createNativeLiveView(source: NativeLiveSource): NativeLiveView {
             return captureAt({ x: box.x, y: box.y, width: box.width, height: box.height }, maxSide, job);
         },
     };
-}
-
-function noticeText(code: string): string {
-    return code === 'memory-pressure' ? 'Rendering quality was reduced to fit memory.'
-        : code === 'cpu-floor-denied' ? 'Rendering is limited by available memory.'
-            : code === 'cpu-pinned' ? 'Rendering is using a compatible mode.'
-                : gpuUnavailableText(undefined);
 }

@@ -2,7 +2,6 @@ import { auditCount, auditFrame, auditPresent, presentView, renderAuditEnabled }
 import type { ViewState } from '../types';
 const benchmarkMemory = __BME_BENCH__ ? await import('./benchmarkMemory') : null;
 import type { DamageRecord } from './damage';
-import { reportRenderPinned } from '../renderStatus';
 import type { AttachPlatformPane, PlatformLayerDefinition, PlatformPaneOptions } from './attachPlatformPane.types';
 import { createPaneSurfaceHost, PaneBackendSwitch } from './backendSwitch';
 import { CameraController } from './camera';
@@ -339,7 +338,7 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
                 surfaceHost.clearStaged();
             }
         },
-        notice: (message: MemoryNotice) => options.onNotice(message),
+        notice: (message: MemoryNotice) => options.onNotice?.(message),
         noticeCleared: (message: MemoryNotice) => options.onNoticeCleared?.(message),
         error: options.onError,
     };
@@ -392,7 +391,7 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
                                 if (disposed || !visible || (gpu && surfaceHost.current === gpu.bundle.compositor)) return;
                                 budgetNoticeShown = true;
                                 auditCount('pane', 'notice:too-many-panes');
-                                options.onNotice('gpu-unavailable', 'too-many-panes');
+                                options.onNotice?.('gpu-unavailable', 'too-many-panes');
                             }, BUDGET_NOTICE_DELAY_MS);
                         }
                         gpu = null;
@@ -404,8 +403,8 @@ export const attachPlatformPane: AttachPlatformPane = <T extends object>(host: H
                         if (reason === 'context-lost') runtime.trouble('context-loss');
                     },
                     onSlotAvailable: () => { gpuRequested = false; requestGpu(); },
-                    onPinned: () => { reportRenderPinned(); options.onNotice('cpu-pinned'); },
-                    onGpuUnavailable: cause => options.onNotice('gpu-unavailable', cause),
+                    onPinned: () => options.onNotice?.('cpu-pinned'),
+                    onGpuUnavailable: cause => options.onNotice?.('gpu-unavailable', cause),
                 } },
             session: options.session, layers: layerSet.layers, presenter: created.presenter,
             registerFrames: () => {

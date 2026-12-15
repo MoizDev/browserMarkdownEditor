@@ -41,12 +41,12 @@ export type FinishReason = 'up' | 'flush' | 'capture-lost' | 'os-cancel' | 'tool
 /** `'pointer'`: the browser took the pointer away mid-gesture (`pointercancel`, a lost capture, a rejected pointer batch). */
 export type CancelReason = 'undo' | 'escape' | 'invalidated' | 'pointer'
 /**
- * Why a gesture the person did not end was not applied (`selectServices` `dropped`, counted as `board-input:dropped:…`):
+ * Why a gesture the person did not end was not applied (`selectServices` `dropped`, counted as `board-input:dropped:…`, never
+ * shown to the person):
  * - `'stale'`: the board kept changing under it (`LAND_ATTEMPTS` plans or queries in a row outrun);
  * - `'not-writable'`: the board stopped being editable (read-only, hidden, its session ended);
  * - `'pointer'`: the browser took the pointer away;
  * - `'interrupted'`: something else ended it: a tool key or Delete pressed mid-drag, focus leaving the board, the view going.
- *   Counted only: the person asked for most of these.
  */
 export type DroppedCause = 'stale' | 'not-writable' | 'pointer' | 'interrupted'
 /** Why a gesture ended from outside (`finish` without an up, or `cancel`), as a `DroppedCause`: null when the person ended it. */

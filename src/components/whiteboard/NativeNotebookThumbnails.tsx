@@ -1,4 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import LucideGlyph from '../LucideGlyph';
+import { pageIcons } from './chrome/boardIcons';
+import './notebookControls.css';
 
 type PageRect = Readonly<{ x: number; y: number; width: number; height: number }>;
 
@@ -56,31 +59,34 @@ export default function NativeNotebookThumbnails(props: NativeNotebookThumbnails
             if (!open) setOffset(Math.floor(page / WINDOW) * WINDOW);
             setOpen(!open);
         }}>Thumbnails</button>}
-        {open && <div className="native-notebook-thumbnails" role="region" aria-label="Notebook page thumbnails"
-            style={{ position: 'absolute', top: '100%', left: 0, maxHeight: 'min(70vh, 600px)', overflowY: 'auto',
-                display: 'grid', gap: 6, padding: 8, background: 'var(--background-secondary)',
-                border: '1px solid var(--background-modifier-border)', borderRadius: 6 }}>
-            <div><button type="button" className="board-chrome-tool" disabled={start === 0} onClick={() => setOffset(Math.max(0, start - WINDOW))}>Previous pages</button>{' '}
-                <button type="button" className="board-chrome-tool" disabled={start + WINDOW >= pages.length} onClick={() => setOffset(start + WINDOW)}>Next pages</button>{' '}
-                {controlled && <button type="button" className="board-chrome-tool" onClick={() => setOpen(false)}>Close thumbnails</button>}</div>
-            {Array.from({ length: Math.min(WINDOW, pages.length - start) }, (_, index) => {
-                const number = start + index, image = images.find(item => item.page === number && item.revision === revision);
-                return <div key={number} style={{ display: 'grid', justifyItems: 'center', gap: 4 }}>
-                    <button type="button" className="board-thumb-button" aria-label={`Go to page ${number + 1}`}
-                        aria-current={page === number ? 'page' : undefined} onClick={() => { if (current()) jump(number); }}
-                        style={{ display: 'grid', justifyItems: 'center', gap: 4 }}>
-                        {image ? <img src={image.url} alt="" draggable={false} style={{ maxWidth: 160, maxHeight: 192 }} />
-                            : <span>{failed ? 'Preview unavailable' : 'Preparing preview…'}</span>}
-                        <span>Page {number + 1}</span>
-                    </button>
-                    {reorder && <div role="group" aria-label={`Reorder page ${number + 1}`}>
-                        <button type="button" className="board-chrome-tool" disabled={number === 0} aria-label={`Move page ${number + 1} earlier`}
-                            onClick={() => reorder(number, number - 1)}>Earlier</button>{' '}
-                        <button type="button" className="board-chrome-tool" disabled={number >= pages.length - 1} aria-label={`Move page ${number + 1} later`}
-                            onClick={() => reorder(number, number + 1)}>Later</button>
-                    </div>}
-                </div>;
-            })}
+        {open && <div className="native-notebook-thumbnails" role="region" aria-label="Notebook page thumbnails">
+            <div className="native-notebook-thumbs-head">
+                <button type="button" className="board-chrome-strip-button" disabled={start === 0} aria-label="Previous pages"
+                    data-tooltip="Previous pages" onClick={() => setOffset(Math.max(0, start - WINDOW))}><LucideGlyph nodes={pageIcons.up} size={16} /></button>
+                <button type="button" className="board-chrome-strip-button" disabled={start + WINDOW >= pages.length} aria-label="Next pages"
+                    data-tooltip="Next pages" onClick={() => setOffset(start + WINDOW)}><LucideGlyph nodes={pageIcons.down} size={16} /></button>
+                {controlled && <button type="button" className="board-chrome-strip-button native-notebook-thumbs-close" aria-label="Close thumbnails"
+                    data-tooltip="Close thumbnails" onClick={() => setOpen(false)}><LucideGlyph nodes={pageIcons.close} size={16} /></button>}
+            </div>
+            <div className="native-notebook-thumbs-list">
+                {Array.from({ length: Math.min(WINDOW, pages.length - start) }, (_, index) => {
+                    const number = start + index, image = images.find(item => item.page === number && item.revision === revision);
+                    return <div key={number} className="native-notebook-thumb">
+                        <button type="button" className="board-thumb-button" aria-label={`Go to page ${number + 1}`}
+                            aria-current={page === number ? 'page' : undefined} onClick={() => { if (current()) jump(number); }}>
+                            {image ? <img src={image.url} alt="" draggable={false} />
+                                : <span className="board-thumb-placeholder">{failed ? 'Preview unavailable' : 'Preparing preview…'}</span>}
+                            <span>{number + 1}</span>
+                        </button>
+                        {reorder && <div className="native-notebook-thumb-order" role="group" aria-label={`Reorder page ${number + 1}`}>
+                            <button type="button" className="board-chrome-strip-button" disabled={number === 0} aria-label={`Move page ${number + 1} earlier`}
+                                data-tooltip="Move earlier" onClick={() => reorder(number, number - 1)}><LucideGlyph nodes={pageIcons.up} size={14} /></button>
+                            <button type="button" className="board-chrome-strip-button" disabled={number >= pages.length - 1} aria-label={`Move page ${number + 1} later`}
+                                data-tooltip="Move later" onClick={() => reorder(number, number + 1)}><LucideGlyph nodes={pageIcons.down} size={14} /></button>
+                        </div>}
+                    </div>;
+                })}
+            </div>
         </div>}
     </>;
 }

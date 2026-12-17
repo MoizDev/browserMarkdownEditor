@@ -51,9 +51,9 @@ export function BoardChrome({ locale, direction, selectedTool, toolLabel, toolSh
         {!focusMode && <div className="board-chrome-overlay" lang={locale} dir={direction}>
         <div className="board-chrome-top">
             <BoardHeader {...header} locale={locale} direction={direction} />
-            {pageControls}
         </div>
         <div className="board-chrome-middle">
+            {pageControls}
             {stylePanel && <div className="board-chrome-pen"><DockedStylePanel {...stylePanel} /></div>}
             {palette}
         </div>

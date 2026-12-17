@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { penScaleFromSlider } from '../../../whiteboard/chrome/penWidth';
 import { MIXED, type Shared, type StyleRow } from '../../../whiteboard/chrome/stylePanel';
 import type { StyleCommands, StylePanelSnapshot } from '../../../whiteboard/host/styleControls';
@@ -230,7 +230,7 @@ function StyleRows({ snapshot, commands, toolLabel, subheadings }: StylePanelPro
         const colourLabel = t('styles.colour');
         const shared = snapshot.colour;
         sections.push(<Section key="colour" label={colourLabel} subheadings={subheadings} mixed={shared === MIXED} mixedLabel={mixedLabel}>
-            <ChoiceGroup label={colourLabel} columns={4} disabled={disabled} undo="Change colour" commands={commands}
+            <ChoiceGroup label={colourLabel} columns={6} disabled={disabled} undo="Change colour" commands={commands}
                 selected={shared} onPick={(id: Swatch) => commands.setColor(id)}
                 choices={snapshot.swatches.map(swatch => choice(swatch.id, t(`colours.${swatch.id}`),
                     <span className="board-style-chip" style={{ background: swatch.css }} />))} />
@@ -243,7 +243,7 @@ function StyleRows({ snapshot, commands, toolLabel, subheadings }: StylePanelPro
     }
     if (has('fill')) {
         sections.push(group(t('styles.fill'), 'fill', snapshot.fill, FILLS.map(value => choice(value, t(FILL_KEYS[value]), <StyleGlyph kind="fill" value={value} />))
-            , 3, value => commands.setFill(value), 'Change fill'));
+            , 6, value => commands.setFill(value), 'Change fill'));
     }
     if (has('dash')) {
         sections.push(group(t('styles.dash'), 'dash', snapshot.dash, DASHES.filter(value => value !== 'none')
@@ -298,16 +298,18 @@ function StyleRows({ snapshot, commands, toolLabel, subheadings }: StylePanelPro
             , 2, value => commands.setRoute(value), 'Change arrow kind'));
     }
     if (has('heads')) {
-        for (const end of ['start', 'end'] as const) {
+        // Start and end side by side: one row, each opening its own grid below the pair.
+        const heads = (['start', 'end'] as const).map(end => {
             const label = t(end === 'start' ? 'styles.arrowheadStart' : 'styles.arrowheadEnd');
             const current = end === 'start' ? snapshot.headStart : snapshot.headEnd;
-            sections.push(<Section key={`head-${end}`} label={label} subheadings={subheadings} mixed={false} mixedLabel={mixedLabel}>
+            return <Section key={`head-${end}`} label={label} subheadings={subheadings} mixed={false} mixedLabel={mixedLabel}>
                 <Disclosure<Arrowhead> label={label} current={current} mixedLabel={mixedLabel} columns={3} disabled={disabled}
                     undo={end === 'start' ? 'Change start arrowhead' : 'Change end arrowhead'} commands={commands}
                     onPick={head => commands.setArrowhead(end, head)} currentIcon={head => <StyleGlyph kind="head" value={head} />}
                     choices={ARROWHEADS.map(head => choice(head, t(HEAD_KEYS[head]), <StyleGlyph kind="head" value={head} />))} />
-            </Section>);
-        }
+            </Section>;
+        });
+        sections.push(<div key="heads" className="board-style-duo">{heads}</div>);
     }
     if (has('spline')) {
         sections.push(group(t('styles.lineType'), 'spline', snapshot.spline, (['line', 'cubic'] as const)
@@ -321,20 +323,48 @@ function shapeToolLabel(shape: FigureShape): ToolLabel {
     return shape.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase()) as ToolLabel;
 }
 
-function fitRowsToWholeSections(dock: HTMLElement | null): void {
-    const rows = dock?.querySelector<HTMLElement>('.board-style-rows'), panel = dock?.querySelector<HTMLElement>('.board-style-panel');
-    if (!dock || !rows || !panel) return;
-    rows.style.maxHeight = '';
-    const top = rows.getBoundingClientRect().top, panelStyle = getComputedStyle(panel), rowStyle = getComputedStyle(rows);
-    const room = dock.getBoundingClientRect().bottom - parseFloat(panelStyle.paddingBottom) - parseFloat(panelStyle.borderBottomWidth) - top;
-    let fit: number | null = null;
-    for (const choice of rows.querySelectorAll<HTMLElement>('.board-style-choice')) {
-        const bottom = choice.getBoundingClientRect().bottom - top + rows.scrollTop;
-        if (bottom <= room && (fit === null || bottom > fit)) fit = bottom;
-    }
-    if (fit === null) return;
-    const padding = rowStyle.boxSizing === 'border-box' ? 0 : parseFloat(rowStyle.paddingTop) + parseFloat(rowStyle.paddingBottom);
-    rows.style.maxHeight = `${Math.max(0, fit - padding)}px`;
+// The panel never scrolls: a scrolled panel hid the pen width below the colours (measured at 1280 x 800: the width slider
+// was cut off with the Draw tool chosen, and a figure's alignment and shape rows were past the bottom). Its rows are one
+// column while they fit the height they have, and otherwise flow into a second (then a third) column beside the first.
+const MAX_COLUMNS = 3;
+
+function fitColumns(holder: HTMLElement | null, room: (rows: HTMLElement) => number): void {
+    const rows = holder?.querySelector<HTMLElement>('.board-style-rows');
+    if (!holder || !rows) return;
+    const shown = Number(holder.style.getPropertyValue('--style-columns')) || 1;
+    holder.style.setProperty('--style-columns', '1');
+    const natural = rows.scrollHeight, space = room(rows);
+    let columns = 1;
+    // Balanced columns are a little taller than an even share (a section never breaks): allow one row's slack per column.
+    while (columns < MAX_COLUMNS && natural / columns + (columns > 1 ? 36 : 0) > space) columns++;
+    if (columns !== 1 || shown !== 1) holder.style.setProperty('--style-columns', String(columns));
+}
+
+function useColumns(holder: RefObject<HTMLElement | null>, room: (rows: HTMLElement) => number, active: boolean): void {
+    const measure = useRef(room);
+    useLayoutEffect(() => { measure.current = room; });
+    useLayoutEffect(() => {
+        const element = holder.current;
+        if (!active) { element?.style.removeProperty('--style-columns'); return; }
+        if (!element || typeof ResizeObserver === 'undefined') return;
+        const fit = () => fitColumns(element, rows => measure.current(rows));
+        fit();
+        // The holder for a new room, the rows for new content (a selection's rows, a disclosure opening).
+        const observer = new ResizeObserver(fit);
+        observer.observe(element);
+        const rows = element.querySelector('.board-style-rows');
+        if (rows) observer.observe(rows);
+        return () => observer.disconnect();
+    });
+}
+
+function dockRoom(dock: HTMLElement): (rows: HTMLElement) => number {
+    return rows => {
+        const panel = dock.querySelector<HTMLElement>('.board-style-panel');
+        const style = panel ? getComputedStyle(panel) : null;
+        const inset = style ? parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth) : 0;
+        return dock.getBoundingClientRect().bottom - inset - rows.getBoundingClientRect().top;
+    };
 }
 
 export function DockedStylePanel(props: StylePanelProps) {
@@ -342,14 +372,7 @@ export function DockedStylePanel(props: StylePanelProps) {
     const collapsed = useSyncExternalStore(subscribeStylePanel, getStylePanelCollapsed, getStylePanelCollapsed);
     const rootRef = useRef<HTMLDivElement>(null), latest = useRef(props);
     useEffect(() => { latest.current = props; });
-    useLayoutEffect(() => { fitRowsToWholeSections(rootRef.current); });
-    useEffect(() => {
-        const dock = rootRef.current;
-        if (!dock || typeof ResizeObserver === 'undefined') return;
-        const observer = new ResizeObserver(() => fitRowsToWholeSections(dock));
-        observer.observe(dock);
-        return () => observer.disconnect();
-    }, []);
+    useColumns(rootRef, rows => rootRef.current ? dockRoom(rootRef.current)(rows) : Infinity, !collapsed && snapshot.rows.length > 0);
     useEffect(() => registerStylePanelFocus(() => {
         const root = rootRef.current, current = latest.current;
         if (!root || current.snapshot.disabled || !current.snapshot.rows.length || root.offsetParent === null) return false;
@@ -388,6 +411,13 @@ export function StylePopoverAnchor(props: StylePanelProps) {
     const [open, setOpen] = useState(false);
     const anchor = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null), latest = useRef(props);
     useEffect(() => { latest.current = props; });
+    const popover = useRef<HTMLDivElement>(null);
+    useColumns(popover, rows => {
+        // It opens upward from the bottom bar: the room is up to the top of the board's chrome, less its own frame.
+        const box = popover.current, top = anchor.current?.closest('.board-chrome-overlay')?.getBoundingClientRect().top ?? 0;
+        const frame = box ? rows.getBoundingClientRect().top - box.getBoundingClientRect().top : 0;
+        return (anchor.current?.getBoundingClientRect().top ?? window.innerHeight) - 8 - top - 2 * frame;
+    }, open);
     const disabled = snapshot.disabled || !snapshot.rows.length || NO_STYLE_TOOLS.has(snapshot.tool);
     useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
     useEffect(() => {
@@ -416,7 +446,7 @@ export function StylePopoverAnchor(props: StylePanelProps) {
             onClick={() => setOpen(value => !value)}>
             <span className="board-style-popover-glyph" aria-hidden="true">{snapshot.colour === MIXED ? <StyleGlyph kind="mixed" /> : <StyleGlyph kind="palette" />}</span>
         </button>
-        {open && <div className="board-style-popover" role="dialog" aria-label={label} onKeyDown={event => {
+        {open && <div ref={popover} className="board-style-popover" role="dialog" aria-label={label} onKeyDown={event => {
             if (panelHistoryKey(event, props.history)) return;
             if (event.key !== 'Escape' || event.defaultPrevented) return;
             event.preventDefault(); event.stopPropagation();

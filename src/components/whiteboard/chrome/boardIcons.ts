@@ -17,16 +17,22 @@ const copy: IconNode[] = [['rect', { width: 14, height: 14, x: 8, y: 8, rx: 2, r
 const ellipsisVertical: IconNode[] = [['circle', { cx: 12, cy: 12, r: 1 }], ['circle', { cx: 12, cy: 5, r: 1 }],
     ['circle', { cx: 12, cy: 19, r: 1 }]];
 
-/** The read-only view's strip (ReadOnlyBoardChrome): Lucide's lock, copy-plus, layout-grid and contrast (ISC). */
+/** The read-only view's strip (ReadOnlyBoardChrome): Lucide's lock and copy-plus (ISC). */
 const lock: IconNode[] = [['rect', { width: 18, height: 11, x: 3, y: 11, rx: 2, ry: 2 }], ['path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' }]];
 const copyPlus: IconNode[] = [['line', { x1: 15, x2: 15, y1: 12, y2: 18 }], ['line', { x1: 12, x2: 18, y1: 15, y2: 15 }],
     ['rect', { width: 14, height: 14, x: 8, y: 8, rx: 2, ry: 2 }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]];
-const layoutGrid: IconNode[] = [['rect', { width: 7, height: 7, x: 3, y: 3, rx: 1 }], ['rect', { width: 7, height: 7, x: 14, y: 3, rx: 1 }],
-    ['rect', { width: 7, height: 7, x: 14, y: 14, rx: 1 }], ['rect', { width: 7, height: 7, x: 3, y: 14, rx: 1 }]];
-const contrast: IconNode[] = [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M12 18a6 6 0 0 0 0-12v12z' }]];
-export const readOnlyIcons = { lock, copyPlus, pages: layoutGrid, invert: contrast } as const;
+export const readOnlyIcons = { lock, copyPlus } as const;
 
 export const headerIcons = { menu, chevronDown, actions: ellipsisVertical } as const;
+
+/** A notebook's or annotated PDF's page controls in the header strip: Lucide's panel-left and contrast with its half
+ *  filled (the PDF reader's own thumbnails and invert glyphs, so neither changes look between reading and annotating),
+ *  file-sliders, and chevron-up/down and x for the thumbnail strip (ISC). */
+const contrast: IconNode[] = [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M12 18a6 6 0 0 0 0-12v12z', fill: 'currentColor' }]];
+const panelLeft: IconNode[] = [['rect', { width: 18, height: 18, x: 3, y: 3, rx: 2 }], ['path', { d: 'M9 3v18' }]];
+const fileSliders: IconNode[] = [['path', { d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z' }],
+    ['path', { d: 'M14 2v5a1 1 0 0 0 1 1h5' }], ['path', { d: 'M8 12h8' }], ['path', { d: 'M10 11v2' }], ['path', { d: 'M8 17h8' }], ['path', { d: 'M14 16v2' }]];
+const chevronUp: IconNode[] = [['path', { d: 'm18 15-6-6-6 6' }]];
 
 /** The navigation panel and the helper buttons: Lucide's plus, minus, chevrons, arrow-left and x (ISC), the same
  *  24-unit, 2-stroke family as the rest of this file. */
@@ -38,6 +44,7 @@ const arrowLeft: IconNode[] = [['path', { d: 'm12 19-7-7 7-7' }], ['path', { d: 
 const close: IconNode[] = [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]];
 
 export const navigationIcons = { zoomIn: plus, zoomOut: minus, chevronLeft, chevronRight, arrowLeft, close } as const;
+export const pageIcons = { thumbnails: panelLeft, invert: contrast, paper: fileSliders, up: chevronUp, down: chevronDown, close } as const;
 
 /** The command palette's glyphs: Lucide's search and check (ISC), with the navigation chevrons above. */
 const search: IconNode[] = [['circle', { cx: 11, cy: 11, r: 8 }], ['path', { d: 'm21 21-4.3-4.3' }]];

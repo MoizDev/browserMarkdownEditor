@@ -4,6 +4,7 @@ import type { ContextMenuCommand, ContextMenuEntry } from '../../../utils/contex
 import { getBoardPreferences, subscribeBoardPreferences, updateBoardPreferences } from '../../../utils/boardPreferences';
 import type { BoardCommand, BoardCommandSource, CommandState } from './boardCommands';
 import { ConnectedBoardChrome, type ToolStateView } from './ConnectedBoardChrome';
+import type { HeaderPageControls } from './BoardHeader';
 import type { StylePanelProps } from './StylePanel';
 import type { DebugOverlayProps } from './DebugOverlay';
 import { getBoardDebugStats, subscribeBoardDebugStats } from '../debugStats';
@@ -60,6 +61,7 @@ export interface SessionBoardChromeProps {
     readonly minimapVisible: boolean;
     readonly stylePanel?: Pick<StylePanelProps, 'snapshot' | 'commands'>;
     readonly pageControls?: ReactNode;
+    readonly pagedStrip?: HeaderPageControls;
 }
 
 interface OpenPalette { readonly groups: readonly PaletteGroup[]; readonly returnFocus: HTMLElement | null }
@@ -195,7 +197,7 @@ export function SessionBoardChrome(props: SessionBoardChromeProps) {
             stylePanel={props.stylePanel ? { snapshot: { ...props.stylePanel.snapshot, disabled: props.readOnly || props.stylePanel.snapshot.disabled },
                 commands: props.stylePanel.commands, toolLabel: labels.toolLabel, subheadings: global.enhancedA11yMode,
                 history: id => { void commandSource.run(id); } } : undefined}
-            debug={debugOverlay} pageControls={props.pageControls} palette={paletteNode}
+            debug={debugOverlay} pageControls={props.pageControls} pagedStrip={props.pagedStrip} palette={paletteNode}
             zoomControls={{ zoom: props.zoom, locale: props.locale, direction: props.direction,
                 zoomLabel: labels.text('zoom'), minimapLabel: labels.text('minimap'),
                 minimapVisible: props.minimapVisible, commands: actions }} />

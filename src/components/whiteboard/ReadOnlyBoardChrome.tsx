@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import LucideGlyph from '../LucideGlyph';
 import { openContextMenu } from '../../utils/contextMenu';
 import { ZoomControls } from './chrome/ZoomControls';
-import { headerIcons, readOnlyIcons } from './chrome/boardIcons';
+import { headerIcons, pageIcons, readOnlyIcons } from './chrome/boardIcons';
 import { boardInteractionRoot } from './chrome/boardFocus';
 import type { MainAction } from './chrome/mainMenu';
 import type { CommandState } from './chrome/boardCommands';
@@ -86,10 +86,10 @@ export function ReadOnlyBoardChrome({ camera, zoom, minimapOpen, kind, sheets, s
                         }}><span>{current.name}</span><LucideGlyph nodes={headerIcons.chevronDown} size={16} /></button>}
                     {thumbnails && <button type="button" className="board-chrome-strip-button" aria-label="Page thumbnails"
                         data-tooltip="Page thumbnails" aria-pressed={pagesOpen} aria-expanded={pagesOpen}
-                        onClick={() => setPagesOpen(!pagesOpen)}><LucideGlyph nodes={readOnlyIcons.pages} size={16} /></button>}
+                        onClick={() => setPagesOpen(!pagesOpen)}><LucideGlyph nodes={pageIcons.thumbnails} size={16} /></button>}
                     {kind === 'notebook' && <button type="button" className="board-chrome-strip-button" aria-label={invertLabel}
                         data-tooltip={invertLabel} aria-pressed={inverted} onClick={() => setInverted(!inverted)}>
-                        <LucideGlyph nodes={readOnlyIcons.invert} size={16} /></button>}
+                        <LucideGlyph nodes={pageIcons.invert} size={16} /></button>}
                     {oldBoard && <>
                         <span className="board-readonly-note" data-tooltip={explanation}>
                             <LucideGlyph nodes={readOnlyIcons.lock} size={14} />
@@ -104,9 +104,10 @@ export function ReadOnlyBoardChrome({ camera, zoom, minimapOpen, kind, sheets, s
                     </>}
                 </div>
             </div>
-            {thumbnails?.(pagesOpen, setPagesOpen)}
         </div>
-        <div className="board-chrome-middle" />
+        <div className="board-chrome-middle">
+            {thumbnails && <div className="board-paper-thumbs">{thumbnails(pagesOpen, setPagesOpen)}</div>}
+        </div>
         <div className="board-chrome-bottom">
             <div className="board-chrome-zoom">
                 <ZoomControls zoom={zoom} locale="en" direction="ltr" zoomLabel="Zoom" minimapLabel="Minimap"

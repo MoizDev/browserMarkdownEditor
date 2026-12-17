@@ -3,23 +3,6 @@ import './notebookControls.css';
 
 type Translate = (key: string, values?: Readonly<Record<string, string | number>>) => string;
 
-export interface PageViewTogglesProps {
-    readonly inverted: boolean;
-    readonly thumbnailsOpen: boolean;
-    readonly t: Translate;
-    readonly toggleInversion: () => void;
-    readonly toggleThumbnails: () => void;
-}
-
-export function PageViewToggles({ inverted, thumbnailsOpen, t, toggleInversion, toggleThumbnails }: PageViewTogglesProps) {
-    return <>
-        <button type="button" className="board-chrome-tool" aria-pressed={thumbnailsOpen} onClick={toggleThumbnails}
-            aria-label={t(thumbnailsOpen ? 'paper.hideThumbnails' : 'paper.showThumbnails')}>{t('paper.thumbnails')}</button>
-        <button type="button" className="board-chrome-tool" aria-pressed={inverted} onClick={toggleInversion}
-            aria-label={t('paper.invert')} data-tooltip={t(inverted ? 'paper.showColours' : 'paper.invertColours')}>{t('paper.invert')}</button>
-    </>;
-}
-
 export interface PageNumberFieldProps {
     readonly page: number;
     readonly count: number;
@@ -40,18 +23,15 @@ export function PageNumberField({ page, count, t, jump }: PageNumberFieldProps) 
         setDraft(null);
     };
     const pageLabel = t('paper.pageNumber', { page: page + 1, count });
+    // Sized to the widest page number, never below two digits, so the box does not jog the strip as the pages pass 9.
+    const digits = Math.max(2, String(count).length);
     return <span className="notebook-page-number"><input className="board-chrome-field" aria-label={pageLabel} inputMode="numeric" value={draft ?? String(page + 1)}
+        autoComplete="off" spellCheck={false} style={{ width: `calc(${digits}ch + 14px)` }}
         data-tooltip={pageLabel} onFocus={event => { const value = String(page + 1); cancelled.current = false;
             setInitial(value); setDraft(value); event.currentTarget.select(); }}
         onChange={event => setDraft(event.currentTarget.value)} onBlur={applyPage}
         onKeyDown={event => {
             if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
             else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelled.current = true; event.currentTarget.blur(); }
-        }} /> / {count}</span>;
-}
-
-export type PagedNavigationProps = PageViewTogglesProps & PageNumberFieldProps;
-
-export function PagedNavigation(props: PagedNavigationProps) {
-    return <><PageViewToggles {...props} /><PageNumberField {...props} /></>;
+        }} /><span className="notebook-page-count">/ {count}</span></span>;
 }

@@ -71,17 +71,13 @@ export interface PointerSink {
   error?(error: unknown, pointerId: number): void
 }
 
-class PartialPointerBatchError extends Error {
-  constructor(readonly samples: readonly RealSample[], readonly failure: unknown) {
-    super('Pointer batch stopped after a preserved prefix')
-  }
-}
-
 interface Contact {
   readonly id: number
+  readonly kind: 'mouse' | 'pen' | 'touch'
   watermark: number
   suffix: string[]
   rawSinceMove: Map<string, number>
+  modifiers: Modifiers
 }
 
 function modifiers(event: PointerEvent, mac: boolean): Modifiers {
@@ -146,14 +142,17 @@ export class PointerAcquisition {
       buttons: event.buttons, tiltX: Math.max(-90, Math.min(90, event.tiltX || 0)), tiltY: Math.max(-90, Math.min(90, event.tiltY || 0)), twist: ((event.twist || 0) % 360 + 360) % 360 }
   }
 
+  // A sample out of order, from another pointer or that cannot be placed is left out, and the contact goes on. Thrown, it ended
+  // the contact as cancelled: the box held selected nothing and the resize held went back to its old size, however the drag
+  // then ended. The first such failure is reported; later ones in the same batch are the same fault.
   private batch(contact: Contact, event: PointerEvent, raw: boolean): RealSample[] {
     const coalesced = event.getCoalescedEvents?.() ?? []
     const events = coalesced.length ? [...coalesced] : [event]
     if (event.type === 'pointerup' && coalesced.length && tuple(coalesced[coalesced.length - 1]) !== tuple(event)) events.push(event)
     const result: RealSample[] = []
-    let previous = -Infinity
-    try { for (const item of events) {
-      if (item.pointerId !== contact.id || !Number.isFinite(item.timeStamp) || item.timeStamp < previous) throw new Error('Unordered pointer batch')
+    let previous = -Infinity, failure: unknown = null
+    for (const item of events) {
+      if (item.pointerId !== contact.id || !Number.isFinite(item.timeStamp) || item.timeStamp < previous) continue
       previous = item.timeStamp
       const key = tuple(item)
       if (raw && item.timeStamp > contact.watermark) contact.rawSinceMove.clear()
@@ -166,14 +165,16 @@ export class PointerAcquisition {
         }
       }
       if (item.timeStamp < contact.watermark || contact.suffix.includes(key)) continue
-      const sample = this.sample(item)
+      let sample: RealSample
+      try { sample = this.sample(item) } catch (error) { failure ??= error; continue }
       result.push(sample)
       contact.watermark = item.timeStamp
       contact.suffix.push(key)
       if (contact.suffix.length > 64) contact.suffix.shift()
       if (raw) contact.rawSinceMove.set(key, (contact.rawSinceMove.get(key) ?? 0) + 1)
-    } } catch (error) { throw new PartialPointerBatchError(result, error) }
+    }
     if (!raw) contact.rawSinceMove.clear()
+    if (failure !== null) this.sink.error?.(failure, contact.id)
     return result
   }
 
@@ -181,9 +182,10 @@ export class PointerAcquisition {
     if (this.contacts.has(event.pointerId)) return
     if (!this.mappings.ready()) { this.sink.dropped?.('no-frame'); return }
     try {
-      const sample = { ...this.sample(event), clicks: this.clicks(event) }
-      if (!this.sink.down(sample, modifiers(event, this.mac), event)) return
-      const contact: Contact = { id: event.pointerId, watermark: event.timeStamp, suffix: [tuple(event)], rawSinceMove: new Map() }
+      const sample = { ...this.sample(event), clicks: this.clicks(event) }, keys = modifiers(event, this.mac)
+      if (!this.sink.down(sample, keys, event)) return
+      const contact: Contact = { id: event.pointerId, kind: sample.source === 'pen' || sample.source === 'touch' ? sample.source : 'mouse',
+        watermark: event.timeStamp, suffix: [tuple(event)], rawSinceMove: new Map(), modifiers: keys }
       this.contacts.set(event.pointerId, contact)
       try { this.root.setPointerCapture(event.pointerId) } catch { this.end(event.pointerId, 'capture-failed') }
     } catch (error) { this.sink.error?.(error, event.pointerId) }
@@ -204,49 +206,49 @@ export class PointerAcquisition {
     const contact = this.contacts.get(event.pointerId)
     if (!contact) { if (!raw) this.sink.hover?.(event); return }
     if (raw && event.pointerType !== 'pen' && event.pointerType !== 'mouse') return
-    try {
-      const samples = this.batch(contact, event, raw)
-      if (samples.length) this.sink.move(event.pointerId, samples, modifiers(event, this.mac), event)
-    } catch (error) {
-      try {
-        if (error instanceof PartialPointerBatchError && error.samples.length)
-          this.sink.move(event.pointerId, error.samples, modifiers(event, this.mac), event)
-      } finally {
-        try { this.sink.error?.(error instanceof PartialPointerBatchError ? error.failure : error, event.pointerId) }
-        finally { this.end(event.pointerId, 'cancel') }
-      }
-    }
+    contact.modifiers = modifiers(event, this.mac)
+    const samples = this.batch(contact, event, raw)
+    if (!samples.length) return
+    try { this.sink.move(event.pointerId, samples, contact.modifiers, event) } catch (error) { this.sink.error?.(error, event.pointerId) }
   }
   private move = (event: PointerEvent): void => { this.process(event, false) }
   private raw = (event: PointerEvent): void => { this.process(event, true) }
   private up = (event: PointerEvent): void => {
     const contact = this.contacts.get(event.pointerId)
     if (!contact) return
-    try {
-      const samples = this.batch(contact, event, false)
-      this.sink.up(event.pointerId, samples, modifiers(event, this.mac), event)
-      this.contacts.delete(event.pointerId)
-    } catch (error) {
-      try {
-        if (error instanceof PartialPointerBatchError && error.samples.length)
-          this.sink.move(event.pointerId, error.samples, modifiers(event, this.mac), event)
-      } finally {
-        try { this.sink.error?.(error instanceof PartialPointerBatchError ? error.failure : error, event.pointerId) }
-        finally { this.end(event.pointerId, 'cancel') }
-      }
-    }
+    contact.modifiers = modifiers(event, this.mac)
+    this.release(contact, this.batch(contact, event, false), event)
+  }
+  /** The contact ends where it last was, as lifted: what the drag showed is what it does. */
+  private release(contact: Contact, samples: readonly RealSample[], event: PointerEvent): void {
+    this.contacts.delete(contact.id)
+    try { this.sink.up(contact.id, samples, contact.modifiers, event) }
+    catch (error) {
+      try { this.sink.error?.(error, contact.id) } finally { this.sink.cancel(contact.id, 'cancel') }
+    } finally { try { if (this.root.hasPointerCapture(contact.id)) this.root.releasePointerCapture(contact.id) } catch { /* Capture may have ended already. */ } }
   }
   private end(id: number, reason: 'cancel' | 'capture-lost' | 'capture-failed'): void {
     if (!this.contacts.delete(id)) return
     try { this.sink.cancel(id, reason) }
     finally { try { if (this.root.hasPointerCapture(id)) this.root.releasePointerCapture(id) } catch { /* Capture may have ended already. */ } }
   }
+  // A mouse's or a pen's contact the browser ends without a pointerup (pointercancel, or capture lost first) is a release at its
+  // last place, as a lift is. Taken as a cancel, a pen drag ended that way left nothing: a box over 8 strokes selected 0 of 8
+  // and a resize from 600x450 to 450x340 went back to 600x450, where the same drag lifted normally selected 8 and kept
+  // 450x340. A pen leaving the tablet's range as it lifts mid-movement is one such end: lifting only after holding still was
+  // the one way people found to keep what they dragged. A finger's contact still ends as cancelled (the browser took it).
   private cancel = (event: PointerEvent): void => {
     if (this.press?.id === event.pointerId) this.press.dragged = true
-    this.end(event.pointerId, 'cancel')
+    const contact = this.contacts.get(event.pointerId)
+    if (contact && contact.kind !== 'touch') this.release(contact, [], event)
+    else this.end(event.pointerId, 'cancel')
   }
   private got = (event: PointerEvent): void => { if (this.contacts.has(event.pointerId)) this.sink.captured?.(event.pointerId) }
-  private lost = (event: PointerEvent): void => { this.end(event.pointerId, 'capture-lost') }
+  private lost = (event: PointerEvent): void => {
+    const contact = this.contacts.get(event.pointerId)
+    if (contact && contact.kind !== 'touch') this.release(contact, [], event)
+    else this.end(event.pointerId, 'capture-lost')
+  }
   private hover = (event: PointerEvent): void => { this.sink.hover?.(event) }
   private menu = (event: MouseEvent): void => {
     if (!this.sink.contextMenu) return

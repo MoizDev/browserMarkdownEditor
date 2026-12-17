@@ -139,6 +139,11 @@ adapting or transcribing its code is not (`src/whiteboard/PROVENANCE.md`; the li
   keys on every tab switch. Taking the press earlier raised "No presented input mapping" and lost the stroke. **Nothing waits
   silently**: the same cursor shows once a queued press, a queued key or a released edit has waited `BUSY_CURSOR_DELAY_MS`
   (150; `attach.ts` `waitingChanged`), never over another inline cursor.
+- **A mouse's or pen's contact always ends as a release** (`PointerAcquisition` `release`): a `pointercancel` or a lost capture
+  before the `pointerup` finishes the gesture `'up'` at its last sample, and a sample that is out of order or cannot be placed is
+  left out, never a cancel. A pen lifted mid-movement can end that way (holding still before lifting was the workaround), and
+  as a cancel the box selected nothing and the resize popped back. Only a finger's contact is still cancelled by the browser. A
+  released box asks its query again a burst per input frame until it holds, and never puts the old selection back.
 - **One gesture owner at a time** (`input/router.ts`, `InputRouter`): tools receive normalised `RealSample`s only,
   stamped with an `InputToken` (vault epoch, tab, session and view generations). A replaced view cannot finish its
   successor's contact; check the token before acting on anything async.

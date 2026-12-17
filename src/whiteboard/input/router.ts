@@ -84,7 +84,7 @@ export class InputRouter<Context> {
     return true
   }
 
-  /** `'pointer-lost'`: the browser took the pointer away (`pointercancel`, a lost capture). It ends the gesture as `'os-cancel'`
+  /** `'pointer-lost'`: the browser took a finger's pointer away (`pointercancel`, a lost capture). It ends the gesture as `'os-cancel'`
    * does, and tells the owner so (`CancelReason` `'pointer'`): a drag dropped that way is counted with that cause. */
   interrupt(token: InputToken, reason: 'escape' | 'undo' | 'flush' | 'os-cancel' | 'pointer-lost'): boolean {
     if (!this.isCurrent(token) || !this.owner) return false

@@ -26,6 +26,8 @@ export interface BoardSelectGestureContext extends SelectToolContext {
     dropped?(cause: DroppedCause): void;
 }
 const REGION_ATTEMPTS = 32;
+// A released box asks for at most this many answers (in bursts of `REGION_ATTEMPTS`, one burst per input frame: ~10 s at 60 Hz).
+const RELEASED_ATTEMPTS = REGION_ATTEMPTS * 600;
 
 class BoardSelectGesture implements GestureOwner {
     readonly kind = 'marquee' as const;
@@ -49,6 +51,8 @@ class BoardSelectGesture implements GestureOwner {
     private body = false;
     private dragging = false;
     private ended = false;
+    // Let go (`finish('up')`): from then on the box selects what it covers, and nothing puts the old selection back.
+    private released = false;
     private finishing = false;
     private cleaned = false;
     private transform: GestureOwner | null = null;
@@ -119,9 +123,11 @@ class BoardSelectGesture implements GestureOwner {
         if (this.ended) this.complete();
     }
     private valid(): boolean {
-        return !this.cleaned && !this.controller.signal.aborted && this.context.isCurrent()
-            && (this.transform !== null || this.selectionFence === null || this.context.selection.getSnapshot() === this.selectionFence);
+        return this.alive() && (this.transform !== null || this.selectionFence === null || this.context.selection.getSnapshot() === this.selectionFence);
     }
+    /** Still this board's, editable, and not ended. A released box needs only this: what it was drawn over is what it selects, even
+     * when something else changed the selection meanwhile (`valid` also asks that nothing did, which only a held box needs). */
+    private alive(): boolean { return !this.cleaned && !this.controller.signal.aborted && this.context.isCurrent(); }
     private cleanup(): void {
         if (this.cleaned) return;
         this.cleaned = true; this.controller.abort();
@@ -238,9 +244,9 @@ class BoardSelectGesture implements GestureOwner {
     }
     finish(reason: FinishReason): void {
         if (this.ended || this.cleaned) return;
-        if (!this.valid()) { this.invalid(); return; }
+        if (reason === 'up' ? !this.alive() : !this.valid()) { this.invalid(); return; }
         if (reason !== 'up') { this.end(reason === 'capture-lost' || reason === 'os-cancel' ? 'pointer' : reason === 'escape' || reason === 'undo' ? null : 'interrupted'); return; }
-        this.ended = true;
+        this.ended = true; this.released = true;
         if (!this.settling()) return;
         if (this.hit !== undefined) this.complete();
     }
@@ -262,7 +268,7 @@ class BoardSelectGesture implements GestureOwner {
     }
     private complete(): void {
         if (this.finishing || this.cleaned) return;
-        if (!this.valid()) { this.invalid(); return; }
+        if (this.released ? !this.alive() : !this.valid()) { this.invalid(); return; }
         this.finishing = true;
         try {
             this.context.preview(null);
@@ -300,17 +306,26 @@ class BoardSelectGesture implements GestureOwner {
                 this.cleanup(); return;
             }
             const region = this.region();
+            // A released box's answer the board outran (its revision, scene or fonts moved while it ran) is asked again, a burst per
+            // input frame, until one holds: work still landing can outrun a whole burst made on one turn, and given up then, the box
+            // the person let go of selected nothing.
+            const nextFrame = () => new Promise<void>((resolve, reject) => {
+                this.liveRetry?.();
+                this.liveRetry = this.context.frame(() => { this.liveRetry = null; resolve(); },
+                    () => { this.liveRetry = null; reject(new DOMException('Box frame dropped', 'AbortError')); });
+            });
             const query = async (): Promise<readonly NodeId[]> => {
                 if (this.sweep) return [...await this.sweep.finish()];
                 for (let attempt = 1; ; attempt++) {
                     try { return await this.context.region(region, this.controller.signal); }
                     catch (error) {
-                        if (!isCancellation(error) || this.controller.signal.aborted || !this.valid() || attempt >= REGION_ATTEMPTS) throw error;
+                        if (!isCancellation(error) || this.controller.signal.aborted || !this.alive() || attempt >= RELEASED_ATTEMPTS) throw error;
+                        if (attempt % REGION_ATTEMPTS === 0) await nextFrame();
                     }
                 }
             };
             void query().then(ids => {
-                if (!this.valid()) { this.invalid(); return; }
+                if (!this.alive()) { this.invalid(); return; }
                 this.context.selection.replace(this.keys.shift ? [...this.initial, ...ids] : ids);
                 this.cleanup();
             }).catch(error => this.fail(error));
@@ -326,7 +341,7 @@ class BoardSelectGesture implements GestureOwner {
         if (this.cleaned) return;
         const lost = cause !== null && this.dragging && this.transform === null;
         this.ended = true;
-        this.restoreShown();
+        if (!this.released) this.restoreShown();
         try { this.sweep?.cancel(); }
         finally {
             try { this.transform?.cancel(reason); }

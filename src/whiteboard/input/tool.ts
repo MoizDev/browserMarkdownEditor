@@ -38,7 +38,8 @@ export interface Modifiers {
 
 export type GestureKind = 'ink' | 'erase' | 'laser' | 'node-edit' | 'pan' | 'pinch' | 'zoom-brush' | 'marquee'
 export type FinishReason = 'up' | 'flush' | 'capture-lost' | 'os-cancel' | 'tool-change' | 'escape' | 'undo'
-/** `'pointer'`: the browser took the pointer away mid-gesture (`pointercancel`, a lost capture, a rejected pointer batch). */
+/** `'pointer'`: the browser took a finger's pointer away mid-gesture (`pointercancel`, a lost capture); a mouse's or a pen's ends
+ * as a release (`pointer.ts` `cancel`). */
 export type CancelReason = 'undo' | 'escape' | 'invalidated' | 'pointer'
 /**
  * Why a gesture the person did not end was not applied (`selectServices` `dropped`, counted as `board-input:dropped:…`, never
